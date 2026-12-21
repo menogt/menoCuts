@@ -1,0 +1,72 @@
+[
+  {
+    "file": "dmc_01.mp4",
+    "name": "DMC Finale Opening Clash (04:36)",
+    "timestampSec": 276,
+    "durationSec": 7.5,
+    "sizeMB": 6.62
+  },
+  {
+    "file": "dmc_02.mp4",
+    "name": "Crimson Blade Surge (09:08)",
+    "timestampSec": 548,
+    "durationSec": 7.5,
+    "sizeMB": 3.37
+  },
+  {
+    "file": "dmc_03.mp4",
+    "name": "Hellfire Impact (10:14)",
+    "timestampSec": 614,
+    "durationSec": 7.5,
+    "sizeMB": 2.75
+  },
+  {
+    "file": "dmc_04.mp4",
+    "name": "Twin Pistols Barrage (13:43)",
+    "timestampSec": 823,
+    "durationSec": 7.5,
+    "sizeMB": 2.42
+  },
+  {
+    "file": "dmc_05.mp4",
+    "name": "Shadow Dash Combo (14:35)",
+    "timestampSec": 875,
+    "durationSec": 7.5,
+    "sizeMB": 1.44
+  },
+  {
+    "file": "dmc_06.mp4",
+    "name": "Devil Trigger Awakening (17:10)",
+    "timestampSec": 1030,
+    "durationSec": 7.5,
+    "sizeMB": 2.27
+  },
+  {
+    "file": "dmc_07.mp4",
+    "name": "Aerial Slash Blitz (22:44)",
+    "timestampSec": 1364,
+    "durationSec": 7.5,
+    "sizeMB": 2.92
+  },
+  {
+    "file": "dmc_08.mp4",
+    "name": "Inferno Shockwave (23:52)",
+    "timestampSec": 1432,
+    "durationSec": 7.5,
+    "sizeMB": 3.22
+  },
+  {
+    "file": "dmc_09.mp4",
+    "name": "Final Duel Standoff (24:36)",
+    "timestampSec": 1476,
+    "durationSec": 7.5,
+    "sizeMB": 2.93
+  },
+  {
+    "file": "dmc_10.mp4",
+    "name": "Climactic Finisher (25:47)",
+    "timestampSec": 1547,
+    "durationSec": 7.5,
+    "sizeMB": 2.66
+  }
+]

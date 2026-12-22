@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { exportBrowserMp4, isBrowserMp4Supported } from "@/engine/browserMp4Export";
 import { US_PER_SEC } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { AiPilotDrawer } from "./AiPilotDrawer";
 import {
   triggerLoadDemoProject,
   triggerLoadDmcAmvProject,
+  triggerLoadEmeraldPopPack,
+  triggerLoadObsidianVelocityPack,
   triggerLoadRztrcRemakeProject,
   triggerLoadXenozRemakeProject,
 } from "./fileImporter";
@@ -17,15 +20,20 @@ import { PreviewCanvas } from "./PreviewCanvas";
 import { TimelinePanel } from "./TimelinePanel";
 
 export function StudioShell() {
+  const exportAbortRef = useRef<AbortController | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [exportState, setExportState] = useState<"idle" | "recording" | "done" | "error">("idle");
-  const [exportMode, setExportMode] = useState<"master-mp4" | "live-webm">("master-mp4");
+  const [exportMode, setExportMode] = useState<"browser-mp4" | "live-webm" | "local-ffmpeg">("browser-mp4");
+  const [isLocalHost, setIsLocalHost] = useState(false);
   const [exportFps, setExportFps] = useState<30 | 60>(30);
   const [exportRes, setExportRes] = useState<"720p" | "1080p">("720p");
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatusLabel, setExportStatusLabel] = useState("Rendering...");
   const [exportDownloadUrl, setExportDownloadUrl] = useState<string | null>(null);
+  const [exportDownloadExt, setExportDownloadExt] = useState<"mp4" | "webm">("mp4");
+  const [exportSizeLabel, setExportSizeLabel] = useState<string | null>(null);
+  const [exportWarning, setExportWarning] = useState<string | null>(null);
   const [exportSavedPath, setExportSavedPath] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [loadingAmv, setLoadingAmv] = useState(false);
@@ -57,32 +65,40 @@ export function StudioShell() {
     return () => clearTimeout(t);
   }, [statusNotice, setStatusNotice]);
 
-  // Auto-select browser-native WebM export on hosted deployments (Vercel/cloud); keep Local FFmpeg Master MP4 default on localhost
+  // Default to zero-server Browser WebCodecs MP4 everywhere supported; show local FFmpeg only on localhost
   useEffect(() => {
     if (typeof window === "undefined") return;
     const host = window.location.hostname;
     const isLocal = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
-    if (!isLocal) {
+    setIsLocalHost(isLocal);
+    if (!isBrowserMp4Supported()) {
       setExportMode("live-webm");
     }
   }, []);
 
-  // Auto-load DMC AMV (?amv=dmc), Solo Leveling Xenoz (?amv=xenoz), or Apothecary rztrc (?amv=rztrc)
+  // Auto-load royalty-free Style Packs (?pack=emerald|obsidian) or archived study demos (?amv=dmc|xenoz|rztrc)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
+    const packMode = params.get("pack");
     const amvMode = params.get("amv");
-    if (amvMode === "dmc" || amvMode === "xenoz" || amvMode === "rztrc") {
+    const loader =
+      packMode === "emerald"
+        ? triggerLoadEmeraldPopPack
+        : packMode === "obsidian"
+          ? triggerLoadObsidianVelocityPack
+          : amvMode === "rztrc"
+            ? triggerLoadRztrcRemakeProject
+            : amvMode === "xenoz"
+              ? triggerLoadXenozRemakeProject
+              : amvMode === "dmc"
+                ? triggerLoadDmcAmvProject
+                : null;
+    if (loader) {
       setLoadingAmv(true);
-      const loader =
-        amvMode === "rztrc"
-          ? triggerLoadRztrcRemakeProject
-          : amvMode === "xenoz"
-            ? triggerLoadXenozRemakeProject
-            : triggerLoadDmcAmvProject;
       void loader()
         .catch((err) =>
-          setStatusNotice(err instanceof Error ? err.message : "Could not load AMV preset.")
+          setStatusNotice(err instanceof Error ? err.message : "Could not load preset.")
         )
         .finally(() => setLoadingAmv(false));
     }
@@ -262,8 +278,90 @@ export function StudioShell() {
     }
   };
 
+  const startBrowserMp4Export = async () => {
+    const active = useEditorStore.getState().getActiveDraft();
+    if (active.durationUs <= 0) {
+      setExportError("Add at least one clip to the timeline before exporting.");
+      setExportState("error");
+      return;
+    }
+
+    const abort = new AbortController();
+    exportAbortRef.current = abort;
+
+    setExportError(null);
+    setExportWarning(null);
+    setExportDownloadUrl(null);
+    setExportSavedPath(null);
+    setExportSizeLabel(null);
+    setExportState("recording");
+    setExportProgress(0);
+    setExportStatusLabel("Initializing browser H.264 MP4 encoder...");
+
+    useEditorStore.getState().setIsPlaying(false);
+    mediaRuntime.pauseAllVideos();
+    mediaRuntime.audioGraph.stop();
+    mediaRuntime.setOfflineExportActive(true);
+
+    try {
+      mediaRuntime.ensureBuffersForDraft(active);
+      const baseH = exportRes === "1080p" ? 1080 : 720;
+      const width =
+        active.aspectRatio === "9:16"
+          ? Math.round((baseH * 9) / 16)
+          : active.aspectRatio === "1:1"
+            ? baseH
+            : Math.round((baseH * 16) / 9);
+      const height = baseH;
+
+      const result = await exportBrowserMp4({
+        draft: active,
+        width,
+        height,
+        fps: exportFps,
+        signal: abort.signal,
+        renderFrame: (frameUs, w, h) => mediaRuntime.renderExactOfflineFrame(frameUs, w, h),
+        renderAudioBuffer: () =>
+          mediaRuntime.audioGraph.renderOfflineAudioBuffer(
+            active.audioSegments,
+            active.durationUs,
+            active.trackControls.audio.muted,
+            active.audioSettings
+          ),
+        onProgress: (pct, label) => {
+          setExportProgress(pct);
+          setExportStatusLabel(label);
+        },
+      });
+
+      setExportDownloadUrl(URL.createObjectURL(result.blob));
+      setExportDownloadExt("mp4");
+      setExportSizeLabel(`${(result.blob.size / (1024 * 1024)).toFixed(2)} MB`);
+      setExportWarning(result.warning);
+      setExportProgress(100);
+      setExportStatusLabel("Browser MP4 render complete.");
+      setExportState("done");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setExportState("idle");
+        setExportStatusLabel("Export canceled.");
+        setExportProgress(0);
+      } else {
+        setExportError(err instanceof Error ? err.message : "Browser MP4 export failed.");
+        setExportState("error");
+      }
+    } finally {
+      exportAbortRef.current = null;
+      mediaRuntime.setOfflineExportActive(false);
+    }
+  };
+
   const startRealExport = async () => {
-    if (exportMode === "master-mp4") {
+    if (exportMode === "browser-mp4") {
+      await startBrowserMp4Export();
+      return;
+    }
+    if (exportMode === "local-ffmpeg") {
       await startOfflineMasterExport();
       return;
     }
@@ -335,6 +433,9 @@ export function StudioShell() {
 
       const blob = new Blob(chunks, { type: mimeType || "video/webm" });
       setExportDownloadUrl(URL.createObjectURL(blob));
+      setExportDownloadExt("webm");
+      setExportSizeLabel(`${(blob.size / (1024 * 1024)).toFixed(2)} MB`);
+      setExportWarning(null);
       setExportProgress(100);
       setExportState("done");
 
@@ -389,45 +490,30 @@ export function StudioShell() {
               disabled={loadingAmv}
               onClick={() => {
                 setLoadingAmv(true);
-                void triggerLoadDmcAmvProject()
+                void triggerLoadEmeraldPopPack()
                   .catch((err) =>
-                    setStatusNotice(err instanceof Error ? err.message : "Could not load DMC AMV.")
-                  )
-                  .finally(() => setLoadingAmv(false));
-              }}
-              className="px-2 py-1 rounded border border-red-brand/60 bg-void text-[11px] text-red-text hover:bg-red-cta hover:text-white disabled:opacity-50 transition-colors"
-            >
-              {loadingAmv ? "Loading..." : "DMC AMV (60s)"}
-            </button>
-            <button
-              type="button"
-              disabled={loadingAmv}
-              onClick={() => {
-                setLoadingAmv(true);
-                void triggerLoadXenozRemakeProject()
-                  .catch((err) =>
-                    setStatusNotice(err instanceof Error ? err.message : "Could not load Xenoz remake.")
-                  )
-                  .finally(() => setLoadingAmv(false));
-              }}
-              className="px-2 py-1 rounded border border-cyan-400/60 bg-void text-[11px] text-cyan-300 hover:bg-cyan-500 hover:text-void disabled:opacity-50 transition-colors"
-            >
-              Xenoz Style
-            </button>
-            <button
-              type="button"
-              disabled={loadingAmv}
-              onClick={() => {
-                setLoadingAmv(true);
-                void triggerLoadRztrcRemakeProject()
-                  .catch((err) =>
-                    setStatusNotice(err instanceof Error ? err.message : "Could not load rztrc remake.")
+                    setStatusNotice(err instanceof Error ? err.message : "Could not load style pack.")
                   )
                   .finally(() => setLoadingAmv(false));
               }}
               className="px-2 py-1 rounded border border-emerald-400/60 bg-void text-[11px] text-emerald-300 hover:bg-emerald-500 hover:text-void disabled:opacity-50 transition-colors"
             >
-              Rztrc Style
+              {loadingAmv ? "Loading..." : "Emerald Glow Pop"}
+            </button>
+            <button
+              type="button"
+              disabled={loadingAmv}
+              onClick={() => {
+                setLoadingAmv(true);
+                void triggerLoadObsidianVelocityPack()
+                  .catch((err) =>
+                    setStatusNotice(err instanceof Error ? err.message : "Could not load style pack.")
+                  )
+                  .finally(() => setLoadingAmv(false));
+              }}
+              className="px-2 py-1 rounded border border-cyan-400/60 bg-void text-[11px] text-cyan-300 hover:bg-cyan-500 hover:text-void disabled:opacity-50 transition-colors"
+            >
+              Obsidian Velocity
             </button>
             {draft.videoSegments.length > 0 && (
               <button
@@ -577,20 +663,20 @@ export function StudioShell() {
             </div>
 
             <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className={`grid gap-1.5 ${isLocalHost ? "grid-cols-3" : "grid-cols-2"}`}>
                 <button
                   type="button"
                   disabled={exportState === "recording"}
-                  aria-pressed={exportMode === "master-mp4"}
-                  onClick={() => setExportMode("master-mp4")}
+                  aria-pressed={exportMode === "browser-mp4"}
+                  onClick={() => setExportMode("browser-mp4")}
                   className={`p-2 rounded border text-left ${
-                    exportMode === "master-mp4"
+                    exportMode === "browser-mp4"
                       ? "border-red-brand bg-elevated text-ink"
                       : "border-hairline bg-void text-muted hover:text-ink"
                   }`}
                 >
                   <p className="text-xs font-semibold">Master HD MP4</p>
-                  <p className="text-[10px] text-muted">Local FFmpeg, locked FPS</p>
+                  <p className="text-[10px] text-muted">Browser WebCodecs, zero server</p>
                 </button>
                 <button
                   type="button"
@@ -604,11 +690,27 @@ export function StudioShell() {
                   }`}
                 >
                   <p className="text-xs font-semibold">Quick Live WebM</p>
-                  <p className="text-[10px] text-muted">Works in browser, instant download</p>
+                  <p className="text-[10px] text-muted">Fallback capture, instant</p>
                 </button>
+                {isLocalHost && (
+                  <button
+                    type="button"
+                    disabled={exportState === "recording"}
+                    aria-pressed={exportMode === "local-ffmpeg"}
+                    onClick={() => setExportMode("local-ffmpeg")}
+                    className={`p-2 rounded border text-left ${
+                      exportMode === "local-ffmpeg"
+                        ? "border-red-brand bg-elevated text-ink"
+                        : "border-hairline bg-void text-muted hover:text-ink"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">Local FFmpeg</p>
+                    <p className="text-[10px] text-muted">Dev machine MP4</p>
+                  </button>
+                )}
               </div>
 
-              {exportMode === "master-mp4" && (
+              {(exportMode === "browser-mp4" || exportMode === "local-ffmpeg") && (
                 <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-void border border-hairline text-xs">
                   <div className="flex items-center gap-1">
                     <span className="text-muted text-[11px] mr-1">Res:</span>
@@ -655,7 +757,7 @@ export function StudioShell() {
             <div className="p-3 rounded bg-void border border-hairline text-xs space-y-1 text-muted font-mono">
               <p>Project: {draft.name}</p>
               <p>
-                {draft.aspectRatio} | {exportMode === "master-mp4" ? `${exportRes} @ ${exportFps} fps` : `${draft.fps} fps`} | {(draft.durationUs / US_PER_SEC).toFixed(1)}s
+                {draft.aspectRatio} | {exportMode === "browser-mp4" || exportMode === "local-ffmpeg" ? `${exportRes} @ ${exportFps} fps` : `${draft.fps} fps`} | {(draft.durationUs / US_PER_SEC).toFixed(1)}s
               </p>
               <p>
                 Clips: {draft.videoSegments.length} | Effects: {draft.effects.filter((e) => e.enabled).length}
@@ -680,7 +782,12 @@ export function StudioShell() {
 
             {exportState === "done" && (exportDownloadUrl || exportSavedPath) && (
               <div className="p-3 rounded bg-elevated border border-hairline space-y-2">
-                <p className="text-xs text-ink font-medium">Render complete.</p>
+                <p className="text-xs text-ink font-medium">
+                  Render complete.{exportSizeLabel ? ` (${exportSizeLabel})` : ""}
+                </p>
+                {exportWarning && (
+                  <p className="text-[11px] text-amber-300">{exportWarning}</p>
+                )}
                 {exportSavedPath && (
                   <p className="font-mono text-[10px] text-muted break-all">
                     Saved: {exportSavedPath}
@@ -689,23 +796,33 @@ export function StudioShell() {
                 {exportDownloadUrl && (
                   <a
                     href={exportDownloadUrl}
-                    download={`${draft.name.toLowerCase().replace(/\s+/g, "-")}.webm`}
+                    download={`${draft.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "menocuts-export"}.${exportDownloadExt}`}
                     className="inline-block px-3.5 py-2 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand"
                   >
-                    Download Video (.webm)
+                    Download Video (.{exportDownloadExt})
                   </a>
                 )}
               </div>
             )}
 
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setExportOpen(false)}
-                className="px-3 py-1.5 rounded border border-hairline text-xs text-muted hover:text-ink"
-              >
-                Close
-              </button>
+              {exportState === "recording" && exportMode === "browser-mp4" ? (
+                <button
+                  type="button"
+                  onClick={() => exportAbortRef.current?.abort()}
+                  className="px-3 py-1.5 rounded border border-red-brand/60 text-xs text-red-text hover:bg-red-cta hover:text-white"
+                >
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setExportOpen(false)}
+                  className="px-3 py-1.5 rounded border border-hairline text-xs text-muted hover:text-ink"
+                >
+                  Close
+                </button>
+              )}
               <button
                 type="button"
                 disabled={exportState === "recording" || draft.durationUs <= 0}

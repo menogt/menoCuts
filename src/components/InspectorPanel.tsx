@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { VOICE_EFFECT_OPTIONS } from "@/engine/audioEngine";
+import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
 import { SPEED_CURVE_LABELS } from "@/engine/overlays";
 import {
   createDefaultCrop,
@@ -127,6 +128,8 @@ export function InspectorPanel() {
   const [audioSubTab, setAudioSubTab] = useState<"basic" | "voice">("basic");
   const [extractMsg, setExtractMsg] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [mattingBusy, setMattingBusy] = useState(false);
+  const [mattingStatus, setMattingStatus] = useState<string | null>(null);
 
   const draft = useEditorStore((s) =>
     s.shadowProposal && s.previewingShadow ? s.shadowProposal.draft : s.draft
@@ -1136,6 +1139,110 @@ export function InspectorPanel() {
                 </div>
                 {selectedVideo.mask && selectedVideo.mask.kind !== "none" && (
                   <div className="space-y-2.5 pt-1">
+                    {selectedVideo.mask.kind === "ai-matte" && (() => {
+                      const mid = selectedVideo.mask.matteMaterialId;
+                      const isGenerated = mediaRuntime.isGeneratedMatte(mid);
+                      const isPresetVideo = Boolean(
+                        mid && !isGenerated && draft.materials.videos.some((v) => v.id === mid)
+                      );
+                      const canGenerate =
+                        selectedVideoMat?.kind === "video" || selectedVideoMat?.kind === "image";
+
+                      return (
+                        <div className="p-2.5 rounded bg-void border border-hairline space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded font-mono text-[10px] border ${
+                                isGenerated
+                                  ? "border-emerald-400/50 bg-emerald-500/10 text-emerald-300"
+                                  : isPresetVideo
+                                    ? "border-hairline bg-elevated text-muted"
+                                    : "border-amber-400/50 bg-amber-500/10 text-amber-200"
+                              }`}
+                            >
+                              {isGenerated
+                                ? "Browser IS-Net ONNX Matte Ready"
+                                : isPresetVideo
+                                  ? "Preset Pre-Rendered Matte"
+                                  : "No Matte Generated Yet"}
+                            </span>
+                          </div>
+                          {canGenerate && (
+                            <button
+                              type="button"
+                              disabled={mattingBusy}
+                              onClick={async () => {
+                                if (!selectedVideoMat || !selectedVideo.mask) return;
+                                setMattingBusy(true);
+                                setMattingStatus("Preparing client AI matting...");
+                                try {
+                                  const matteId = `ai-matte-${selectedVideo.id}-${Date.now()}`;
+                                  if (selectedVideoMat.kind === "image") {
+                                    const img = mediaRuntime.getImageElement(selectedVideoMat.id);
+                                    if (!img) throw new Error("Image element is not loaded.");
+                                    const canvas = await runClientImageMatte(
+                                      img,
+                                      img.naturalWidth || 1280,
+                                      img.naturalHeight || 720,
+                                      (msg) => setMattingStatus(msg)
+                                    );
+                                    mediaRuntime.registerGeneratedMatte(matteId, {
+                                      startSec: 0,
+                                      fps: 1,
+                                      frames: [canvas],
+                                    });
+                                  } else {
+                                    const startSec = selectedVideo.sourceRange.startUs / US_PER_SEC;
+                                    const durSec = selectedVideo.sourceRange.durationUs / US_PER_SEC;
+                                    const result = await runClientVideoMatte(
+                                      selectedVideoMat.id,
+                                      startSec,
+                                      durSec,
+                                      10,
+                                      (matId, tSec) => mediaRuntime.seekVideoExact(matId, tSec),
+                                      (msg) => setMattingStatus(msg)
+                                    );
+                                    mediaRuntime.registerGeneratedMatte(matteId, result);
+                                  }
+                                  updateSegment(selectedVideo.id, {
+                                    mask: {
+                                      ...selectedVideo.mask,
+                                      kind: "ai-matte",
+                                      matteMaterialId: matteId,
+                                    },
+                                  });
+                                  setMattingStatus(
+                                    isGenerated
+                                      ? "Regenerated client IS-Net alpha matte."
+                                      : "Client IS-Net alpha matte ready and attached."
+                                  );
+                                } catch (err) {
+                                  setMattingStatus(
+                                    err instanceof Error
+                                      ? err.message
+                                      : "Client AI matting failed."
+                                  );
+                                } finally {
+                                  setMattingBusy(false);
+                                }
+                              }}
+                              className="w-full py-1.5 px-2 rounded border border-red-brand/60 bg-surface text-xs text-ink hover:bg-red-cta hover:text-white disabled:opacity-50 transition-colors"
+                            >
+                              {mattingBusy
+                                ? "Generating Matte..."
+                                : isGenerated
+                                  ? "Regenerate AI Matte (In-Browser)"
+                                  : "Generate AI Matte (In-Browser)"}
+                            </button>
+                          )}
+                          {mattingStatus && (
+                            <p className="font-mono text-[10px] text-muted leading-snug">
+                              {mattingStatus}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="space-y-1">
                       <label htmlFor="mask-bg-sel" className="text-xs text-muted">Background Replacement</label>
                       <select
@@ -1194,6 +1301,9 @@ export function InspectorPanel() {
                         }
                       />
                     </label>
+                    <p className="text-[10px] text-muted leading-snug">
+                      Dark Void Key and Soft Oval run instantly on GPU/Canvas without downloading an AI model.
+                    </p>
                   </div>
                 )}
               </div>

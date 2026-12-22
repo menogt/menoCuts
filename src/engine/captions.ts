@@ -64,6 +64,26 @@ function lerpColorHsv(a: [number, number, number], b: [number, number, number], 
   return `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(bl * 255)})`;
 }
 
+let cachedDisplayFontFamily: string | null = null;
+
+/**
+ * Resolve the Next.js-loaded SIL OFL `Inter Tight` font family at runtime
+ * so Canvas2D text matches the bundled Google Font verbatim.
+ */
+export function getDisplayFontFamily(): string {
+  if (cachedDisplayFontFamily) return cachedDisplayFontFamily;
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const raw = getComputedStyle(document.documentElement)
+      .getPropertyValue("--font-inter-tight")
+      .trim();
+    if (raw) {
+      cachedDisplayFontFamily = `${raw}, 'Plus Jakarta Sans', system-ui, sans-serif`;
+      return cachedDisplayFontFamily;
+    }
+  }
+  return "'Inter Tight', 'Plus Jakarta Sans', system-ui, sans-serif";
+}
+
 interface StyleTokens {
   fontFamily: string;
   weight: string;
@@ -206,8 +226,8 @@ const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
     uppercase: true,
   },
   "rztrc-arc": {
-    fontFamily: "'Coolvetica', 'Plus Jakarta Sans', system-ui, sans-serif",
-    weight: "400",
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "500",
     italic: false,
     unreadRgb: [0.97, 1.0, 1.0],
     activeRgb: [0.39, 0.63, 0.98],
@@ -217,8 +237,8 @@ const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
     uppercase: false,
   },
   "rztrc-box": {
-    fontFamily: "'Coolvetica', 'Plus Jakarta Sans', system-ui, sans-serif",
-    weight: "400",
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "500",
     italic: false,
     unreadRgb: [1.0, 1.0, 1.0],
     activeRgb: [0.39, 0.63, 0.98],
@@ -239,8 +259,8 @@ const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
     uppercase: true,
   },
   "rztrc-pop": {
-    fontFamily: "'Coolvetica', 'Plus Jakarta Sans', system-ui, sans-serif",
-    weight: "400",
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "500",
     italic: false,
     unreadRgb: [1.0, 1.0, 1.0],
     activeRgb: [0.39, 0.63, 0.98],
@@ -250,8 +270,8 @@ const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
     uppercase: false,
   },
   "rztrc-constellation": {
-    fontFamily: "'Coolvetica', 'Plus Jakarta Sans', system-ui, sans-serif",
-    weight: "400",
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "500",
     italic: false,
     unreadRgb: [0.94, 0.99, 1.0],
     activeRgb: [0.39, 0.63, 0.98],
@@ -261,8 +281,8 @@ const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
     uppercase: false,
   },
   "rztrc-credit": {
-    fontFamily: "'Coolvetica', 'Plus Jakarta Sans', system-ui, sans-serif",
-    weight: "400",
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "500",
     italic: false,
     unreadRgb: [0.95, 0.99, 0.99],
     activeRgb: [0.39, 0.63, 0.98],
@@ -363,7 +383,11 @@ export function renderKineticCaptions(
   const scaleFactor = height / 720;
 
   for (const activeClip of activeClips) {
-    const tokens = STYLE_MAP[activeClip.style] ?? STYLE_MAP["punch-yellow"];
+    const rawTokens = STYLE_MAP[activeClip.style] ?? STYLE_MAP["punch-yellow"];
+    const tokens =
+      rawTokens.fontFamily === "DISPLAY_TOKEN"
+        ? { ...rawTokens, fontFamily: getDisplayFontFamily() }
+        : rawTokens;
     const fontSize = Math.max(18, Math.round(activeClip.fontSizePx * scaleFactor));
     const fontStyle = tokens.italic ? "italic " : "";
     ctx.font = `${fontStyle}${tokens.weight} ${fontSize}px ${tokens.fontFamily}`;
@@ -643,7 +667,7 @@ export function renderKineticCaptions(
       const entryP = easeOutExpo(Math.min(1, clipAgeUs / 240_000));
       ctx.save();
       ctx.globalAlpha = fadeOutAlpha * entryP;
-      ctx.font = `400 ${fontSize}px ${tokens.fontFamily}`;
+      ctx.font = `500 ${fontSize}px ${tokens.fontFamily}`;
       ctx.textAlign = "center";
 
       const track = fontSize * 0.13;
@@ -698,7 +722,7 @@ export function renderKineticCaptions(
       const trackHero = heroSize * 0.09;
 
       ctx.save();
-      ctx.font = `400 ${heroSize}px ${tokens.fontFamily}`;
+      ctx.font = `500 ${heroSize}px ${tokens.fontFamily}`;
       const w0 = topLeft ? measureTrackedWidth(ctx, topLeft.text.toLowerCase(), trackHero) : 0;
       ctx.font = `700 ${kanjiSize}px 'Plus Jakarta Sans', system-ui, sans-serif`;
       const w1 = topKanji ? ctx.measureText(topKanji.text).width : 0;
@@ -730,7 +754,7 @@ export function renderKineticCaptions(
           ctx.save();
           ctx.translate(lx + w0 * 0.5, topY);
           ctx.scale(textSc, textSc);
-          ctx.font = `400 ${heroSize}px ${tokens.fontFamily}`;
+          ctx.font = `500 ${heroSize}px ${tokens.fontFamily}`;
           ctx.shadowColor = "rgba(0, 10, 16, 0.48)";
           ctx.shadowBlur = 10 * scaleFactor;
           drawTrackedCoolvetica(ctx, label, 0, 0, heroSize, trackHero, "#FFFFFF", chaseIdx, "#64A1FA", true);
@@ -759,7 +783,7 @@ export function renderKineticCaptions(
       // Row 2: Crisp solid pure-white Coolvetica rounded box (50% flash -> 1f blank -> 100% solid white rounded box w/ dark Coolvetica text)
       if (boxWord && f >= 5) {
         const f2 = f - 5;
-        ctx.font = `400 ${bSize}px ${tokens.fontFamily}`;
+        ctx.font = `500 ${bSize}px ${tokens.fontFamily}`;
         const trackB = bSize * 0.09;
         const bw = measureTrackedWidth(ctx, boxWord.text.toLowerCase(), trackB);
         const padX = bSize * 0.44;
@@ -843,7 +867,7 @@ export function renderKineticCaptions(
 
       // Measure natural width of each line at base fontSize + +100 tracking (+0.10em),
       // then normalize per-line font size so stacked lines form a razor-matched Swiss editorial block!
-      ctx.font = `400 ${fontSize}px ${tokens.fontFamily}`;
+      ctx.font = `500 ${fontSize}px ${tokens.fontFamily}`;
       const rawWidths = lineTexts.map((txt) => measureTrackedWidth(ctx, txt, fontSize * 0.1));
       const targetBlockW =
         lineTexts.length > 1
@@ -854,7 +878,7 @@ export function renderKineticCaptions(
         const ratio = rawWidths[li] > 1 ? targetBlockW / rawWidths[li] : 1;
         const clampedRatio = lineTexts.length > 1 ? Math.max(0.76, Math.min(1.62, ratio)) : 1.0;
         const lSize = Math.round(fontSize * clampedRatio);
-        ctx.font = `400 ${lSize}px ${tokens.fontFamily}`;
+        ctx.font = `500 ${lSize}px ${tokens.fontFamily}`;
         const trk = lSize * 0.1;
         const lWidth = measureTrackedWidth(ctx, txt, trk);
         return { text: txt, size: lSize, track: trk, width: lWidth, isPink: pinkRe.test(txt) };
@@ -941,7 +965,7 @@ export function renderKineticCaptions(
         ctx.save();
         ctx.translate(0, ly);
         ctx.scale(textScale, textScale);
-        ctx.font = `400 ${line.size}px ${tokens.fontFamily}`;
+        ctx.font = `500 ${line.size}px ${tokens.fontFamily}`;
         // Ultra-clean editorial shadow only (NO muddy black outline stroke!)
         ctx.shadowColor = line.isPink ? "rgba(255, 110, 210, 0.52)" : "rgba(0, 8, 16, 0.48)";
         ctx.shadowBlur = (line.isPink ? 18 : 10) * scaleFactor;
@@ -958,7 +982,7 @@ export function renderKineticCaptions(
     if (activeClip.style === "rztrc-constellation") {
       const fullText = words.map((w) => w.text.toLowerCase()).join(" ");
       const dispSize = Math.round(fontSize * 1.28);
-      ctx.font = `400 ${dispSize}px ${tokens.fontFamily}`;
+      ctx.font = `500 ${dispSize}px ${tokens.fontFamily}`;
       const trk = dispSize * 0.1;
       const tw = measureTrackedWidth(ctx, fullText, trk);
       const lx = computeAnchorX(activeClip.xPercent, activeClip.align, tw, width);
@@ -1038,7 +1062,7 @@ export function renderKineticCaptions(
       ctx.fillRect(0, 0, width, height);
 
       const cSize = Math.round(fontSize * 0.96);
-      ctx.font = `400 ${cSize}px ${tokens.fontFamily}`;
+      ctx.font = `500 ${cSize}px ${tokens.fontFamily}`;
       ctx.shadowColor = "rgba(100, 210, 255, 0.72)";
       ctx.shadowBlur = 14 * scaleFactor;
       drawTrackedCoolvetica(ctx, shown, width * 0.5, baseY, cSize, cSize * 0.08, "#EFFCFF", -1, "#64A1FA", true);

@@ -1,45 +1,5 @@
 @import "tailwindcss";
 
-@font-face {
-  font-family: "Coolvetica";
-  src: url("/fonts/coolvetica-rg.otf") format("opentype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Coolvetica";
-  src: url("/fonts/coolvetica-rg.otf") format("opentype");
-  font-weight: 600 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Coolvetica";
-  src: url("/fonts/coolvetica-rg-it.otf") format("opentype");
-  font-weight: 400 900;
-  font-style: italic;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Coolvetica Condensed";
-  src: url("/fonts/coolvetica-rg-cond.otf") format("opentype");
-  font-weight: 400 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Coolvetica Heavy";
-  src: url("/fonts/coolvetica-hv-comp.otf") format("opentype");
-  font-weight: 400 900;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --bg-void: #07080c;
   --bg-surface: #0e1118;
@@ -57,6 +17,7 @@
 @theme inline {
   --font-serif: var(--font-cormorant), Georgia, serif;
   --font-sans: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-inter-tight), var(--font-jakarta), system-ui, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 
   --color-void: var(--bg-void);

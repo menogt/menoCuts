@@ -1,11 +1,19 @@
 import type { Metadata } from "next";
-import { Cormorant_Garamond, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Cormorant_Garamond, Inter_Tight, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
 const cormorant = Cormorant_Garamond({
   subsets: ["latin"],
   weight: ["500", "600", "700"],
   variable: "--font-cormorant",
+  display: "swap",
+});
+
+const interTight = Inter_Tight({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  style: ["normal", "italic"],
+  variable: "--font-inter-tight",
   display: "swap",
 });
 
@@ -27,7 +35,7 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://menocuts.vercel.app"),
   title: "menoCuts | Browser WebGL2 & AI Video Editor by Meno Pixels Studio",
   description:
-    "Clean-room WebGL2 ping-pong video compositor, Dual-Null motion rig, Coolvetica kinetic captions, AI matting, beat-sync audio engine, and Shadow-Draft AI Director.",
+    "Clean-room WebGL2 ping-pong video compositor, Dual-Null motion rig, kinetic display typography, AI matting, beat-sync audio engine, and Shadow-Draft AI Director.",
   icons: {
     icon: [{ url: "/brand/menocuts-icon.png", type: "image/png" }],
     apple: "/brand/menocuts-icon.png",
@@ -50,7 +58,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "menoCuts | Browser WebGL2 & AI Video Editor",
     description:
-      "Clean-room WebGL2 GPU video editor with Dual-Null motion rig, Coolvetica kinetic captions, and AI Director.",
+      "Clean-room WebGL2 GPU video editor with Dual-Null motion rig, kinetic display typography, and AI Director.",
     images: ["/brand/menocuts-og.png"],
   },
 };
@@ -63,7 +71,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${cormorant.variable} ${jakarta.variable} ${jetbrains.variable}`}
+      className={`${cormorant.variable} ${jakarta.variable} ${jetbrains.variable} ${interTight.variable}`}
     >
       <body className="bg-void text-ink antialiased selection:bg-red-brand/30 selection:text-ink">
         <a href="#editor-main" className="skip-link">

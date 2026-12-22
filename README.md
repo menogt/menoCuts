@@ -6,14 +6,13 @@
 
 <p align="center">
   <strong>Browser-based WebGL2 GPU &amp; AI Video Editor</strong><br />
-  Built by <a href="https://menopixels.studio/">Meno Pixels Studio</a>: combining CapCut-class timeline ergonomics, After Effects Dual-Null motion curves, centered GPU transitions, AI subject matting, kinetic Coolvetica typography, and a Shadow-Draft AI Director inside the browser.
+  Built by <a href="https://menopixels.studio/">Meno Pixels Studio</a>: combining CapCut-class timeline ergonomics, After Effects Dual-Null motion curves, centered GPU transitions, client-side AI subject matting, kinetic display typography, and a Shadow-Draft AI Director inside the browser.
 </p>
 
 <p align="center">
   <a href="https://menocuts.vercel.app"><strong>Live Editor</strong></a> &nbsp;&middot;&nbsp;
-  <a href="https://menocuts.vercel.app/?amv=rztrc"><strong>Try Apothecary Diaries (rztrc) Preset</strong></a> &nbsp;&middot;&nbsp;
-  <a href="https://menocuts.vercel.app/?amv=xenoz"><strong>Try Solo Leveling (Xenoz) Preset</strong></a> &nbsp;&middot;&nbsp;
-  <a href="https://menocuts.vercel.app/?amv=dmc"><strong>Try DMC 60s AMV Preset</strong></a>
+  <a href="https://menocuts.vercel.app/?pack=emerald"><strong>Try Emerald Glow Pop Pack</strong></a> &nbsp;&middot;&nbsp;
+  <a href="https://menocuts.vercel.app/?pack=obsidian"><strong>Try Obsidian Velocity Pack</strong></a>
 </p>
 
 ---
@@ -47,39 +46,43 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
   - **GPU Motion Tile** (`mirrorUV`) preventing black border leaks during rapid zooms and shakes.
   - **8-Tap Velocity-Linked Directional Motion Blur** driven by centered finite-difference derivatives of the rig transform, with a live `MB` toggle in the player toolbar so curves can be inspected raw before turning blur back on.
 
-### 3. Subject Masking & Layered Compositing (`src/engine/masking.ts`)
-- Supports **AI Alpha Matte** (`isnet-anime` matte playback), **Dark-Void Keying** (zero-hole smooth luma keying for dark studio shots), **Ellipse**, and **Rounded Rectangle** masks.
+### 3. Subject Masking & Layered Compositing (`src/engine/masking.ts`, `src/engine/clientMatting.ts`)
+- **In-Browser AI Matting (User Uploads)**: Runs quantized **IS-Net (`isnet-general-use-q8` / `isnet_quint8`)** directly in the browser via **ONNX Runtime Web** (`webgpu` with `wasm` fallback), cached locally with Cache API after first download (~44 MB, zero GPU server bill).
+- **Preset Pre-Rendered Mattes**: Clearly labeled in the Inspector when a study preset references a pre-rendered matte video.
+- **Instant GPU/Canvas Modes**: **Dark-Void Keying**, **Ellipse**, and **Rounded Rectangle** masks run instantaneously with zero model download.
 - Continuous procedural backdrops (`emerald-studio`, `feet-stage`, `starfield-indigo`, `dim-bg`), feathered rim glow, and behind-subject sticker/text occlusion.
 
-### 4. Coolvetica Kinetic Typography Engine (`src/engine/captions.ts`)
-- Ships bundled Coolvetica OpenType webfonts (`public/fonts/`).
-- Supports stepped rounded-box pop-ins, per-character `#64A1FA` color chase, width-matched multi-line stacking, constellation scatter, arc lyrics, and classic creator styles (`rztrc-pop`, `rztrc-box`, `rztrc-constellation`, `rztrc-arc`, `punch-yellow`, `crimson-cinema`, `neon-box`, `editorial-serif`).
+### 4. Kinetic Display Typography Engine (`src/engine/captions.ts`)
+- Uses SIL OFL **Inter Tight** (loaded cleanly via `next/font/google`, zero proprietary embedded fonts).
+- Supports stepped rounded-box pop-ins, per-character `#64A1FA` color chase, width-matched multi-line stacking, constellation scatter, arc lyrics, and creator styles (`rztrc-pop`, `rztrc-box`, `rztrc-constellation`, `rztrc-arc`, `punch-yellow`, `crimson-cinema`, `neon-box`, `editorial-serif`).
 
 ### 5. CapCut-Class Multi-Track Timeline & Web Audio Engine (`src/components/TimelinePanel.tsx`, `src/engine/audioEngine.ts`)
 - Microsecond-precision timeline IR (`src/engine/types.ts`, `src/store/useEditorStore.ts`) with separated Materials registry, `V2` (Overlay PIP), `V1` (Main), `FX`, `Stickers`, `Text`, and `Audio` tracks.
 - Magnetic snapping to playhead, clip edges, markers, and detected audio downbeats; ripple delete, blade splitting (`B` / `S`), Q/W head-tail trims, freeze frames, speed curves (`xenoz-twixtor`, `hero`, `montage`, `bullet`, `slam-coast`), track mute/hide/lock, and full Undo/Redo history.
-- **Web Audio Graph**: 3-band EQ, dynamics compressor/limiter, beat detection & beat-reactive shader pulses, volume fades, and offline 48 kHz WAV rendering via `OfflineAudioContext`.
+- **Web Audio Graph**: 3-band EQ, dynamics compressor/limiter, beat detection & beat-reactive shader pulses, volume fades, and offline 48 kHz stereo `AudioBuffer` / WAV rendering via `OfflineAudioContext`.
 
 ### 6. Shadow-Draft AI Director (`src/engine/aiDirector.ts`, `src/app/api/ai-director/route.ts`)
 - Non-destructive **Shadow Draft** workflow: describe an edit brief in natural language, preview the proposed `EditOp[]` timeline diff side-by-side with your original draft, then **Commit** or **Discard** in one click.
-- Works offline with a zero-latency deterministic compiler and automatically upgrades to Gemini (`gemini-2.5-flash`) when `GEMINI_API_KEY` is configured.
+- Works offline with a zero-latency deterministic compiler and automatically upgrades to **Gemini (`gemini-3.5-flash-lite`)** (configurable via `GEMINI_MODEL`) when `GEMINI_API_KEY` is configured.
 
-### 7. Dual Export Pipeline
-- **Quick Live WebM (Cloud & Browser)**: 100% client-side `canvas.captureStream` + Web Audio `MediaRecorder` export with instant browser download.
-- **Master HD MP4 (Local FFmpeg)**: Deterministic frame-by-frame offline renderer (`/api/offline-export`) outputting locked 30/60 fps H.264 + 48 kHz AAC MP4 with zero dropped frames.
+### 7. Browser-Native MP4 Export Pipeline (`src/engine/browserMp4Export.ts`)
+- **Master HD MP4 (Browser WebCodecs + `mediabunny`)**: Default on both cloud and local builds. Encodes deterministic locked 30/60 fps H.264 MP4 + 48 kHz stereo AAC/Opus directly on the user's browser GPU with zero server compute and zero FFmpeg install.
+- **Quick Live WebM (Fallback)**: Client-side `canvas.captureStream` + Web Audio `MediaRecorder` fallback for browsers lacking WebCodecs `VideoEncoder`.
+- **Local FFmpeg (Optional Dev Mode)**: Appears only on `localhost` via `/api/offline-export`.
 
 ---
 
-## Built-In AMV Study Presets
+## Royalty-Free Style Packs
 
-Load any preset directly from the top toolbar or URL query parameter:
+Load any clean, royalty-free procedural style pack directly from the top toolbar:
 
-| Preset | Query URL | Highlights |
+| Style Pack | Query URL | Highlights |
 | :--- | :--- | :--- |
-| **Apothecary Diaries (`rztrc` style)** | `/?amv=rztrc` | Centered `bloom-whip` & `silky-whip` cuts, `bokeh-defocus` into 3D `"retro"` cards, dark-void emerald masking, Coolvetica stepped pop captions, Dual-Null circular shakes |
-| **Solo Leveling (`Xenoz` style)** | `/?amv=xenoz` | Beat-synced Twixtor speed curves, eye-zoom punches, behind-subject occluded typography, deep glow & halation bloom |
-| **Devil May Cry (60s AMV)** | `/?amv=dmc` | Multi-clip 60-second beat-locked montage with full audio track, color grading, and reactive GPU FX |
+| **Emerald Glow Pop** | `/?pack=emerald` | Centered `bloom-whip` & `silky-whip` cuts, `bokeh-defocus` into 3D starfield card, Dual-Null circular shakes, bokeh orbs, stepped `Inter Tight` captions |
+| **Obsidian Velocity** | `/?pack=obsidian` | Beat-synced Twixtor speed curves, `tile-zoom-warp`, `eye-zoom-punch`, `fisheye-suction`, `deep-glow`, `optics-warp`, and `s-shake` |
 | **Demo Project** | `/` (click **Demo**) | Procedural multi-scene canvas testbench for experimenting without importing files |
+
+> Archived non-commercial technical study presets remain reachable via query URL (`/?amv=rztrc`, `/?amv=xenoz`, `/?amv=dmc`) strictly for personal architecture reference and are not featured on the public toolbar.
 
 ---
 
@@ -127,9 +130,10 @@ Create `.env.local` to enable LLM-powered AI Director plans (otherwise the local
 
 ```env
 GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-3.5-flash-lite # optional override
 ```
 
-> **Note:** Local **Master HD MP4** export requires `ffmpeg` on your `PATH`. Browser **Quick Live WebM** export works out of the box both locally and on deployed hosts.
+> **Note:** Default **Master HD MP4** export runs 100% in the browser via WebCodecs + `mediabunny` with zero local FFmpeg install required. Optional **Local FFmpeg** export appears only when running on `localhost`.
 
 ---
 
@@ -139,25 +143,27 @@ GEMINI_API_KEY=your_gemini_api_key
 src/
   app/
     api/
-      ai-director/        # Optional Gemini 2.5 Flash EditOp[] compiler
-      offline-export/     # Local deterministic FFmpeg Master MP4 pipeline
+      ai-director/        # Optional Gemini 3.5 Flash-Lite EditOp[] compiler
+      offline-export/     # Optional local FFmpeg Master MP4 pipeline
       save-export/        # Local export persistence helper
-    layout.tsx            # Metadata, fonts, menoCuts branding & OpenGraph
+    layout.tsx            # Metadata, Inter Tight font, menoCuts branding & OpenGraph
     page.tsx              # Studio entrypoint
   components/
-    StudioShell.tsx       # Top bar, preset loaders, Export & Shortcuts dialogs
+    StudioShell.tsx       # Top bar, royalty-free Style Packs, Export & Shortcuts dialogs
     PreviewCanvas.tsx     # WebGL2 + 2D overlay loop, centered transitions & exact frame stepper
     TimelinePanel.tsx     # Multi-track CapCut-style timeline, snapping, drag/trim/split
-    InspectorPanel.tsx    # Basic, Dual-Null Motion Rig, Mask, Color, Wheels, HSL, Key, FX, Audio
+    InspectorPanel.tsx    # Basic, Dual-Null Motion Rig, Mask (+ client ONNX), Color, Wheels, HSL, Key, FX, Audio
     LeftLibraryPanel.tsx  # Media import, Effects, Transitions, Captions, Stickers, Audio library
     AiPilotDrawer.tsx     # Shadow-Draft AI Director UI
-    fileImporter.ts       # Media ingestion + rztrc / Xenoz / DMC preset builders
+    fileImporter.ts       # Media ingestion + Style Packs & archived study presets
   engine/
     compositor.ts         # WebGL2 ping-pong shader orchestrator
     shaders.ts            # GLSL 300 es fragment shaders (33 FX, 27 transitions, motion blur)
+    browserMp4Export.ts   # WebCodecs + mediabunny H.264 MP4 exporter
+    clientMatting.ts      # In-browser ONNX Runtime Web + quantized IS-Net matting
     motionRig.ts          # 3-Null animation rig + circular shake + velocity math
     masking.ts            # AI matte, dark-void key, shape masks & procedural backdrops
-    captions.ts           # Coolvetica kinetic caption renderer
+    captions.ts           # SIL OFL Inter Tight kinetic caption renderer
     overlays.ts           # Procedural motion stickers & HUD elements
     audioEngine.ts        # Beat detector, live playback & OfflineAudioContext WAV mix
     colorMath.ts          # Color wheels, HSL & LUT presets

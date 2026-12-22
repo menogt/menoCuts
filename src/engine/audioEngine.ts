@@ -749,15 +749,15 @@ export class StudioAudioGraph {
 
   /**
    * Render all AudioSegments with exact trim, fades, speed, pitch, pan, 3-band EQ,
-   * Voice FX, noise reduction, and master limiter into a lossless 48 kHz 16-bit WAV Blob
-   * for deterministic frame-by-frame offline MP4 export.
+   * Voice FX, noise reduction, and master limiter into a stereo 48 kHz AudioBuffer
+   * (used by WebCodecs browser MP4 export and WAV encoding).
    */
-  public async renderOfflineWav(
+  public async renderOfflineAudioBuffer(
     segments: AudioSegment[],
     totalDurationUs: number,
     trackMuted: boolean,
     masterSettings: AudioTrackSettings
-  ): Promise<Blob> {
+  ): Promise<AudioBuffer> {
     const sampleRate = 48000;
     const durationSec = Math.max(0.5, totalDurationUs / US_PER_SEC);
     const totalSamples = Math.ceil(durationSec * sampleRate);
@@ -878,7 +878,25 @@ export class StudioAudioGraph {
       }
     }
 
-    const rendered = await offCtx.startRendering();
+    return offCtx.startRendering();
+  }
+
+  /**
+   * Render all AudioSegments into a lossless 48 kHz 16-bit WAV Blob
+   * for deterministic frame-by-frame local FFmpeg MP4 export.
+   */
+  public async renderOfflineWav(
+    segments: AudioSegment[],
+    totalDurationUs: number,
+    trackMuted: boolean,
+    masterSettings: AudioTrackSettings
+  ): Promise<Blob> {
+    const rendered = await this.renderOfflineAudioBuffer(
+      segments,
+      totalDurationUs,
+      trackMuted,
+      masterSettings
+    );
     return encodeAudioBufferToWav(rendered);
   }
 }

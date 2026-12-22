@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { computeBeatPulse } from "@/engine/audioEngine";
-import { renderKineticCaptions } from "@/engine/captions";
+import { renderKineticCaptions, getDisplayFontFamily } from "@/engine/captions";
 import { PingPongCompositor } from "@/engine/compositor";
 import { renderDemoScene } from "@/engine/demoFootage";
 import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop } from "@/engine/masking";
@@ -81,12 +81,14 @@ export function PreviewCanvas() {
   }, []);
 
   useEffect(() => {
-    // Preload real Coolvetica OTF webfonts immediately so Canvas2D never falls back to sans-serif
+    // Preload SIL OFL Inter Tight display webfont immediately so Canvas2D never falls back to sans-serif
     if (typeof document !== "undefined" && "fonts" in document) {
+      const disp = getDisplayFontFamily().split(",")[0].trim();
       void Promise.all([
-        document.fonts.load('400 64px "Coolvetica"'),
-        document.fonts.load('700 64px "Coolvetica"'),
-        document.fonts.load('italic 400 64px "Coolvetica"'),
+        document.fonts.load(`400 64px ${disp}`),
+        document.fonts.load(`500 64px ${disp}`),
+        document.fonts.load(`700 64px ${disp}`),
+        document.fonts.load(`italic 500 64px ${disp}`),
       ]).catch(() => {});
     }
 
@@ -217,19 +219,28 @@ export function PreviewCanvas() {
       const tr = evaluateSegmentTransform(seg, playheadUs);
       const mask = seg.mask && seg.mask.kind !== "none" ? seg.mask : null;
 
-      if (mask && mat?.kind === "video" && cutoutScratchRef.current && alphaScratchRef.current) {
-        const synced = mediaRuntime.syncVideoFrame(
-          mat.id,
-          sourceSec,
-          playing,
-          instantaneousRate,
-          seg.volume ?? 1,
-          trackMuted || (seg.muted ?? false)
-        );
+      if (mask && (mat?.kind === "video" || mat?.kind === "image") && cutoutScratchRef.current && alphaScratchRef.current) {
+        const synced =
+          mat.kind === "video"
+            ? mediaRuntime.syncVideoFrame(
+                mat.id,
+                sourceSec,
+                playing,
+                instantaneousRate,
+                seg.volume ?? 1,
+                trackMuted || (seg.muted ?? false)
+              )
+            : (() => {
+                const img = mediaRuntime.getImageElement(mat.id);
+                return img
+                  ? { source: img, width: img.naturalWidth || w, height: img.naturalHeight || h }
+                  : null;
+              })();
         if (synced) {
           const matteSynced =
             mask.kind === "ai-matte" && mask.matteMaterialId
-              ? mediaRuntime.syncVideoFrame(mask.matteMaterialId, sourceSec, playing, instantaneousRate, 0, true, true)
+              ? mediaRuntime.getGeneratedMatteFrame(mask.matteMaterialId, sourceSec) ??
+                mediaRuntime.syncVideoFrame(mask.matteMaterialId, sourceSec, playing, instantaneousRate, 0, true, true)
               : null;
           renderBackdropAndTuckedStickers(ctx, activeDraft, seg, playheadUs, synced, w, h);
           compositeMaskedSubject(
@@ -399,12 +410,21 @@ export function PreviewCanvas() {
       const tr = evaluateSegmentTransform(seg, playheadUs);
       const mask = seg.mask && seg.mask.kind !== "none" ? seg.mask : null;
 
-      if (mask && mat?.kind === "video" && cutoutScratchRef.current && alphaScratchRef.current) {
-        const synced = await mediaRuntime.seekVideoExact(mat.id, sourceSec);
+      if (mask && (mat?.kind === "video" || mat?.kind === "image") && cutoutScratchRef.current && alphaScratchRef.current) {
+        const synced =
+          mat.kind === "video"
+            ? await mediaRuntime.seekVideoExact(mat.id, sourceSec)
+            : (() => {
+                const img = mediaRuntime.getImageElement(mat.id);
+                return img
+                  ? { source: img, width: img.naturalWidth || w, height: img.naturalHeight || h }
+                  : null;
+              })();
         if (synced) {
           const matteSynced =
             mask.kind === "ai-matte" && mask.matteMaterialId
-              ? await mediaRuntime.seekVideoExact(mask.matteMaterialId, sourceSec)
+              ? mediaRuntime.getGeneratedMatteFrame(mask.matteMaterialId, sourceSec) ??
+                (await mediaRuntime.seekVideoExact(mask.matteMaterialId, sourceSec))
               : null;
           renderBackdropAndTuckedStickers(ctx, activeDraft, seg, playheadUs, synced, w, h);
           compositeMaskedSubject(

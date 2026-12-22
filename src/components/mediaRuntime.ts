@@ -40,10 +40,17 @@ interface ManagedVideo {
   hasValidFrame: boolean;
 }
 
+interface GeneratedMatteEntry {
+  startSec: number;
+  fps: number;
+  frames: HTMLCanvasElement[];
+}
+
 class MediaRuntime {
   public readonly audioGraph = new StudioAudioGraph();
   private videos = new Map<string, ManagedVideo>();
   private imageEls = new Map<string, HTMLImageElement>();
+  private generatedMattes = new Map<string, GeneratedMatteEntry>();
   private objectUrls = new Map<string, string>();
   private demoAudioReady = false;
   private compositeCanvas: HTMLCanvasElement | null = null;
@@ -510,6 +517,27 @@ class MediaRuntime {
     return { objectUrl, thumbnailUrl, width, height };
   }
 
+  public registerGeneratedMatte(id: string, entry: GeneratedMatteEntry): void {
+    this.generatedMattes.set(id, entry);
+  }
+
+  public isGeneratedMatte(id: string | undefined): boolean {
+    if (!id) return false;
+    return this.generatedMattes.has(id);
+  }
+
+  public getGeneratedMatteFrame(
+    id: string,
+    sourceSec: number
+  ): { source: CanvasImageSource; width: number; height: number } | null {
+    const entry = this.generatedMattes.get(id);
+    if (!entry || entry.frames.length === 0) return null;
+    const rawIdx = Math.round((sourceSec - entry.startSec) * entry.fps);
+    const idx = Math.max(0, Math.min(entry.frames.length - 1, rawIdx));
+    const frame = entry.frames[idx];
+    return { source: frame, width: frame.width, height: frame.height };
+  }
+
   public disposeMedia(id: string): void {
     const entry = this.videos.get(id);
     if (entry) {
@@ -519,6 +547,7 @@ class MediaRuntime {
       this.videos.delete(id);
     }
     this.imageEls.delete(id);
+    this.generatedMattes.delete(id);
     const url = this.objectUrls.get(id);
     if (url) {
       URL.revokeObjectURL(url);

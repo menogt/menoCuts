@@ -1,5 +1,6 @@
 "use client";
 
+import { getDisplayFontFamily } from "@/engine/captions";
 import {
   createDefaultAudioSegment,
   createDefaultAudioSettings,
@@ -740,13 +741,14 @@ export async function triggerLoadXenozRemakeProject(): Promise<void> {
  */
 export async function triggerLoadRztrcRemakeProject(): Promise<void> {
   const store = useEditorStore.getState();
-  store.setStatusNotice("Loading The Apothecary Diaries raw clips & Coolvetica rztrc stack...");
+  store.setStatusNotice("Loading Apothecary Diaries study timeline & kinetic display stack...");
 
-  // Ensure real Coolvetica OTF font is decoded before the first Canvas2D frame renders
+  // Ensure SIL OFL Inter Tight display font is decoded before the first Canvas2D frame renders
   if (typeof document !== "undefined" && "fonts" in document) {
+    const disp = getDisplayFontFamily().split(",")[0].trim();
     await Promise.all([
-      document.fonts.load('400 64px "Coolvetica"'),
-      document.fonts.load('700 64px "Coolvetica"'),
+      document.fonts.load(`500 64px ${disp}`),
+      document.fonts.load(`700 64px ${disp}`),
       document.fonts.ready,
     ]).catch(() => {});
   }
@@ -971,7 +973,7 @@ export async function triggerLoadRztrcRemakeProject(): Promise<void> {
       driftScaleTo: 1.11,
       motionRig: { inPreset: "none", outPreset: "none", flowDir: 1, secondaryScale: 0.05, circularShake: 0.2, swingDeg: 1.4, swingFreqHz: 0.9, velocityBlur: 0.75 },
     },
-    // 11. Starry dress hold + Coolvetica curved arc ("is this illegal?" / "here's twenty for ya")
+    // 11. Starry dress hold + Kinetic Display curved arc ("is this illegal?" / "here's twenty for ya")
     {
       startSec: 8.67,
       endSec: 9.33,
@@ -1226,7 +1228,7 @@ export async function triggerLoadRztrcRemakeProject(): Promise<void> {
     };
   };
 
-  // Frame-exact Pass 1 + Pass 2 Lyrics + Editorial Outro Plate (authentic lowercase Coolvetica + 5-frame stepped reveal)
+  // Frame-exact Pass 1 + Pass 2 Lyrics + Editorial Outro Plate (lowercase Inter Tight display + 5-frame stepped reveal)
   const captions: KineticCaptionClip[] = [
     // Pass 1 (0.00s -> 13.60s)
     mkCap("rz-p1-1", 0.78, 1.54, ["my name is", "pink"], "rztrc-pop", 74, 50, "center", 60),
@@ -1583,5 +1585,363 @@ export async function triggerLoadRztrcRemakeProject(): Promise<void> {
   store.loadCustomDraft(
     draft,
     `Loaded Apothecary Diaries rztrc Remake (${videoSegments.length} cuts, Dual Emerald/Indigo LUTs, 3D Starfield Cards, Cursor Click, Starburst Tunnel).`
+  );
+}
+
+/**
+ * Royalty-free procedural Style Pack 1: "Emerald Glow Pop"
+ * Showcases cut-centered bloom/silky/bokeh transitions, 3D starfield card,
+ * Dual-Null circular shakes with velocity blur, bokeh orbs, and stepped Inter Tight typography
+ * using 100% original procedural demo visuals and synthesized 124 BPM audio.
+ */
+export async function triggerLoadEmeraldPopPack(): Promise<void> {
+  const store = useEditorStore.getState();
+  if (typeof document !== "undefined" && "fonts" in document) {
+    const disp = getDisplayFontFamily().split(",")[0].trim();
+    await Promise.all([
+      document.fonts.load(`500 64px ${disp}`),
+      document.fonts.load(`700 64px ${disp}`),
+      document.fonts.ready,
+    ]).catch(() => {});
+  }
+
+  mediaRuntime.ensureDemoAudio();
+  const thumbs: [string, string, string] = [
+    mediaRuntime.generateDemoThumbnail(0),
+    mediaRuntime.generateDemoThumbnail(1),
+    mediaRuntime.generateDemoThumbnail(2),
+  ];
+  const videos: VideoMaterial[] = [
+    { id: "pack-em-0", name: "Coastal Horizon (Synth)", kind: "demo-scene", demoSceneIndex: 0, thumbnailUrl: thumbs[0], durationUs: 10 * US_PER_SEC, width: 1280, height: 720, accentHex: "#32ff9a" },
+    { id: "pack-em-1", name: "Key-Light Portrait (Synth)", kind: "demo-scene", demoSceneIndex: 1, thumbnailUrl: thumbs[1], durationUs: 10 * US_PER_SEC, width: 1280, height: 720, accentHex: "#54fce2" },
+    { id: "pack-em-2", name: "Kinetic Brand Grid (Synth)", kind: "demo-scene", demoSceneIndex: 2, thumbnailUrl: thumbs[2], durationUs: 10 * US_PER_SEC, width: 1280, height: 720, accentHex: "#62fce3" },
+  ];
+
+  const totalUs = 12 * US_PER_SEC;
+  const bpm = 124;
+  const periodUs = Math.round((60 / bpm) * US_PER_SEC);
+  const beatsUs: number[] = [];
+  const downbeatsUs: number[] = [];
+  for (let i = 0; i * periodUs < totalUs; i++) {
+    const t = i * periodUs;
+    beatsUs.push(t);
+    if (i % 4 === 0) downbeatsUs.push(t);
+  }
+  const waveformPeaks = Array.from({ length: 160 }, (_, i) => {
+    const tSec = (i / 160) * 12;
+    const hit = Math.exp(-((tSec / (60 / bpm)) % 1) * 6);
+    return Math.min(1, (0.24 + 0.76 * hit) * (tSec >= 3.85 ? 1 : 0.6));
+  });
+  const audioMat: AudioMaterial = {
+    id: "audio-demo-124",
+    name: "Meno Pulse 124 BPM (Royalty-Free)",
+    kind: "demo-synth",
+    durationUs: totalUs,
+    beatMap: {
+      bpm,
+      beatsUs,
+      downbeatsUs,
+      dropUs: 3_870_000,
+      energyCurve: waveformPeaks.slice(0, 64),
+      waveformPeaks,
+      gear: 2,
+    },
+  };
+
+  const cuts: Array<{
+    start: number;
+    end: number;
+    matId: string;
+    lut: string;
+    trans: TransitionKind;
+    transMs: number;
+    scale: number;
+    driftTo: number;
+  }> = [
+    { start: 0, end: 2.4, matId: "pack-em-0", lut: "rztrc-emerald", trans: "none", transMs: 0, scale: 1.06, driftTo: 1.14 },
+    { start: 2.4, end: 4.4, matId: "pack-em-1", lut: "rztrc-emerald", trans: "bloom-whip", transMs: 280, scale: 1.1, driftTo: 1.18 },
+    { start: 4.4, end: 6.2, matId: "pack-em-2", lut: "rztrc-emerald", trans: "silky-whip", transMs: 240, scale: 1.08, driftTo: 1.15 },
+    { start: 6.2, end: 8.6, matId: "pack-em-0", lut: "rztrc-indigo", trans: "bokeh-defocus", transMs: 300, scale: 1.03, driftTo: 1.07 },
+    { start: 8.6, end: 10.4, matId: "pack-em-1", lut: "rztrc-indigo", trans: "double-ghost", transMs: 240, scale: 1.1, driftTo: 1.18 },
+    { start: 10.4, end: 12.0, matId: "pack-em-2", lut: "rztrc-emerald", trans: "starburst-tunnel", transMs: 420, scale: 1.04, driftTo: 1.12 },
+  ];
+
+  const videoSegments: VideoSegment[] = cuts.map((c, idx) => {
+    const startUs = Math.round(c.start * US_PER_SEC);
+    const durUs = Math.round((c.end - c.start) * US_PER_SEC);
+    return {
+      id: `em-seg-${idx + 1}`,
+      materialId: c.matId,
+      sourceRange: { startUs: idx * 500_000, durationUs: durUs },
+      targetRange: { startUs, durationUs: durUs },
+      speed: 1,
+      transitionIn: { kind: c.trans, durationUs: c.transMs * 1000 },
+      ...createDefaultSegmentFields(0),
+      fitMode: "cover",
+      muted: true,
+      scale: c.scale,
+      keyframes: [
+        { id: `em-kf-${idx}-0`, offsetUs: 0, scale: c.scale, xOffset: 0, yOffset: 0, rotationDeg: 0, opacity: 1 },
+        { id: `em-kf-${idx}-1`, offsetUs: durUs, scale: c.driftTo, xOffset: 0, yOffset: 0, rotationDeg: 0, opacity: 1 },
+      ],
+      lutOverride: c.lut,
+      motionRig: {
+        inPreset: "none",
+        outPreset: "none",
+        flowDir: idx % 2 === 0 ? 1 : -1,
+        secondaryScale: 0.05,
+        circularShake: 0.22,
+        swingDeg: 1.5,
+        swingFreqHz: 1.05,
+        velocityBlur: 0.85,
+      },
+      speedCurve: idx === 0 ? "hero" : "slam-coast",
+      animIn: idx === 0 ? "fade-in" : "none",
+      animInUs: idx === 0 ? 320_000 : 200_000,
+      animOut: idx === cuts.length - 1 ? "fade-out" : "none",
+      animOutUs: 450_000,
+    };
+  });
+
+  const audioSeg = createDefaultAudioSegment("em-aud-main", "audio-demo-124", totalUs, 0);
+  audioSeg.volume = 0.92;
+  audioSeg.fadeOutUs = 600_000;
+
+  const mkCap = (id: string, sSec: number, eSec: number, words: string[], style: KineticCaptionClip["style"], x: number, y: number, size: number): KineticCaptionClip => {
+    const startUs = Math.round(sSec * US_PER_SEC);
+    const durUs = Math.round((eSec - sSec) * US_PER_SEC);
+    const step = Math.floor(durUs / Math.max(1, words.length));
+    return {
+      id,
+      startUs,
+      durationUs: durUs,
+      style,
+      xPercent: x,
+      yPercent: y,
+      align: "center",
+      fontSizePx: size,
+      words: words.map((text, wi) => ({ text, startUs: startUs + wi * step, endUs: startUs + (wi + 1) * step })),
+    };
+  };
+
+  const effects: EffectInstance[] = [
+    { id: "em-fx-halo", kind: "halftone-glow", name: "Emerald Halftone Glow", enabled: true, intensity: 0.18, speed: 1, beatReactive: true, zOrder: 0, startUs: 0, durationUs: totalUs },
+    { id: "em-fx-glow", kind: "deep-glow", name: "Deep Glow", enabled: true, intensity: 0.22, speed: 1, beatReactive: true, zOrder: 1, startUs: 0, durationUs: totalUs },
+    { id: "em-fx-cards", kind: "rztrc-cards", name: "3D Starfield Card", enabled: true, intensity: 0.62, speed: 0.9, beatReactive: true, zOrder: 2, startUs: 6_200_000, durationUs: 2_400_000 },
+    { id: "em-fx-shake", kind: "circular-shake", name: "Circular X/Y + Swing", enabled: true, intensity: 0.1, speed: 0.7, beatReactive: true, zOrder: 3, startUs: 0, durationUs: totalUs },
+  ];
+
+  store.loadCustomDraft(
+    {
+      id: "style-pack-emerald-glow-pop",
+      name: "Emerald Glow Pop",
+      revision: 1,
+      fps: 30,
+      aspectRatio: "16:9",
+      durationUs: totalUs,
+      materials: { videos, audios: [audioMat] },
+      videoSegments,
+      audioSegments: [audioSeg],
+      activeAudioId: "audio-demo-124",
+      audioSettings: createDefaultAudioSettings(),
+      colorGrade: {
+        ...createDefaultColorGrade(),
+        contrast: 0.1,
+        saturation: 0.16,
+        vignette: 0.16,
+        lutId: "rztrc-emerald",
+        lutIntensity: 0.88,
+      },
+      colorWheels: createDefaultColorWheels(),
+      hsl: createDefaultHsl(),
+      chromaKey: createDefaultChromaKey(),
+      effects,
+      stickers: [
+        { id: "em-st-bokeh", kind: "bokeh-orbs", name: "Mint Bokeh Orbs", startUs: 0, durationUs: totalUs, xPercent: 50, yPercent: 50, scale: 0.9, opacity: 0.34, labelText: "BOKEH" },
+      ],
+      captions: [
+        mkCap("em-cap-1", 0.5, 2.2, ["emerald", "glow"], "rztrc-pop", 50, 50, 68),
+        mkCap("em-cap-2", 2.7, 4.2, ["zero", "plugins"], "rztrc-pop", 72, 50, 62),
+        mkCap("em-cap-3", 6.25, 8.5, ["browser gpu"], "rztrc-constellation", 50, 22, 112),
+        mkCap("em-cap-4", 8.8, 10.2, ["edited", "in", "menocuts"], "rztrc-arc", 50, 68, 42),
+      ],
+      markers: [
+        { id: "mk-em-1", timeUs: 2_400_000, label: "Bloom Whip", color: "#32ff9a" },
+        { id: "mk-em-2", timeUs: 6_200_000, label: "3D Card", color: "#62fce3" },
+        { id: "mk-em-3", timeUs: 10_400_000, label: "Starburst", color: "#35dcff" },
+      ],
+      trackControls: createDefaultTrackControls(),
+    },
+    "Loaded Emerald Glow Pop Style Pack (100% royalty-free procedural demo & 124 BPM audio)."
+  );
+}
+
+/**
+ * Royalty-free procedural Style Pack 2: "Obsidian Velocity"
+ * Showcases Twixtor speed curves, tile-zoom/eye-zoom/fisheye-suction transitions,
+ * Deep Glow, Optics Warp, S_Shake, and kinetic stretch titles with zero copyrighted assets.
+ */
+export async function triggerLoadObsidianVelocityPack(): Promise<void> {
+  const store = useEditorStore.getState();
+  mediaRuntime.ensureDemoAudio();
+  const thumbs: [string, string, string] = [
+    mediaRuntime.generateDemoThumbnail(2),
+    mediaRuntime.generateDemoThumbnail(0),
+    mediaRuntime.generateDemoThumbnail(1),
+  ];
+  const videos: VideoMaterial[] = [
+    { id: "pack-ob-0", name: "Kinetic Brand Grid (Synth)", kind: "demo-scene", demoSceneIndex: 2, thumbnailUrl: thumbs[0], durationUs: 10 * US_PER_SEC, width: 1280, height: 720, accentHex: "#35dcff" },
+    { id: "pack-ob-1", name: "Coastal Horizon (Synth)", kind: "demo-scene", demoSceneIndex: 0, thumbnailUrl: thumbs[1], durationUs: 10 * US_PER_SEC, width: 1280, height: 720, accentHex: "#0ea5e9" },
+    { id: "pack-ob-2", name: "Key-Light Portrait (Synth)", kind: "demo-scene", demoSceneIndex: 1, thumbnailUrl: thumbs[2], durationUs: 10 * US_PER_SEC, width: 1280, height: 720, accentHex: "#fe1f20" },
+  ];
+
+  const totalUs = 12 * US_PER_SEC;
+  const bpm = 124;
+  const periodUs = Math.round((60 / bpm) * US_PER_SEC);
+  const beatsUs: number[] = [];
+  const downbeatsUs: number[] = [];
+  for (let i = 0; i * periodUs < totalUs; i++) {
+    const t = i * periodUs;
+    beatsUs.push(t);
+    if (i % 4 === 0) downbeatsUs.push(t);
+  }
+  const waveformPeaks = Array.from({ length: 160 }, (_, i) => {
+    const tSec = (i / 160) * 12;
+    const hit = Math.exp(-((tSec / (60 / bpm)) % 1) * 6);
+    return Math.min(1, (0.24 + 0.76 * hit) * (tSec >= 3.85 ? 1 : 0.6));
+  });
+  const audioMat: AudioMaterial = {
+    id: "audio-demo-124",
+    name: "Meno Pulse 124 BPM (Royalty-Free)",
+    kind: "demo-synth",
+    durationUs: totalUs,
+    beatMap: {
+      bpm,
+      beatsUs,
+      downbeatsUs,
+      dropUs: 3_870_000,
+      energyCurve: waveformPeaks.slice(0, 64),
+      waveformPeaks,
+      gear: 4,
+    },
+  };
+
+  const cuts: Array<{
+    start: number;
+    end: number;
+    matId: string;
+    trans: TransitionKind;
+    transMs: number;
+    curve: VideoSegment["speedCurve"];
+  }> = [
+    { start: 0, end: 1.94, matId: "pack-ob-0", trans: "none", transMs: 0, curve: "xenoz-twixtor" },
+    { start: 1.94, end: 3.87, matId: "pack-ob-1", trans: "tile-zoom-warp", transMs: 280, curve: "bullet" },
+    { start: 3.87, end: 5.81, matId: "pack-ob-2", trans: "eye-zoom-punch", transMs: 320, curve: "slam-coast" },
+    { start: 5.81, end: 7.74, matId: "pack-ob-0", trans: "fisheye-suction", transMs: 300, curve: "xenoz-twixtor" },
+    { start: 7.74, end: 9.68, matId: "pack-ob-1", trans: "whip-whiteout", transMs: 260, curve: "hero" },
+    { start: 9.68, end: 12.0, matId: "pack-ob-2", trans: "tunnel-warp", transMs: 360, curve: "slam-coast" },
+  ];
+
+  const videoSegments: VideoSegment[] = cuts.map((c, idx) => {
+    const startUs = Math.round(c.start * US_PER_SEC);
+    const durUs = Math.round((c.end - c.start) * US_PER_SEC);
+    return {
+      id: `ob-seg-${idx + 1}`,
+      materialId: c.matId,
+      sourceRange: { startUs: idx * 450_000, durationUs: durUs },
+      targetRange: { startUs, durationUs: durUs },
+      speed: 1,
+      transitionIn: { kind: c.trans, durationUs: c.transMs * 1000 },
+      ...createDefaultSegmentFields(0),
+      fitMode: "cover",
+      muted: true,
+      scale: 1.06,
+      keyframes: [],
+      lutOverride: "xenoz-obsidian",
+      motionRig: {
+        inPreset: idx === 0 ? "none" : "zoom-in-settle",
+        outPreset: idx === cuts.length - 1 ? "none" : "zoom-in-push",
+        flowDir: idx % 2 === 0 ? 1 : -1,
+        secondaryScale: 0.06,
+        circularShake: 0.28,
+        swingDeg: 2.0,
+        swingFreqHz: 1.25,
+        velocityBlur: 0.95,
+      },
+      speedCurve: c.curve,
+      animIn: idx === 0 ? "fade-in" : "xenoz-slam",
+      animInUs: idx === 0 ? 280_000 : 200_000,
+      animOut: idx === cuts.length - 1 ? "fade-out" : "none",
+      animOutUs: 450_000,
+    };
+  });
+
+  const audioSeg = createDefaultAudioSegment("ob-aud-main", "audio-demo-124", totalUs, 0);
+  audioSeg.volume = 0.95;
+  audioSeg.bassDb = 2.0;
+  audioSeg.fadeOutUs = 600_000;
+
+  const mkTitle = (id: string, sSec: number, eSec: number, words: string[], style: KineticCaptionClip["style"]): KineticCaptionClip => {
+    const startUs = Math.round(sSec * US_PER_SEC);
+    const durUs = Math.round((eSec - sSec) * US_PER_SEC);
+    const step = Math.floor(durUs / Math.max(1, words.length));
+    return {
+      id,
+      startUs,
+      durationUs: durUs,
+      style,
+      xPercent: 50,
+      yPercent: 50,
+      align: "center",
+      fontSizePx: 86,
+      words: words.map((text, wi) => ({ text, startUs: startUs + wi * Math.min(step, 160_000), endUs: startUs + (wi + 1) * step })),
+    };
+  };
+
+  store.loadCustomDraft(
+    {
+      id: "style-pack-obsidian-velocity",
+      name: "Obsidian Velocity",
+      revision: 1,
+      fps: 30,
+      aspectRatio: "16:9",
+      durationUs: totalUs,
+      materials: { videos, audios: [audioMat] },
+      videoSegments,
+      audioSegments: [audioSeg],
+      activeAudioId: "audio-demo-124",
+      audioSettings: createDefaultAudioSettings(),
+      colorGrade: {
+        ...createDefaultColorGrade(),
+        contrast: 0.16,
+        saturation: 0.12,
+        shadows: -0.06,
+        vignette: 0.24,
+        lutId: "xenoz-obsidian",
+        lutIntensity: 0.9,
+      },
+      colorWheels: createDefaultColorWheels(),
+      hsl: createDefaultHsl(),
+      chromaKey: createDefaultChromaKey(),
+      effects: [
+        { id: "ob-fx-glow", kind: "deep-glow", name: "Deep Glow", enabled: true, intensity: 0.34, speed: 1, beatReactive: true, zOrder: 0, startUs: 0, durationUs: totalUs },
+        { id: "ob-fx-optics", kind: "optics-warp", name: "Optics Warp", enabled: true, intensity: 0.28, speed: 1, beatReactive: true, zOrder: 1, startUs: 3_870_000, durationUs: 5_800_000 },
+        { id: "ob-fx-sshake", kind: "s-shake", name: "S_Shake Impact", enabled: true, intensity: 0.22, speed: 1, beatReactive: true, zOrder: 2, startUs: 3_870_000, durationUs: 8_130_000 },
+      ],
+      stickers: [
+        { id: "ob-st-star", kind: "chrome-star", name: "Chrome Starburst", startUs: 9_800_000, durationUs: 2_100_000, xPercent: 50, yPercent: 50, scale: 1, opacity: 0.95, labelText: "OUTRO" },
+      ],
+      captions: [
+        mkTitle("ob-cap-1", 0.35, 1.85, ["OBSIDIAN", "VELOCITY"], "xenoz-stretch"),
+        mkTitle("ob-cap-2", 3.9, 5.65, ["BEAT", "LOCKED"], "xenoz-stretch"),
+      ],
+      markers: [
+        { id: "mk-ob-1", timeUs: 3_870_000, label: "Drop Hit", color: "#fe1f20" },
+        { id: "mk-ob-2", timeUs: 5_810_000, label: "Fisheye Suction", color: "#35dcff" },
+        { id: "mk-ob-3", timeUs: 9_680_000, label: "Tunnel Warp", color: "#0ea5e9" },
+      ],
+      trackControls: createDefaultTrackControls(),
+    },
+    "Loaded Obsidian Velocity Style Pack (100% royalty-free procedural demo & 124 BPM audio)."
   );
 }

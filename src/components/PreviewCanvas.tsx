@@ -16,6 +16,7 @@ import {
   type FrameSettings,
   type ScratchCanvases,
 } from "./frameRenderer";
+import { installAgentBridge } from "./agentBridge";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
 
@@ -265,6 +266,7 @@ export function PreviewCanvas() {
     };
     // Lets a recording script on this machine drive the project shown on screen
     if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)) wGlobal.__menoCutsStore = useEditorStore;
+    const removeAgentBridge = installAgentBridge();
     wGlobal.__menoCutsReleaseStep = () => {
       mediaRuntime.setOfflineExportActive(false);
     };
@@ -361,6 +363,7 @@ export function PreviewCanvas() {
       delete wg.__menoCutsStepFrame;
       delete wg.__menoCutsReleaseStep;
       delete wg.__menoCutsStore;
+      removeAgentBridge();
     };
   }, []);
 

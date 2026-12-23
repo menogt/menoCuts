@@ -1,0 +1,193 @@
+/**
+ * Drives the MCP server over stdio against a running build, like an agent would.
+ *   npx tsx scripts/qc/mcp-test.ts --out dir [--url http://localhost:3120]
+ */
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { parseArgs } from "./args";
+
+const opts = parseArgs();
+const out = path.resolve(opts.out ?? "qc-out/mcp");
+const root = path.resolve(__dirname, "../..");
+const asset = (f: string) => path.join(root, "public/rztrc-assets", f);
+mkdirSync(out, { recursive: true });
+
+let failures = 0;
+function check(name: string, ok: boolean, detail: unknown = "") {
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok ? "" : `: ${JSON.stringify(detail).slice(0, 400)}`}`);
+}
+
+async function main() {
+  const client = new Client({ name: "qc", version: "1" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(root, "node_modules/tsx/dist/cli.mjs"), path.join(root, "mcp/server.ts")],
+    // Agents start the server from their own folder
+    cwd: os.tmpdir(),
+    env: { ...(process.env as Record<string, string>), MENOCUTS_HEADLESS: "1", MENOCUTS_URL: opts.url ?? "http://localhost:3120" },
+    stderr: "inherit",
+  });
+  await client.connect(transport);
+  const call = async (name: string, args: Record<string, unknown> = {}, image?: string) => {
+    const r = (await client.callTool({ name, arguments: args }, undefined, { timeout: 100_000 })) as {
+      isError?: boolean;
+      content: Array<{ type: string; text?: string; data?: string }>;
+    };
+    const pic = r.content.find((c) => c.type === "image");
+    if (pic && image) writeFileSync(path.join(out, `${image}.jpg`), Buffer.from(pic.data!, "base64"));
+    const raw = r.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+    let data: any = raw;
+    try {
+      data = JSON.parse(raw);
+    } catch {}
+    return { error: r.isError === true, data, raw, picture: Boolean(pic) };
+  };
+  const wait = async () => {
+    for (let i = 0; i < 10; i++) {
+      const r = await call("wait_for_job", { seconds: 45 });
+      if (r.error || !/still running/.test(r.raw)) return r;
+    }
+    return { error: true, raw: "gave up", data: "", picture: false };
+  };
+
+  try {
+    const { tools } = await client.listTools();
+    check("tools are listed", tools.length === 18, tools.map((t) => t.name));
+    const odd = JSON.stringify(tools).match(/"(anyOf|oneOf|allOf|const|\$ref|prefixItems)":|"items":\[|"type":\[/g);
+    check("tool formats use only what every model accepts", !odd, odd);
+    console.log(`     tool list is ${JSON.stringify(tools).length} characters`);
+
+    const raw = asset("apothecary_raw.mp4");
+    const media = await call("import_media", { paths: [raw, asset("apothecary_matte.mp4"), asset("rztrc_audio.mp3")] });
+    check("imports video and song", !media.error && media.data.media?.length === 3, media.raw);
+    const [footage, matte, song] = media.data.media ?? [];
+    let project = await call("get_project");
+    check("importing leaves the timeline empty", project.data.clips.length === 0 && project.data.sounds.length === 0 && project.data.duration === 0, project.data);
+
+    const cuts = await call("find_cuts", { source: footage.name });
+    check("finds cuts in the footage", cuts.data.cuts?.length >= 3, cuts.raw);
+    console.log(`     cuts: ${cuts.data.cuts?.map((c: { at: number }) => c.at).join(", ")}`);
+    check("shows footage", (await call("view_footage", { source: footage.id, count: 12 }, "footage")).picture);
+
+    const sound = await call("set_project", { name: "MCP test", sounds: [{ media: song.name, duration: 4 }] });
+    check("places the song", sound.data.duration === 4, sound.raw);
+    const beats = await call("get_beats");
+    check("gives beats in timeline seconds", beats.data.times_are === "timeline seconds" && beats.data.beats.length > 3, beats.raw);
+
+    const plain = await call("set_clips", { clips: [{ media: footage.id, start: 0, duration: 4, source_start: 1 }] });
+    check("places a clip", plain.data.ids?.length === 1, plain.raw);
+    const same = await call("view_timeline", { times: [0.5, 1.2, 2.5, 3.5], reference: raw, reference_offset: 1 }, "same");
+    check("an untouched clip matches its own footage", same.data.average_difference < 1.5, same.raw);
+    const shifted = await call("view_timeline", { times: [0.5, 1.2, 2.5, 3.5], reference: raw, reference_offset: 7 });
+    check("a different moment scores clearly worse", shifted.data.average_difference > 5, shifted.raw);
+
+    const edit = await call("set_clips", {
+      replace_all: true,
+      clips: [
+        { media: footage.name, start: 0, duration: 1.4, source_start: 0.7, source_duration: 1.5, speed_keys: [{ u: 0, rate: 2 }, { u: 0.4, rate: 0.4 }, { u: 1, rate: 1.5 }], cutout: { matte: matte.name, background: "teal-bloom", rim_glow: 0.8 } },
+        { media: footage.name, start: 1.4, duration: 1.2, source_start: 6.5, transition: { kind: "light-streaks", duration: 0.4 }, keyframes: [{ at: 0, scale: 1.4, x: 0.1 }, { at: 1.2, scale: 1 }] },
+        { media: footage.name, start: 2.6, duration: 1.4, source_start: 4.6, transition: { kind: "whip-pan" }, grade: { saturation: -0.8 } },
+        { media: footage.name, track: "V2", start: 2.8, duration: 0.8, source_start: 8.3, card: { keys: [{ at: 0, quad: [0.1, 0.1, 0.5, 0.15, 0.5, 0.5, 0.12, 0.55] }] } },
+      ],
+    });
+    check("sets a whole cut at once", edit.data.ids?.length === 4 && !edit.data.check, edit.raw);
+    const text = await call("set_text", {
+      texts: [
+        { text: "stay with me", start: 0.2, duration: 1, style: "zyper-cinematic", accents: ["me"], y: 80 },
+        { start: 1.6, duration: 0.9, lines: [{ text: "MENO", at: 0, x: 60, y: 45, size: 170, look: "sticker", colors: "wgtw" }] },
+      ],
+    });
+    check("adds text", text.data.ids?.length === 2, text.raw);
+    const fx = await call("set_overlays", { effects: [{ kind: "deep-glow", intensity: 0.2 }], stickers: [{ kind: "light-fx", label: "dust:3", start: 0, duration: 2 }] });
+    check("adds overlays", fx.data.ids?.length === 2, fx.raw);
+    check("shows the edit", (await call("view_timeline", { times: [0.3, 0.9, 1.35, 1.45, 1.9, 2.3, 3.0, 3.8] }, "edit")).picture);
+
+    const id = edit.data.ids[1];
+    const overlap = await call("set_clips", { clips: [{ id, start: 1.0 }] });
+    check("rejects overlapping clips", overlap.error && /overlap/.test(overlap.raw), overlap.raw);
+    const long = await call("set_clips", { clips: [{ media: footage.name, start: 4, duration: 5, source_start: 14 }] });
+    check("rejects footage past the end of the file", long.error && /long/.test(long.raw), long.raw);
+    check("rejects unknown names", (await call("set_clips", { clips: [{ media: "nope", start: 9, duration: 1 }] })).error);
+    check("rejects a URL as a file", (await call("import_media", { paths: ["https://example.com/a.mp4"] })).error);
+    await call("set_clips", { clips: [{ id, scale: 1.2 }] });
+    const detail = await call("get_project", { ids: [id] });
+    check("a small change keeps the rest of the clip", detail.data.clips?.[0].keyframes.length === 2 && detail.data.clips[0].transition.kind === "light-streaks" && detail.data.clips[0].scale === 1.2, detail.raw);
+    await call("undo");
+    check("undo takes back one step", (await call("get_project", { ids: [id] })).data.clips[0].scale === undefined);
+    await call("set_clips", { clips: [{ id: edit.data.ids[0], remove: ["cutout", "speed_curve"] }] });
+    const plainer = (await call("get_project", { ids: [edit.data.ids[0]] })).data.clips[0];
+    check("parts of a clip can be removed", !plainer.cutout && !plainer.speed_curve && !plainer.speed_keys, plainer);
+    await call("undo");
+    const bare = await call("set_clips", { clips: [{ id, cutout: { background: "night-sky" } }] });
+    check("warns about a cutout without a matte", /make_cutouts/.test(JSON.stringify(bare.data.check)), bare.raw);
+    await call("undo");
+
+    // What went wrong for an agent copying a real edit
+    const keys = Array.from({ length: 30 }, (_, i) => ({ u: Math.round((i / 29) * 1000) / 1000, rate: 0.5 + (i % 5) * 0.4 }));
+    await call("set_clips", { clips: [{ id, speed_keys: keys }] });
+    const kept = (await call("get_project", { ids: [id] })).data.clips[0].speed_keys;
+    check("keeps every speed key", kept?.length === 30 && kept[20].rate === keys[20].rate, kept?.length);
+    await call("undo");
+    // 11.867 is how agents write frame 356; the second clip leaves a gap far shorter than a frame
+    const own = await call("set_clips", {
+      clips: [
+        { id: "s01", media: footage.name, start: 4, duration: 0.467, source_start: 0.7 },
+        { id: "s02", media: footage.name, start: 4.4672, duration: 0.4, source_start: 6.5 },
+        { id: "s03", media: footage.name, start: 4.867, duration: 0.3, source_start: 4.6, transition: { kind: "flash-cut", duration: 0.2 } },
+      ],
+    });
+    check("adds clips under the agent's own ids", own.data.ids?.join() === "s01,s02,s03", own.raw);
+    check("no sliver of a gap is left", !own.data.check?.some((c: string) => /gap/.test(c)), own.data.check);
+    const clash = await call("set_clips", { clips: [{ id: "s04", media: footage.name, start: 4.5, duration: 0.2 }] });
+    check("overlap errors point at the clip in the call", clash.error && /s04 \(number 1 in this call\)/.test(clash.raw), clash.raw);
+    check("a mistyped id is not a new clip", (await call("set_clips", { clips: [{ id: "s99", scale: 2 }] })).error);
+    check("one id twice is refused", (await call("set_clips", { clips: [{ id: "s01", scale: 2 }, { id: "s01", scale: 3 }] })).error);
+    await call("set_overlays", { effects: [{ id: "flash", kind: "flash-strobe", start: 4.2, duration: 0.1, intensity: 1, on_beat: false }, { id: "soft", kind: "lens-blur", start: 4.6, duration: 0.1, intensity: 1 }] });
+    await call("view_timeline", { times: [4.15, 4.2, 4.233, 4.267, 4.55, 4.6, 4.633, 4.667] }, "beat-effects");
+    for (const kind of ["text-styles", "speed-curves", "cutout-backgrounds", "luts"]) {
+      const list = await call("list_options", { kind });
+      check(`${kind} are described`, Array.isArray(list.data) && list.data.length > 5 && list.data.every((x: string) => /^[\w-]+: \S/.test(x)), list.raw);
+    }
+
+    const file = path.join(out, "project.json");
+    rmSync(file, { force: true });
+    const before = (await call("get_project")).data;
+    check("saves", !(await call("save_project", { path: file })).error && existsSync(file));
+    check("does not overwrite silently", (await call("save_project", { path: file })).error);
+    await call("delete_items", { ids: before.clips.map((c: { id: string }) => c.id) });
+    check("deletes", (await call("get_project")).data.clips.length === 0);
+    const opened = await call("open_project", { path: file });
+    const after = (await call("get_project")).data;
+    const shape = (p: any) => JSON.stringify([p.clips, p.texts, p.effects, p.stickers, p.sounds].map((l) => l.map(({ media: _m, ...rest }: any) => rest)));
+    check("opens to the same timeline", !opened.error && shape(before) === shape(after), [opened.raw, shape(after)]);
+
+    if (opts.export !== "false") {
+      const video = path.join(out, "test.mp4");
+      rmSync(video, { force: true });
+      check("starts an export", !(await call("export_video", { path: video, resolution: "720p" })).error);
+      check("blocks edits during an export", (await call("get_project")).error);
+      const done = await wait();
+      check("exports the video", !done.error && existsSync(video) && /5\.1/.test(done.raw), done.raw);
+      check("works again after the export", !(await call("get_project")).error);
+      // Video rounding and fine edges alone score about 1.5, so the right frame must also beat its neighbours
+      const against = async (reference_offset: number, image?: string) =>
+        (await call("view_timeline", { times: [0.5, 1.9, 2.3, 3.5], reference: video, reference_offset }, image)).data.average_difference as number;
+      const scores = [await against(0, "export"), await against(-0.033), await against(0.033)];
+      check("exported frames match the preview", scores[0] < 2 && scores[0] < scores[1] && scores[0] < scores[2], scores);
+      console.log(`     export against preview: ${scores[0]}, one frame early ${scores[1]}, one frame late ${scores[2]}`);
+      // On each cut and one frame either side: a late cut or a black frame scores high here
+      const cutFrames = [1.367, 1.4, 4.433, 4.467, 4.5, 4.833, 4.9, 4.933];
+      const atCuts = await call("view_timeline", { times: cutFrames, reference: video }, "export-cuts");
+      check("cuts land on the same frame in the export", atCuts.data.worst_first?.[0].diff < 4, atCuts.raw);
+    }
+  } finally {
+    await client.close();
+  }
+  console.log(failures ? `${failures} FAILED` : "all MCP checks passed");
+  process.exitCode = failures ? 1 : 0;
+}
+void main();

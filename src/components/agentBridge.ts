@@ -1,0 +1,103 @@
+"use client";
+
+import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
+import { US_PER_SEC, type DraftDocument } from "@/engine/types";
+import { useEditorStore } from "@/store/useEditorStore";
+import { importMediaFiles } from "./fileImporter";
+import { mediaRuntime } from "./mediaRuntime";
+
+/**
+ * What the menoCuts MCP server (see mcp/) needs from the page. It works on the open project,
+ * so every agent edit shows up in the editor and in its undo history.
+ */
+export interface AgentBridge {
+  version: 1;
+  /** Text shown while a cutout is being made */
+  progress: string;
+  getDraft: () => DraftDocument;
+  /** Fails when the project changed since `baseRevision`, so an agent cannot overwrite a person's edit */
+  commit: (draft: DraftDocument, baseRevision: number, notice: string) => { ok: boolean; revision: number };
+  undo: () => boolean;
+  importFiles: (files: FileList) => Promise<{ videoIds: string[]; audioIds: string[]; errors: string[] }>;
+  makeCutout: (segmentId: string) => Promise<string>;
+  hasGeneratedMatte: (id: string) => boolean;
+}
+
+const bridge: AgentBridge = {
+  version: 1,
+  progress: "",
+  getDraft: () => useEditorStore.getState().draft,
+
+  commit: (draft, baseRevision, notice) => {
+    const store = useEditorStore.getState();
+    if (store.draft.revision !== baseRevision) return { ok: false, revision: store.draft.revision };
+    if (store.shadowProposal) store.discardShadowProposal();
+    // Media entries hold URLs that only this page can use, so they are never taken from the server
+    store.commitDraftMutation((d) => ({ ...draft, materials: d.materials }));
+    store.setStatusNotice(notice);
+    return { ok: true, revision: useEditorStore.getState().draft.revision };
+  },
+
+  undo: () => {
+    const { past, undo } = useEditorStore.getState();
+    if (past.length) undo();
+    return past.length > 0;
+  },
+
+  importFiles: async (files) => {
+    const before = useEditorStore.getState().draft;
+    const known = new Set([...before.materials.videos, ...before.materials.audios].map((m) => m.id));
+    const { errors } = await importMediaFiles(files, { autoAddToTimeline: false });
+    // The importer drops every song at the playhead; an agent places sound itself
+    useEditorStore.getState().commitDraftMutation((d) => {
+      d.audioSegments = d.audioSegments.filter((s) => known.has(s.materialId));
+      const ends = [...d.videoSegments, ...d.audioSegments].map((s) => s.targetRange.startUs + s.targetRange.durationUs);
+      const others = [...d.captions, ...d.effects, ...d.stickers].map((s) => s.startUs + s.durationUs);
+      d.durationUs = Math.max(0, ...ends, ...others);
+      return d;
+    }, false);
+    const { materials } = useEditorStore.getState().draft;
+    const fresh = (list: Array<{ id: string }>) => list.map((m) => m.id).filter((id) => !known.has(id));
+    return { videoIds: fresh(materials.videos), audioIds: fresh(materials.audios), errors };
+  },
+
+  makeCutout: async (segmentId) => {
+    const { draft } = useEditorStore.getState();
+    const seg = draft.videoSegments.find((s) => s.id === segmentId);
+    const material = draft.materials.videos.find((m) => m.id === seg?.materialId);
+    if (!seg || !material) throw new Error(`No video clip has the id ${segmentId}.`);
+    const report = (text: string) => {
+      bridge.progress = text;
+      useEditorStore.getState().setStatusNotice(text);
+    };
+    const matteId = `ai-matte-${seg.id}-${Date.now()}`;
+    if (material.kind === "image") {
+      const img = mediaRuntime.getImageElement(material.id);
+      if (!img) throw new Error("The image is not loaded.");
+      const canvas = await runClientImageMatte(img, img.naturalWidth || 1280, img.naturalHeight || 720, report);
+      mediaRuntime.registerGeneratedMatte(matteId, { startSec: 0, fps: 1, frames: [canvas] });
+    } else {
+      const matte = await runClientVideoMatte(
+        material.id,
+        seg.sourceRange.startUs / US_PER_SEC,
+        seg.sourceRange.durationUs / US_PER_SEC,
+        10,
+        (id, sec) => mediaRuntime.seekVideoExact(id, sec),
+        report
+      );
+      mediaRuntime.registerGeneratedMatte(matteId, matte);
+    }
+    return matteId;
+  },
+
+  hasGeneratedMatte: (id) => mediaRuntime.isGeneratedMatte(id),
+};
+
+/** Only on this computer, or in a browser the MCP server opened */
+export function installAgentBridge(): () => void {
+  const w = window as unknown as Record<string, unknown>;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+  if (!local && w.__MENOCUTS_AGENT__ !== true) return () => {};
+  w.menoCutsAgent = bridge;
+  return () => delete w.menoCutsAgent;
+}

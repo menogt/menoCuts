@@ -1,0 +1,78 @@
+# menoCuts MCP server
+
+Lets an AI agent (Claude Code, Codex, Antigravity or any MCP client) edit video in a real menoCuts window. The agent imports files, reads beats and cuts, builds the timeline, looks at finished frames, compares them with a reference video and exports the MP4. You see every change happen and can undo it.
+
+## You need
+
+- Google Chrome
+- Node 20 or newer, and `npm install` in this folder
+- ffmpeg on PATH (used to look at footage and find cuts)
+- A menoCuts build with agent support:
+
+```
+npm run build
+npm run start -- -p 3120
+```
+
+The server uses `http://localhost:3120` when it is running, otherwise https://menocuts.vercel.app. The hosted site works once this version is deployed there. Set `MENOCUTS_URL` to use another address.
+
+## Connect an agent
+
+Replace `/path/to/menoCuts` with the full path of this folder. On Windows use forward slashes.
+
+**Claude Code**: open this folder and approve the `menocuts` server; `.mcp.json` is already here. For every folder:
+
+```
+claude mcp add --scope user menocuts -- node "/path/to/menoCuts/node_modules/tsx/dist/cli.mjs" "/path/to/menoCuts/mcp/server.ts"
+```
+
+**Codex**: in `~/.codex/config.toml`
+
+```toml
+[mcp_servers.menocuts]
+command = "node"
+args = ["/path/to/menoCuts/node_modules/tsx/dist/cli.mjs", "/path/to/menoCuts/mcp/server.ts"]
+tool_timeout_sec = 120
+```
+
+**Antigravity** and other clients with a JSON config:
+
+```json
+{
+  "mcpServers": {
+    "menocuts": {
+      "command": "node",
+      "args": ["/path/to/menoCuts/node_modules/tsx/dist/cli.mjs", "/path/to/menoCuts/mcp/server.ts"]
+    }
+  }
+}
+```
+
+Then ask for an edit, for example:
+
+> Make a 20 second AMV from D:/clips/raw.mp4 with D:/clips/song.mp3. Match the style of D:/clips/reference.mp4: compare frames and keep fixing until it is close. End card: "Edited by: MENO". Export to D:/clips/out.mp4.
+
+## Tools
+
+| Step | Tools |
+| --- | --- |
+| Look at material | `import_media`, `get_beats`, `find_cuts`, `view_footage` |
+| Edit | `set_clips`, `set_text`, `set_overlays`, `set_project`, `delete_items`, `undo`, `make_cutouts` |
+| Check | `view_timeline`, `get_project`, `list_options` |
+| Finish | `export_video`, `wait_for_job`, `save_project`, `open_project` |
+
+## Good to know
+
+- The agent gets its own Chrome window with its own profile in `.menocuts/agent-chrome` in your home folder. Your normal browser and projects are not touched.
+- The agent can read any media file you name and writes only `.mp4` and `.json` files. It never replaces a file unless told to.
+- `make_cutouts` runs in the browser and is slow. The first use downloads a 44 MB model. Its results are not stored by `save_project`; a matte video is.
+- `MENOCUTS_HEADLESS=1` hides the window.
+- If Chrome's window is closed, the next call opens a new one and restores the edit.
+
+## Code
+
+- `server.ts`: tools and the guide agents receive
+- `timeline.ts`: the agent's format and its conversion to the editor's document
+- `editor.ts`: drives the Chrome window through `src/components/agentBridge.ts`
+- `footage.ts`: ffmpeg
+- Test: `npm run mcp:test -- --out qc-out/mcp` with the app running

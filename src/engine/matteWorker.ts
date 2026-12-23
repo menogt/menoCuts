@@ -18,45 +18,67 @@ export type MatteWorkerReply =
   | { type: "error"; message: string };
 
 const MODEL_CACHE_NAME = "menocuts-ai-models-v1";
-const MODEL_URLS = [
-  "https://huggingface.co/SacredNoir/isnet-general-use-onnx/resolve/main/isnet-general-use-q8.onnx",
-  "https://staticimgly.com/@imgly/background-removal-data/latest/dist/isnet_quint8.onnx",
-];
+const MODEL_URL =
+  "https://huggingface.co/SacredNoir/isnet-general-use-onnx/resolve/main/isnet-general-use-q8.onnx";
+/** Breaks in a row before giving up; any progress resets the count */
+const MAX_BREAKS = 4;
 
 let sessionPromise: Promise<ort.InferenceSession> | null = null;
 
 const reply = (msg: MatteWorkerReply, transfer: ArrayBuffer[] = []) => self.postMessage(msg, { transfer });
 const progress = (label: string) => reply({ type: "progress", label });
 
-async function fetchModelBytes(): Promise<ArrayBuffer> {
-  let cache: Cache | null = null;
-  if (typeof caches !== "undefined") {
-    cache = await caches.open(MODEL_CACHE_NAME).catch(() => null);
-  }
-
-  let lastErr: Error | null = null;
-  for (const url of MODEL_URLS) {
+/** A 44 MB download often breaks on slow connections, so it continues where it stopped */
+async function downloadModel(url: string): Promise<ArrayBuffer> {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  let have = 0;
+  let total = 0;
+  for (let breaks = 0; ; ) {
     try {
-      const hit = await cache?.match(url);
-      if (hit) {
-        progress("Loading cached IS-Net ONNX model...");
-        return await hit.arrayBuffer();
+      const res = await fetch(url, { mode: "cors", headers: have ? { Range: `bytes=${have}-` } : undefined });
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+      // A server that ignores Range sends the file from the start
+      if (have && res.status !== 206) {
+        parts.length = 0;
+        have = 0;
       }
-      progress("Downloading IS-Net model (~44 MB, cached once)...");
-      const res = await fetch(url, { mode: "cors" });
-      if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
-      const buf = await res.arrayBuffer();
-      if (buf.byteLength < 1_000_000) throw new Error("Downloaded model file looks truncated.");
-      // Storage quota errors are fine; the bytes stay in memory for this session
-      await cache
-        ?.put(url, new Response(buf.slice(0), { headers: { "Content-Type": "application/octet-stream" } }))
-        .catch(() => {});
-      return buf;
+      total ||= Number(res.headers.get("content-length")) || 0;
+      const stream = res.body.getReader();
+      for (;;) {
+        const { done, value } = await stream.read();
+        if (done) break;
+        parts.push(value);
+        have += value.byteLength;
+        breaks = 0;
+        const mb = (n: number) => (n / 1_048_576).toFixed(0);
+        progress(`Downloading the cutout model, once only: ${mb(have)}${total ? ` of ${mb(total)}` : ""} MB...`);
+      }
+      if (total && have < total) throw new Error("the connection closed early");
+      break;
     } catch (err) {
-      lastErr = err instanceof Error ? err : new Error(String(err));
+      if (++breaks >= MAX_BREAKS) {
+        throw new Error(`The cutout model could not be downloaded (${err instanceof Error ? err.message : err}). Check the connection and try again.`);
+      }
+      await new Promise((r) => setTimeout(r, 1000 * breaks));
     }
   }
-  throw new Error(`Could not download client AI matting model. ${lastErr?.message ?? ""}`.trim());
+  if (have < 1_000_000) throw new Error("The downloaded cutout model looks incomplete.");
+  return new Blob(parts).arrayBuffer();
+}
+
+async function fetchModelBytes(): Promise<ArrayBuffer> {
+  const cache = typeof caches === "undefined" ? null : await caches.open(MODEL_CACHE_NAME).catch(() => null);
+  const hit = await cache?.match(MODEL_URL);
+  if (hit) {
+    progress("Loading the saved cutout model...");
+    return hit.arrayBuffer();
+  }
+  const buf = await downloadModel(MODEL_URL);
+  // Storage quota errors are fine; the bytes stay in memory for this session
+  await cache
+    ?.put(MODEL_URL, new Response(buf.slice(0), { headers: { "Content-Type": "application/octet-stream" } }))
+    .catch(() => {});
+  return buf;
 }
 
 async function createSession(threads: number, wasmPaths: string): Promise<ort.InferenceSession> {

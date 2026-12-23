@@ -9,6 +9,7 @@ import { US_PER_SEC, type SpeedCurvePreset, type SpeedGraphKey, type VideoSegmen
 
 export const MIN_GRAPH_RATE = 0.02;
 export const MAX_GRAPH_RATE = 8;
+export const MAX_GRAPH_KEYS = 64;
 const SAMPLES = 512;
 
 type Ease = [number, number, number, number];
@@ -72,7 +73,7 @@ export function sanitizeSpeedGraph(keys: SpeedGraphKey[] | undefined): SpeedGrap
   if (!Array.isArray(keys)) return null;
   const clean = keys
     .filter((k) => k && Number.isFinite(k.u) && Number.isFinite(k.rate))
-    .slice(0, 16)
+    .slice(0, MAX_GRAPH_KEYS)
     .map((k) => {
       const ease = Array.isArray(k.ease) && k.ease.length === 4 && k.ease.every(Number.isFinite)
         ? (k.ease.map((v) => clamp(v, 0, 1)) as Ease)

@@ -1,0 +1,352 @@
+/**
+ * menoCuts MCP server: lets Claude Code, Codex, Antigravity or any other MCP client edit video
+ * in a real menoCuts window. See mcp/README.md.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { BUILT_IN_LUT_IDS } from "../src/engine/catalog";
+import type { DraftDocument } from "../src/engine/types";
+import { Editor, type SavedProject } from "./editor";
+import { findCuts, frames, localFile, videoLength } from "./footage";
+import {
+  clipSchema, deleteItems, describeBeats, describeMedia, describeProject, EditError, effectSchema, finish, gradeSchema,
+  listOptions, onFrame, OPTION_KINDS, setClips, setOverlays, setSounds, setTexts, soundSchema, stickerSchema, textSchema, warnings,
+} from "./timeline";
+
+const GUIDE = `menoCuts is a video editor. You edit the project open in its window; the person can watch and undo your edits. All times are seconds.
+
+How to make a good edit:
+1. import_media for the footage and the song. If there is a reference video, do not import it; pass its path to the tools below.
+2. get_beats for the song, find_cuts and view_footage for the footage, so every clip starts on a real shot and lands on a beat. Do the same for a reference: its cuts tell you where to cut.
+3. set_clips for the cuts first. Then speed ramps, camera keyframes, cutouts, transitions, text, overlays and colour, a layer at a time.
+4. After every layer call view_timeline and look at the frames. With a reference, pass it: each frame comes back beside the original with a difference score. Fix the worst moments and look again. Looking and fixing repeatedly is what makes the result good; do not stop after one pass.
+5. export_video, then wait_for_job until it is done.
+
+Good to know:
+- Cut inside a shot, never across a cut in the footage: check find_cuts.
+- Slow footage with speed_keys: fast into the beat, slow on the pose, fast out.
+- Dense keyframes copied from a reference need keyframe_flow "spline".
+- A cutout needs a matte: pass a matte video, or call make_cutouts (slow, seconds to minutes per clip).
+- A flash or blur on a cut is a short transition (flash-cut, bokeh-defocus, whip-pan...). On a beat inside a clip, use a short effect (flash-strobe, lens-blur, radial-blur) in set_overlays.
+- Clip colour cannot be animated. For a colour change inside a shot, split the clip and give each part its own grade.
+- Your own ids ("s01") make a long edit easier to change later.
+- Check a transition by viewing frames just before, on and just after the cut.
+- save_project often; cutouts made by make_cutouts are not stored in the file.`;
+
+const editor = new Editor();
+const server = new McpServer({ name: "menocuts", version: "0.1.0" }, { instructions: GUIDE });
+
+interface Job {
+  name: string;
+  progress: string;
+  state: "running" | "done" | "failed";
+  result: string;
+  finished: Promise<void>;
+}
+let job: Job | null = null;
+
+/** Clients give up on slow calls, so exports and cutouts run in the background */
+function startJob(name: string, work: (job: Job) => Promise<string>) {
+  const started: Job = { name, progress: "starting", state: "running", result: "", finished: Promise.resolve() };
+  started.finished = work(started).then(
+    (result) => void Object.assign(started, { state: "done", result }),
+    (err) => void Object.assign(started, { state: "failed", result: (err instanceof Error ? err.message : String(err)).replace(/^page\.evaluate: (Error: )?/, "").split("\n")[0] })
+  );
+  job = started;
+}
+
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+const text = (value: unknown): Content => ({ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) });
+
+let queue: Promise<unknown> = Promise.resolve();
+/** One call at a time: they all share one editor window */
+function tool<S extends z.ZodRawShape>(
+  name: string,
+  description: string,
+  shape: S,
+  run: (args: z.infer<z.ZodObject<S>>) => Promise<Content[]>,
+  opts: { readOnly?: boolean; duringJob?: boolean } = {}
+) {
+  const handler = (args: unknown) => {
+    const call = async () => {
+      try {
+        if (job?.state === "running" && !opts.duringJob) throw new EditError(`${job.name} is still running (${job.progress}). Call wait_for_job first`);
+        return { content: await run(args as z.infer<z.ZodObject<S>>) };
+      } catch (err) {
+        if (!(err instanceof EditError)) console.error(err);
+        const message = err instanceof Error ? err.message.split("\n")[0] : String(err);
+        return { content: [text(message)], isError: true };
+      }
+    };
+    if (opts.duringJob) return call();
+    const result = queue.then(call);
+    queue = result;
+    return result;
+  };
+  server.registerTool(
+    name,
+    { description, inputSchema: z.object(shape).strict(), annotations: { readOnlyHint: opts.readOnly ?? false, openWorldHint: false } },
+    handler as never
+  );
+}
+
+async function report(draft: DraftDocument, changed: string, ids: string[] = []): Promise<Content[]> {
+  const mattes = await editor.mattes(draft);
+  const notes = warnings(draft, (id) => mattes.has(id));
+  return [text({ done: changed, ...(ids.length ? { ids } : {}), duration: Math.round(draft.durationUs / 1000) / 1000, ...(notes.length ? { check: notes } : {}) })];
+}
+
+const newIds = (before: Array<{ id: string }>, after: Array<{ id: string }>) => {
+  const old = new Set(before.map((x) => x.id));
+  return after.map((x) => x.id).filter((x) => !old.has(x));
+};
+
+/** An imported file's path, or a path given directly */
+async function footagePath(source: string): Promise<string> {
+  if (path.isAbsolute(source)) return localFile(source);
+  const media = describeMedia(await editor.draft()).filter((m) => m.id === source || m.name.toLowerCase() === source.toLowerCase());
+  const file = media.length === 1 ? editor.fileOf(media[0].id) : undefined;
+  if (!file) throw new EditError(`"${source}" is neither an imported file nor a full path`);
+  return file;
+}
+
+function pickTimes(a: { times?: number[]; from?: number; to?: number; count?: number }, end: number): number[] {
+  if (a.times?.length) return a.times;
+  const from = a.from ?? 0;
+  const to = Math.min(a.to ?? end, end);
+  if (to <= from) throw new EditError(`Nothing to show between ${from} and ${to} s`);
+  const count = a.count ?? 12;
+  return Array.from({ length: count }, (_, i) => Math.round((from + ((i + 0.5) / count) * (to - from)) * 1000) / 1000);
+}
+const timesShape = {
+  times: z.array(z.number().min(0)).min(1).max(24).optional().describe("Exact seconds. Otherwise frames are spread evenly from `from` to `to`"),
+  from: z.number().min(0).optional(),
+  to: z.number().min(0).optional(),
+  count: z.number().int().min(1).max(24).optional().describe("Default 12"),
+};
+
+tool("get_project", "Read the project: media, clips, text, effects, stickers, sound and colour. Pass ids to get keyframes, speed keys and text layouts of those items.",
+  { ids: z.array(z.string()).min(1).max(60).optional() },
+  async ({ ids }) => [text(describeProject(await editor.draft(), ids))], { readOnly: true });
+
+tool("import_media", "Import video, image and audio files from this computer. Nothing is placed on the timeline.",
+  { paths: z.array(z.string()).min(1).max(20).describe("Full paths") },
+  async ({ paths }) => {
+    const files = paths.map(localFile);
+    for (const file of files) await editor.importFile(file);
+    return [text({ media: describeMedia(await editor.draft()) })];
+  });
+
+tool("get_beats", "Beats, downbeats, tempo and loudness of a song.",
+  { media: z.string().optional().describe("Default: the song in use") },
+  async ({ media }) => [text(describeBeats(await editor.draft(), media))], { readOnly: true });
+
+tool("find_cuts", "Find the hard cuts inside a video file, such as raw footage or a reference edit. Whip pans and flashes can show up as cuts.",
+  {
+    source: z.string().describe("Media name, media id or full path"),
+    from: z.number().min(0).optional(), to: z.number().min(0).optional(),
+    sensitivity: z.number().min(0.05).max(0.9).optional().describe("Lower finds more. Default 0.25"),
+  },
+  async ({ source, from = 0, to, sensitivity = 0.25 }) => {
+    const file = await footagePath(source);
+    const length = await videoLength(file);
+    const end = Math.min(to ?? length, length, from + 600);
+    if (end <= from) throw new EditError(`The video is only ${length} s long`);
+    return [text({ length, searched: [from, end], cuts: await findCuts(file, from, end, sensitivity) })];
+  }, { readOnly: true });
+
+tool("view_footage", "Look at frames of a video file as a labelled contact sheet.",
+  { source: z.string().describe("Media name, media id or full path"), ...timesShape },
+  async ({ source, ...pick }) => {
+    const file = await footagePath(source);
+    const times = pickTimes(pick, await videoLength(file));
+    const images = await frames(file, times);
+    const { image } = await editor.sheet(times.map((t, i) => ({ label: `${t.toFixed(2)}s`, image: images[i] })), Math.min(4, times.length));
+    return [{ type: "image", data: image, mimeType: "image/jpeg" }];
+  }, { readOnly: true });
+
+tool("view_timeline", "Look at finished frames of the edit as a labelled contact sheet, exactly as they will be exported. With a reference video, each frame is shown beside the reference with a difference score (0 = same). Takes 10 seconds or more for a full sheet; ask for fewer frames to go faster.",
+  {
+    ...timesShape,
+    reference: z.string().optional().describe("Full path of the video to compare with"),
+    reference_offset: z.number().optional().describe("Reference second that matches timeline second 0. Default 0"),
+  },
+  async ({ reference, reference_offset = 0, ...pick }) => {
+    const draft = await editor.draft();
+    const end = draft.durationUs / 1e6;
+    if (!end) throw new EditError("The timeline is empty");
+    const times = pickTimes(pick, end);
+    const late = times.filter((t) => t >= end);
+    if (late.length) throw new EditError(`The project ends at ${end.toFixed(3)} s, so there is no frame at ${late.join(", ")} s`);
+    const refs = reference ? await frames(localFile(reference), times.map((t) => Math.max(0, t + reference_offset))) : [];
+    const sheet = await editor.sheet(
+      times.map((t, i) => ({ label: `${t.toFixed(2)}s`, timeSec: onFrame(t) / 1e6, reference: refs[i] })),
+      Math.min(reference ? 2 : 4, times.length)
+    );
+    const scored = times.map((t, i) => ({ at: t, diff: sheet.differences[i] })).filter((x) => x.diff !== null).sort((a, b) => b.diff! - a.diff!);
+    return [
+      { type: "image", data: sheet.image, mimeType: "image/jpeg" },
+      ...(scored.length ? [text({ average_difference: Math.round((scored.reduce((s, x) => s + x.diff!, 0) / scored.length) * 10) / 10, worst_first: scored.slice(0, 8) })] : []),
+    ];
+  }, { readOnly: true });
+
+tool("list_options", "List the names other tools accept, with what each one looks like.",
+  { kind: z.enum(OPTION_KINDS) },
+  async ({ kind }) => [text(listOptions(kind))], { readOnly: true, duringJob: true });
+
+const replaceAll = z.boolean().optional().describe("true: whatever is not in this call is deleted. Default false: the rest stays");
+
+tool("set_clips", "Add or change video clips. Clips on one track may not overlap. The whole call is rejected if any clip is wrong.",
+  { clips: z.array(clipSchema).min(1).max(200), replace_all: replaceAll },
+  async ({ clips, replace_all = false }) => {
+    const before = await editor.draft();
+    const after = await editor.change((d) => setClips(d, clips, replace_all), `Agent: set ${clips.length} clip(s)`);
+    return report(after, `${clips.length} clip(s) set`, newIds(before.videoSegments, after.videoSegments));
+  });
+
+tool("set_text", "Add or change titles and lyrics.",
+  { texts: z.array(textSchema).min(1).max(200), replace_all: replaceAll },
+  async ({ texts, replace_all = false }) => {
+    const before = await editor.draft();
+    const after = await editor.change((d) => setTexts(d, texts, replace_all), `Agent: set ${texts.length} text(s)`);
+    return report(after, `${texts.length} text(s) set`, newIds(before.captions, after.captions));
+  });
+
+tool("set_overlays", "Add or change full-frame effects (glow, shake, blur...) and stickers (light effects, flares, bars, badges...).",
+  { effects: z.array(effectSchema).max(100).optional(), stickers: z.array(stickerSchema).max(200).optional(), replace_all: replaceAll },
+  async ({ effects = [], stickers = [], replace_all = false }) => {
+    if (!effects.length && !stickers.length && !replace_all) throw new EditError("Give effects, stickers or both");
+    const before = await editor.draft();
+    const after = await editor.change((d) => setOverlays(d, effects, stickers, replace_all), "Agent: set overlays");
+    return report(after, `${effects.length} effect(s) and ${stickers.length} sticker(s) set`, [...newIds(before.effects, after.effects), ...newIds(before.stickers, after.stickers)]);
+  });
+
+tool("set_project", "Set the project's name, shape, frame rate, overall colour and sound. Only the fields given are changed.",
+  {
+    name: z.string().min(1).max(120).optional(),
+    aspect: z.enum(["16:9", "9:16", "1:1"]).optional(),
+    fps: z.enum(["24", "30", "60"]).optional(),
+    grade: gradeSchema.optional(),
+    lut: z.enum(BUILT_IN_LUT_IDS).optional(),
+    lut_strength: z.number().min(0).max(1).optional(),
+    sounds: z.array(soundSchema).max(40).optional().describe("Songs and sound clips; same id rules as clips"),
+    replace_sounds: z.boolean().optional(),
+  },
+  async (a) => {
+    const before = await editor.draft();
+    const after = await editor.change((d) => {
+      const next = a.sounds || a.replace_sounds ? setSounds(d, a.sounds ?? [], a.replace_sounds ?? false) : structuredClone(d);
+      if (a.name) next.name = a.name;
+      if (a.aspect) next.aspectRatio = a.aspect;
+      if (a.fps) next.fps = Number(a.fps);
+      next.colorGrade = {
+        ...next.colorGrade, ...a.grade,
+        ...(a.lut ? { lutId: a.lut, lutIntensity: a.lut_strength ?? 0.85 } : a.lut_strength !== undefined ? { lutIntensity: a.lut_strength } : {}),
+      };
+      return finish(next);
+    }, "Agent: project settings");
+    return report(after, "project updated", newIds(before.audioSegments, after.audioSegments));
+  });
+
+tool("delete_items", "Delete clips, text, effects, stickers or sounds by id.",
+  { ids: z.array(z.string()).min(1).max(400) },
+  async ({ ids }) => report(await editor.change((d) => deleteItems(d, ids), `Agent: deleted ${ids.length} item(s)`), `${ids.length} item(s) deleted`));
+
+tool("undo", "Undo the last change in the editor, whoever made it.", {},
+  async () => [text((await editor.undo()) ? "Undone" : "There is nothing to undo")]);
+
+tool("make_cutouts", "Cut the character out of clips with the editor's own AI, then use wait_for_job. Clips keep their background settings; clips without a cutout get one. Do this after the clips' footage range is final.",
+  { clip_ids: z.array(z.string()).min(1).max(40) },
+  async ({ clip_ids }) => {
+    const draft = await editor.draft();
+    const missing = clip_ids.filter((id) => !draft.videoSegments.some((s) => s.id === id));
+    if (missing.length) throw new EditError(`No clip has the id ${missing.join(", ")}`);
+    startJob("Making cutouts", async (state) => {
+      for (const [i, id] of clip_ids.entries()) {
+        const clip = `clip ${i + 1} of ${clip_ids.length}`;
+        state.progress = clip;
+        const matteMaterialId = await editor.makeCutout(id, (text) => (state.progress = `${clip}: ${text}`));
+        await editor.change((d) => ({
+          ...d,
+          videoSegments: d.videoSegments.map((s) =>
+            s.id === id
+              ? { ...s, mask: { ...(s.mask ?? { bgMode: "dim-bg" as const, rimGlow: 0.5, rimColor: "#54fce2", feather: 0.2 }), kind: "ai-matte" as const, matteMaterialId } }
+              : s
+          ),
+        }), `Agent: cutout ${i + 1} of ${clip_ids.length}`);
+      }
+      return `${clip_ids.length} cutout(s) ready. Check them with view_timeline`;
+    });
+    return [text("Started. Call wait_for_job")];
+  });
+
+function outputFile(file: string, ext: string, overwrite: boolean): string {
+  if (!path.isAbsolute(file) || path.extname(file).toLowerCase() !== ext) throw new EditError(`Give a full path ending in ${ext}`);
+  if (existsSync(file) && !overwrite) throw new EditError(`${file} already exists. Choose another name, or pass overwrite: true if it may be replaced`);
+  mkdirSync(path.dirname(file), { recursive: true });
+  return path.normalize(file);
+}
+
+tool("export_video", "Export the finished MP4, then use wait_for_job. Takes from about the length of the video to several times that.",
+  {
+    path: z.string().describe("Full path ending in .mp4"),
+    resolution: z.enum(["720p", "1080p"]).optional().describe("Default 1080p"),
+    fps: z.enum(["30", "60"]).optional().describe("Default 30"),
+    overwrite: z.boolean().optional(),
+  },
+  async ({ path: target, resolution = "1080p", fps = "30", overwrite = false }) => {
+    const file = outputFile(target, ".mp4", overwrite);
+    if (!(await editor.draft()).durationUs) throw new EditError("The timeline is empty");
+    startJob("Export", async (state) => {
+      await editor.export(file, resolution, fps, state);
+      return `Saved ${file} (${(await videoLength(file)).toFixed(2)} s)`;
+    });
+    return [text("Started. Call wait_for_job")];
+  });
+
+tool("wait_for_job", "Wait for an export or cutouts. Returns the result, or the progress if it is still running; then call it again.",
+  { seconds: z.number().min(1).max(50).optional().describe("Longest wait in this call. Default 45") },
+  async ({ seconds = 45 }) => {
+    if (!job) return [text("No job was started")];
+    const current = job;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([current.finished, new Promise((r) => (timer = setTimeout(r, seconds * 1000)))]);
+    clearTimeout(timer);
+    if (current.state === "failed") throw new EditError(`${current.name} failed: ${current.result}`);
+    return [text(current.state === "done" ? current.result : `${current.name} is still running: ${current.progress.replace(/\.+$/, "")}. Call wait_for_job again`)];
+  }, { readOnly: true, duringJob: true });
+
+tool("save_project", "Save the timeline to a .json file. It points at the media files, so keep those where they are.",
+  { path: z.string().describe("Full path ending in .json"), overwrite: z.boolean().optional() },
+  async ({ path: target, overwrite = false }) => {
+    const file = outputFile(target, ".json", overwrite);
+    const saved = await editor.save();
+    const clean = { ...saved, draft: { ...saved.draft, materials: { videos: [], audios: [] } } };
+    writeFileSync(file, JSON.stringify(clean, null, 1));
+    const unknown = describeMedia(saved.draft).filter((m) => !saved.files[m.id]);
+    return [text({ saved: file, ...(unknown.length ? { check: [`Not imported by an agent, so not saved: ${unknown.map((m) => m.name).join(", ")}`] } : {}) })];
+  });
+
+tool("open_project", "Open a file made by save_project. Replaces the current timeline; undo brings it back.",
+  { path: z.string() },
+  async ({ path: target }) => {
+    let saved: SavedProject;
+    try {
+      saved = JSON.parse(readFileSync(localFile(target), "utf8"));
+    } catch (err) {
+      throw err instanceof EditError ? err : new EditError("That file is not a menoCuts agent project");
+    }
+    if (saved?.format !== "menocuts-agent-project" || saved.version !== 1) throw new EditError("That file is not a menoCuts agent project");
+    const notes = await editor.restore(saved);
+    return [text({ opened: saved.draft.name, ...(notes.length ? { check: notes } : {}) })];
+  });
+
+const stop = () => void editor.close().finally(() => process.exit(0));
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+process.stdin.on("close", stop);
+
+void server.connect(new StdioServerTransport());

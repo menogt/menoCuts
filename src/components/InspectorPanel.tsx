@@ -16,6 +16,7 @@ import {
   type HslChannelId,
 } from "@/engine/types";
 import { useEditorStore, type VideoInspectorTabId } from "@/store/useEditorStore";
+import { FontPicker } from "./inspector/FontControls";
 import { BeatDipControls, BeatDipPanel } from "./inspector/BeatDipControls";
 import { SliderRow, undoable } from "./inspector/controls";
 import { BehindTextField, defaultPathMask, PathMaskControls } from "./inspector/RotoControls";
@@ -291,6 +292,8 @@ export function InspectorPanel() {
             <label htmlFor="sel-cap-style" className="text-xs text-muted">Animation Preset</label>
             <select id="sel-cap-style" value={selectedCaption.style} onChange={(e) => updateCaptionProps(selectedCaption.id, { style: e.target.value as CaptionStylePreset })} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink">
               <option value="zyper-cinematic">Zyper Cinematic</option>
+              <option value="metal-3d">3D Metal Title</option>
+              <option value="soft-serif">Soft Serif Subtitle</option>
               <option value="impact-condensed">Impact Condensed</option>
               <option value="xenoz-stretch">Xenoz Stretch Slam</option>
               <option value="xenoz-sweep">Xenoz L-&gt;R Target Sweep</option>
@@ -312,6 +315,9 @@ export function InspectorPanel() {
               <option value="neon-box">Crimson Box</option>
             </select>
           </div>
+          {(selectedCaption.style === "metal-3d" || selectedCaption.style === "pop-letters") && (
+            <FontPicker value={selectedCaption.font} onChange={(font) => undoable(() => updateCaptionProps(selectedCaption.id, { font }))} />
+          )}
           <div className="space-y-1.5">
             <p className="text-xs text-muted">Alignment (Negative Space)</p>
             <div className="grid grid-cols-3 gap-1">
@@ -713,6 +719,12 @@ export function InspectorPanel() {
               <SliderRow id="clip-y" recordUndo label="Position Y" value={selectedVideo.yOffset} min={-0.5} max={0.5} display={`${Math.round(selectedVideo.yOffset * 100)}%`} onChange={(yOffset) => updateSegment(selectedVideo.id, { yOffset })} />
               <SliderRow id="clip-rot" recordUndo label="Rotation" value={selectedVideo.rotationDeg} min={-180} max={180} step={1} display={`${selectedVideo.rotationDeg} deg`} onChange={(rotationDeg) => updateSegment(selectedVideo.id, { rotationDeg })} />
               <SliderRow id="clip-op" recordUndo label="Opacity" value={selectedVideo.opacity} min={0} max={1} display={`${Math.round(selectedVideo.opacity * 100)}%`} onChange={(opacity) => updateSegment(selectedVideo.id, { opacity })} />
+              {selectedVideo.trackIndex === 0 && (
+                <>
+                  <SliderRow id="clip-mblur" recordUndo label="Camera motion blur" value={selectedVideo.motionBlur ?? 0} min={0} max={1.5} display={`${Math.round((selectedVideo.motionBlur ?? 0) * 100)}%`} onChange={(motionBlur) => updateSegment(selectedVideo.id, { motionBlur })} />
+                  <button type="button" aria-pressed={!!selectedVideo.mirrorEdges} onClick={() => updateSegment(selectedVideo.id, { mirrorEdges: !selectedVideo.mirrorEdges })} className={`w-full py-1.5 rounded border text-[11px] ${selectedVideo.mirrorEdges ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"}`}>Mirror edges</button>
+                </>
+              )}
             </div>
 
             {selectedVideo.trackIndex === 0 && selectedVideoIdx > 0 && <TransitionControls seg={selectedVideo} />}

@@ -98,6 +98,16 @@ interface StyleTokens {
 }
 
 const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
+  "soft-serif": {
+    fontFamily: "'Cormorant Garamond', Georgia, serif",
+    weight: "600",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.31, 0.85, 0.93],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: false,
+  },
   "zyper-cinematic": {
     fontFamily: "DISPLAY_TOKEN",
     weight: "500",
@@ -107,6 +117,16 @@ const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
     strokeColor: "transparent",
     pillBg: null,
     uppercase: false,
+  },
+  "metal-3d": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "800",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.31, 0.85, 0.93],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: true,
   },
   "pop-letters": {
     fontFamily: "DISPLAY_TOKEN",
@@ -512,6 +532,58 @@ function drawZyperCinematic(
   ctx.restore();
 }
 
+/** Film subtitle: letters come into focus one by one in no fixed order; accents and the closing mark glow teal */
+function drawSoftSerif(ctx: CanvasRenderingContext2D, clip: KineticCaptionClip, timeUs: number, width: number, height: number): void {
+  const s = height / 720;
+  const font = (px: number) => `500 ${px}px 'Cormorant Garamond', Georgia, serif`;
+  const { size, lines, widths } = fitLines(ctx, clip.words, font, Math.max(14, Math.round(clip.fontSizePx * s)), width * 0.86, height * 0.7, 1.15);
+  const lineH = size * 1.15;
+  const top = blockTop(clip.yPercent, lines.length * lineH, height);
+  const age = (timeUs - clip.startUs) / 1e6;
+  const left = (clip.startUs + clip.durationUs - timeUs) / 1e6;
+  const total = clip.words.reduce((n, w) => n + w.text.length, 0);
+  const rand = (n: number) => {
+    const x = Math.sin(n * 91.7 + 3.1) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  ctx.save();
+  ctx.font = font(size);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  const space = ctx.measureText(" ").width;
+  let n = 0;
+  lines.forEach((line, li) => {
+    let x = lineLeft(clip, widths[li], width);
+    const y = top + lineH * (li + 0.5);
+    for (const w of line) {
+      for (let i = 0; i < w.text.length; i++) {
+        const ch = w.text[i];
+        n++;
+        // Measured from the whole word so kerning stays right
+        const cx = x + ctx.measureText(w.text.slice(0, i + 1)).width - ctx.measureText(ch).width;
+        const shown = Math.max(0, Math.min(1, (age - rand(n) * 0.22) / 0.26));
+        const gone = Math.max(0, Math.min(1, (0.34 - left - rand(n + 50) * 0.12) / 0.22));
+        const focus = Math.min(shown, 1 - gone);
+        if (focus <= 0) continue;
+        const teal = w.accent || (n > total - 3 && /[.!?…]/.test(ch));
+        ctx.globalAlpha = focus * (0.86 + 0.14 * Math.sin(age * 5 + n * 1.3));
+        ctx.filter = focus < 1 ? `blur(${((1 - focus) * 7 * s).toFixed(1)}px)` : "none";
+        ctx.fillStyle = teal ? "#4fdcf0" : "#f3f3f1";
+        ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+        ctx.shadowBlur = 5 * s;
+        ctx.shadowOffsetY = 1.5 * s;
+        ctx.fillText(ch, cx, y);
+        ctx.shadowOffsetY = 0;
+        ctx.shadowColor = teal ? "rgba(60, 215, 240, 0.9)" : "rgba(255, 255, 255, 0.35)";
+        ctx.shadowBlur = 9 * s;
+        ctx.fillText(ch, cx, y);
+      }
+      x += ctx.measureText(w.text).width + space;
+    }
+  });
+  ctx.restore();
+}
+
 /** Tall compressed poster caps that slam in word by word */
 function drawImpactCondensed(
   ctx: CanvasRenderingContext2D,
@@ -665,6 +737,16 @@ export function renderKineticCaptions(
 
     if (activeClip.style === "zyper-cinematic") {
       drawZyperCinematic(ctx, activeClip, timeUs, width, height, fadeOutAlpha);
+      continue;
+    }
+    if (activeClip.style === "soft-serif") {
+      drawSoftSerif(ctx, activeClip, timeUs, width, height);
+      continue;
+    }
+    if (activeClip.style === "metal-3d") {
+      const text = activeClip.words.map((w) => w.text).join(" ").toUpperCase();
+      const line = { text, at: 0, x: activeClip.xPercent ?? 50, y: activeClip.yPercent, size: activeClip.fontSizePx * 1.8, look: "metal3d" as const, wobble: 0.4 };
+      if (text.trim()) drawPopLetters(ctx, { ...activeClip, pop: [line] }, timeUs, width, height, getDisplayFontFamily());
       continue;
     }
     if (activeClip.style === "pop-letters") {

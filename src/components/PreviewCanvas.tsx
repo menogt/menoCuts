@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { restoreFonts } from "@/engine/fonts";
 import { getDisplayFontFamily } from "@/engine/captions";
 import { PingPongCompositor } from "@/engine/compositor";
 import { formatTimecode, US_PER_SEC, type AspectRatio } from "@/engine/types";
@@ -85,8 +86,12 @@ export function PreviewCanvas() {
         document.fonts.load(`500 64px ${disp}`),
         document.fonts.load(`700 64px ${disp}`),
         document.fonts.load(`italic 500 64px ${disp}`),
+        document.fonts.load("500 64px 'Cormorant Garamond'"),
+        document.fonts.load("600 64px 'Cormorant Garamond'"),
       ]).catch(() => {});
     }
+
+    void restoreFonts();
 
     const canvas = glCanvasRef.current;
     if (!canvas) return;

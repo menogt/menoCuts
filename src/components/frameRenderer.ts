@@ -5,7 +5,7 @@
 
 import { computeBeatPulse } from "@/engine/audioEngine";
 import { renderKineticCaptions } from "@/engine/captions";
-import type { RenderFrameInput } from "@/engine/compositor";
+import type { CameraShutter, RenderFrameInput } from "@/engine/compositor";
 import { renderDemoScene } from "@/engine/demoFootage";
 import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop } from "@/engine/masking";
 import { evaluateMotionRig } from "@/engine/motionRig";
@@ -276,6 +276,29 @@ function drawBehindItems(
   }
 }
 
+/** The clip's own camera can run in the shader (mirrored edges, lens bend, motion blur) when nothing else shares its canvas */
+function hasShaderCamera(plan: FramePlan, seg: VideoSegment | null, playUs: number, draft: DraftDocument): seg is VideoSegment {
+  if (!seg || seg.trackIndex !== 0 || seg.cornerPin || seg.motionRig || (seg.mask && seg.mask.kind !== "none")) return false;
+  if (!seg.mirrorEdges && !seg.motionBlur) return false;
+  if (plan.overlay && !draft.trackControls.v2.hidden) return false;
+  const active = (i: { startUs: number; durationUs: number }) => playUs >= i.startUs && playUs <= i.startUs + i.durationUs;
+  return !draft.stickers.some((s) => isBehindSubjectSticker(s, false) && active(s)) && !draft.captions.some((c) => c.behindSubject && active(c));
+}
+
+/** The picture and its eight mirrored neighbours, for clips whose camera is drawn on the canvas */
+function drawMirrored(ctx: CanvasRenderingContext2D, w: number, h: number, draw: () => void): void {
+  for (const ix of [-1, 0, 1]) {
+    for (const iy of [-1, 0, 1]) {
+      ctx.save();
+      ctx.translate(w * (ix + 0.5), h * (iy + 0.5));
+      ctx.scale(ix ? -1 : 1, iy ? -1 : 1);
+      ctx.translate(-w * 0.5, -h * 0.5);
+      draw();
+      ctx.restore();
+    }
+  }
+}
+
 function withTransform(
   ctx: CanvasRenderingContext2D,
   seg: VideoSegment,
@@ -303,12 +326,14 @@ function* drawSegment(
   behind: BehindItems | null,
   scratch: ScratchCanvases,
   w: number,
-  h: number
+  h: number,
+  shaderCamera = false
 ): FrameGen<void> {
   const mat = draft.materials.videos.find((m) => m.id === seg.materialId);
   const isVideo = mat?.kind === "video";
   const { sec, rate, range } = sampleSource(seg, playUs, isVideo ? mat.durationUs / US_PER_SEC : Infinity);
-  const tr = evaluateSegmentTransform(seg, playUs);
+  const camera = evaluateSegmentTransform(seg, playUs);
+  const tr = shaderCamera ? { ...camera, scale: 1, xOffset: 0, yOffset: 0, rotationDeg: 0 } : camera;
 
   let frame: MediaFrame | null = null;
   if (mat && isVideo) {
@@ -399,7 +424,10 @@ function* drawSegment(
   withTransform(ctx, seg, tr, w, h, () => {
     ctx.globalAlpha = tr.opacity;
     if (frame) {
-      drawCroppedToContext(ctx, frame.source, frame.width, frame.height, w, h, seg);
+      const { source, width, height } = frame;
+      const picture = () => drawCroppedToContext(ctx, source, width, height, w, h, seg);
+      if (seg.mirrorEdges && !shaderCamera) drawMirrored(ctx, w, h, picture);
+      else picture();
     } else if (mat?.kind !== "video" && mat?.kind !== "image") {
       const crop = seg.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
       if (crop.top + crop.right + crop.bottom + crop.left > 0.001) {
@@ -446,7 +474,8 @@ function* drawSide(
       behind,
       scratch,
       w,
-      h
+      h,
+      hasShaderCamera(plan, main, playUs, draft)
     );
   } else {
     drawBehindItems(ctx, draft, behind, scratch, w, h, true);
@@ -460,9 +489,19 @@ type RigUniforms = {
   transform: [number, number, number, number];
   anchor: [number, number];
   vel: [number, number, number, number];
+  shutter?: CameraShutter;
 };
 
-function rigUniforms(seg: VideoSegment | null, playUs: number, motionBlur: boolean): RigUniforms {
+function rigUniforms(draft: DraftDocument, plan: FramePlan, seg: VideoSegment | null, playUs: number, motionBlur: boolean): RigUniforms {
+  if (hasShaderCamera(plan, seg, playUs, draft)) {
+    const pose = (us: number) => {
+      const t = evaluateSegmentTransform(seg, us);
+      return { bend: t.bend, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number] };
+    };
+    const open = pose(playUs);
+    const close = pose(playUs + (motionBlur ? ((seg.motionBlur ?? 0) * US_PER_SEC) / Math.max(1, draft.fps) : 0));
+    return { transform: open.at, anchor: [0.5, 0.5], vel: [0, 0, 0, 0], shutter: { transform: close.at, bend: [open.bend, close.bend] } };
+  }
   const rig = seg ? evaluateMotionRig(seg, playUs) : null;
   return {
     transform: rig ? [rig.dx, rig.dy, rig.scaleMul, (rig.rotDeg * Math.PI) / 180] : [0, 0, 1, 0],
@@ -483,8 +522,8 @@ export function* composeFrame(
   if (plan.from) yield* drawSide(scratch.from, draft, plan, plan.from, playUs, settings, scratch);
 
   const activeAudio = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
-  const to = rigUniforms(plan.to, playUs, settings.motionBlur);
-  const from = rigUniforms(plan.from, playUs, settings.motionBlur);
+  const to = rigUniforms(draft, plan, plan.to, playUs, settings.motionBlur);
+  const from = rigUniforms(draft, plan, plan.from, playUs, settings.motionBlur);
   const lut = plan.main?.lutOverride;
 
   return {
@@ -512,6 +551,8 @@ export function* composeFrame(
     fromRigTransform: from.transform,
     fromRigAnchor: from.anchor,
     fromMotionVel: from.vel,
+    shutter: to.shutter,
+    fromShutter: from.shutter,
   };
 }
 

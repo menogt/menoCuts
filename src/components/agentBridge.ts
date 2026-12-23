@@ -1,6 +1,7 @@
 "use client";
 
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
+import { addedFonts, addFont } from "@/engine/fonts";
 import { US_PER_SEC, type DraftDocument } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { importMediaFiles } from "./fileImporter";
@@ -19,6 +20,9 @@ export interface AgentBridge {
   commit: (draft: DraftDocument, baseRevision: number, notice: string) => { ok: boolean; revision: number };
   undo: () => boolean;
   importFiles: (files: FileList) => Promise<{ videoIds: string[]; audioIds: string[]; errors: string[] }>;
+  /** Adds a font file to this browser and returns the name to use for it */
+  addFont: (file: File) => Promise<string>;
+  fonts: () => string[];
   makeCutout: (segmentId: string) => Promise<string>;
   hasGeneratedMatte: (id: string) => boolean;
 }
@@ -60,6 +64,9 @@ const bridge: AgentBridge = {
     const fresh = (list: Array<{ id: string }>) => list.map((m) => m.id).filter((id) => !known.has(id));
     return { videoIds: fresh(materials.videos), audioIds: fresh(materials.audios), errors };
   },
+
+  addFont,
+  fonts: addedFonts,
 
   makeCutout: async (segmentId) => {
     const { draft } = useEditorStore.getState();

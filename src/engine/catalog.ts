@@ -164,6 +164,18 @@ export const EFFECT_KINDS = keys<EffectKind>({
   "circular-shake": true,
   "rztrc-cards-v2": true,
   "beat-dip": true,
+  "hit-flash": true,
+  "hit-blur": true,
+  "rush-blur": true,
+  "floor-shade": true,
+  "frame-tear": true,
+  "frame-invert": true,
+  "frame-burst": true,
+  "frame-smear": true,
+  "cold-flash": true,
+  "warp-hit": true,
+  "warp-rush": true,
+  "shard-burst": true,
 });
 export const STICKER_KINDS = keys<StickerKind>({
   "rec-frame": true,
@@ -214,6 +226,8 @@ export const CAPTION_STYLES = keys<CaptionStylePreset>({
   "rztrc-v2-hey": true,
   "rztrc-v2-outro": true,
   "zyper-cinematic": true,
+  "soft-serif": true,
+  "metal-3d": true,
   "impact-condensed": true,
   "pop-letters": true,
 });

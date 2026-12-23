@@ -1,9 +1,11 @@
+import { drawTitle3D } from "./text3d";
 import type { KineticCaptionClip, PopLine } from "./types";
 
 /**
  * Letter-by-letter lyric type: every letter has its own size, tilt and colour and flies into
  * place on its own beat. Looks: glow, neon (tinted fill, bright outline), sticker (dark
- * outline), block (letters on black slabs) and wire (constellation outline).
+ * outline), block (letters on black slabs), wire (constellation outline), chrome (dark metal
+ * with a bright bevel), tube (serif neon tubing) and metal3d (solid 3D letters, see text3d.ts).
  */
 
 const COLORS: Record<string, string> = {
@@ -162,6 +164,47 @@ function drawGlyph(ctx: CanvasRenderingContext2D, ch: string, look: PopLine["loo
   const fill = COLORS[code] ?? COLORS.w;
   const glow = GLOWS[code] ?? GLOWS.w;
   ctx.lineJoin = "round";
+  if (look === "chrome") {
+    ctx.lineJoin = "miter";
+    ctx.miterLimit = 3;
+    ctx.fillStyle = "#060b10";
+    for (let d = 7; d > 0; d--) ctx.fillText(ch, d * size * 0.008, d * size * 0.011);
+    // Bright bevel, then the dark face over its inner half
+    const rim = ctx.createLinearGradient(0, -size * 0.4, 0, size * 0.4);
+    rim.addColorStop(0, "#f4fcff");
+    rim.addColorStop(0.5, "#8fb6c6");
+    rim.addColorStop(1, "#e6f7fd");
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = size * 0.05;
+    ctx.shadowColor = "rgba(70, 215, 240, 0.75)";
+    ctx.shadowBlur = size * 0.12;
+    ctx.strokeText(ch, 0, 0);
+    ctx.shadowBlur = 0;
+    const face = ctx.createLinearGradient(-size * 0.2, -size * 0.4, size * 0.2, size * 0.4);
+    face.addColorStop(0, "#4a6a7a");
+    face.addColorStop(0.42, "#1a2b36");
+    face.addColorStop(0.58, "#0f1b24");
+    face.addColorStop(1, "#38596a");
+    ctx.fillStyle = face;
+    ctx.fillText(ch, 0, 0);
+    return;
+  }
+  if (look === "tube") {
+    ctx.fillStyle = "rgba(30, 6, 80, 0.45)";
+    ctx.fillText(ch, 0, 0);
+    ctx.strokeStyle = code === "w" ? "#8a3dff" : fill;
+    ctx.shadowColor = code === "w" ? "rgba(112, 40, 255, 1)" : glow;
+    ctx.lineWidth = size * 0.045;
+    for (const blur of [0.32, 0.14]) {
+      ctx.shadowBlur = size * blur;
+      ctx.strokeText(ch, 0, 0);
+    }
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "#f6dcff";
+    ctx.lineWidth = Math.max(1.2 * s, size * 0.013);
+    ctx.strokeText(ch, 0, 0);
+    return;
+  }
   if (look === "sticker") {
     ctx.shadowColor = code === "w" ? "rgba(20, 10, 16, 0.85)" : "rgba(0, 60, 40, 0.95)";
     ctx.shadowBlur = size * 0.16;
@@ -225,9 +268,20 @@ export function drawPopLetters(
       const own = line.sizes?.[i] ?? 1 + (hash(i * 3 + li * 17 + chars.length) - 0.5) * 0.24 * wobble;
       return base * (ch === " " ? 1 : own);
     });
-    const font = (px: number) => `800 ${px.toFixed(1)}px ${family}`;
+    const own = line.font ?? clip.font;
+    const font = (px: number) =>
+      own ? `800 ${px.toFixed(1)}px "${own.replace(/["\\]/g, "")}", ${family}`
+      : line.look === "tube" ? `600 ${px.toFixed(1)}px 'Cormorant Garamond', Georgia, serif` : `800 ${px.toFixed(1)}px ${family}`;
     const cx = ((line.x + (line.drift?.[0] ?? 0) * travel) / 100) * width;
     const cy = ((line.y + (line.drift?.[1] ?? 0) * travel) / 100) * height;
+
+    if (line.look === "metal3d") {
+      drawTitle3D(ctx, {
+        line, font, size: line.size * s, x: cx, y: cy,
+        age: lineUs / 1e6, left: leftUs / 1e6, life: clip.durationUs / 1e6 - line.at,
+      });
+      return;
+    }
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -244,7 +298,7 @@ export function drawPopLetters(
     ctx.textAlign = "center";
     const advances = chars.map((ch, i) => {
       ctx.font = font(sizes[i]);
-      return ctx.measureText(ch).width * (line.look === "sticker" ? 1.03 : 1.01);
+      return ctx.measureText(ch).width * (line.look === "sticker" || line.look === "chrome" ? 1.05 : 1.01);
     });
     const total = advances.reduce((a, b) => a + b, 0);
     const stagger = (line.stagger ?? 0.028) * 1e6;

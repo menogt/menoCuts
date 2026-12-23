@@ -97,11 +97,14 @@ export const clipSchema = z
           y: z.number().min(-4).max(4).optional(),
           rotation: z.number().min(-720).max(720).optional(),
           opacity: unit.optional(),
+          bend: z.number().min(-2).max(2).optional().describe("Lens bend, 0 = flat, -0.4 = edges bulge out, 0.4 = pinch. Needs mirror_edges or motion_blur"),
         }).strict()
       )
       .max(200).optional()
       .describe("Camera move. Replaces the clip's keyframes; [] removes them. Fields left out use the clip's own value"),
     keyframe_flow: z.enum(["ease", "spline"]).optional().describe("ease settles on each key; spline moves through them without stopping"),
+    mirror_edges: z.boolean().optional().describe("Fill outside the picture with its mirror image, so rotation and shake never show black corners. V1 clips"),
+    motion_blur: z.number().min(0).max(1.5).optional().describe("Real blur along the keyframed camera move: the part of a frame the shutter is open. 0.5 = film look, 1 = heavy. V1 clips without cutout, card or motion"),
     transition: z
       .object({
         kind: names(TRANSITION_KINDS),
@@ -146,14 +149,16 @@ const popLine = z
     at: time.describe("Seconds after the text starts"),
     x: z.number().min(-50).max(150), y: z.number().min(-50).max(150),
     size: z.number().min(8).max(500).describe("px at 720p"),
-    look: z.enum(["glow", "neon", "sticker", "block", "wire"]),
+    look: z.enum(["glow", "neon", "sticker", "block", "wire", "chrome", "tube", "metal3d"]).describe("sticker = dark outline, block = black slabs, wire = star points, chrome = dark metal, tube = purple serif neon, metal3d = solid 3D letters that swing in and turn"),
+    font: z.string().max(80).describe("An added font. Add .otf, .ttf or .woff2 files with import_media"),
+    swing: z.number().min(0).max(2).describe("metal3d: how much it swings and turns. Default 1, 0 = still"),
     grow: z.number().min(0.2).max(4), drift: pair.describe("Movement over the text's life, [x, y] in percent of the frame"),
     colors: z.string().max(80).regex(/^[wgtpbs]*$/).describe("One letter per character: w white, g green, t teal, p pink, b blue, s sky"),
     tilt: z.number().min(-180).max(180), wobble: unit, stagger: z.number().min(0).max(1),
     arcRadius: z.number().min(20).max(2000).describe("Curve the line around a circle at x,y"),
     underline: pair.describe("Light bar under the line, [from, to] as 0..1 of its width"),
   })
-  .partial({ grow: true, drift: true, colors: true, tilt: true, wobble: true, stagger: true, arcRadius: true, underline: true })
+  .partial({ grow: true, drift: true, colors: true, tilt: true, wobble: true, stagger: true, arcRadius: true, underline: true, font: true, swing: true })
   .strict();
 
 export const textSchema = z
@@ -167,6 +172,7 @@ export const textSchema = z
     y: z.number().min(0).max(100).optional().describe("Percent of the frame"),
     size: z.number().min(8).max(500).optional().describe("px at 720p"),
     align: z.enum(["left", "center", "right"]).optional(),
+    font: z.string().max(80).optional().describe("An added font, for metal-3d and pop-letters"),
     accents: z.array(z.string()).max(20).optional().describe("Words drawn in the accent colour"),
     word_times: z.array(time).max(60).optional().describe("Start of each word in seconds after the text starts. Default: evenly spread"),
     behind_subject: z.boolean().optional().describe("Needs a cutout on the clip below"),
@@ -293,6 +299,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
     defined({
       fitMode: input.fit, scale: input.scale, xOffset: input.x, yOffset: input.y, rotationDeg: input.rotation,
       opacity: input.opacity, flipH: input.flip_h, flipV: input.flip_v, keyframeInterpolation: input.keyframe_flow,
+      mirrorEdges: input.mirror_edges, motionBlur: input.motion_blur,
     })
   );
   if (input.crop) seg.crop = { ...seg.crop, ...input.crop };
@@ -323,6 +330,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
           yOffset: k.y ?? seg.yOffset,
           rotationDeg: k.rotation ?? seg.rotationDeg,
           opacity: k.opacity ?? seg.opacity,
+          ...(k.bend ? { bend: k.bend } : {}),
         };
       });
   }
@@ -441,7 +449,7 @@ export function setTexts(draft: DraftDocument, inputs: TextInput[], replace: boo
     const clip: KineticCaptionClip = {
       ...(old ?? { id: t.id ?? newId("text", next.captions), style: "zyper-cinematic", xPercent: 50, yPercent: 72, align: "center", fontSizePx: 72 }),
       startUs, durationUs, words,
-      ...defined({ style: t.style, xPercent: t.x, yPercent: t.y, fontSizePx: t.size, align: t.align, behindSubject: t.behind_subject }),
+      ...defined({ style: t.style, xPercent: t.x, yPercent: t.y, fontSizePx: t.size, align: t.align, font: t.font, behindSubject: t.behind_subject }),
     };
     if (t.lines ? !t.lines.length : t.text !== undefined) delete clip.pop;
     else if (t.lines) Object.assign(clip, { pop: t.lines, style: "pop-letters" });
@@ -573,9 +581,10 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
     flip_h: s.flipH, flip_v: s.flipV,
     crop: Object.values(s.crop).some(Boolean) ? s.crop : undefined,
     keyframes: full
-      ? s.keyframes.map((k) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity) }))
+      ? s.keyframes.map((k) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity), ...(k.bend ? { bend: round(k.bend) } : {}) }))
       : s.keyframes.length ? `${s.keyframes.length} keys` : undefined,
     keyframe_flow: s.keyframes.length ? s.keyframeInterpolation : undefined,
+    mirror_edges: s.mirrorEdges || undefined, motion_blur: s.motionBlur || undefined,
     transition: s.transitionIn.kind === "none" ? undefined
       : trim({ kind: s.transitionIn.kind, duration: sec(s.transitionIn.durationUs), center_x: p?.centerX, center_y: p?.centerY, angle: p?.angleDeg, feather: p?.feather, prism: p?.prism }),
     motion: s.motionRig && trim({
@@ -652,6 +661,7 @@ export function describeBeats(draft: DraftDocument, media?: string) {
 }
 
 const LIGHT_FX = {
+  "wall-star:<deg>": "hollow star painted on the wall under it, keeping the wall's texture and shadows. Use layer behind-subject and a path that follows the wall; scale 1 = 100 px radius at 720p",
   "dust:<seed>": "glowing dust at three depths", line: "light trail that draws itself across the frame",
   "swoosh:<from>:<to>:<rx>:<ry>": "crescent of light round an ellipse (degrees, px at 720p)", burst: "star streaks flying out of the centre",
   halftone: "dot screen that dissolves after a cut", "eye-streak": "thin horizontal lens streak", "prism-orb": "soft white ball with a rainbow rim",
@@ -660,7 +670,7 @@ const LIGHT_FX = {
 };
 
 const TEXT_STYLES: Record<CaptionStylePreset, string> = {
-  "zyper-cinematic": "cinematic title with accent words", "impact-condensed": "heavy condensed uppercase",
+  "zyper-cinematic": "cinematic title with accent words", "impact-condensed": "heavy condensed uppercase", "metal-3d": "solid 3D metal title: swings in, letters keep turning and catching light", "soft-serif": "film subtitle, letters drift into focus, closing mark glows teal",
   "xenoz-stretch": "cyan and chrome italic that slams in stretched", "xenoz-sweep": "white and electric cyan stack wiped in left to right",
   "xenoz-marquee": "heavy title with a cyan light sweeping over the letters", "voiceframe-blur": "each word rises out of a blur on its time",
   "molob-whisper": "tiny lowercase film subtitle", "gothic-crimson": "serif with glowing crimson keywords", "winter-script": "frosty italic handwriting",

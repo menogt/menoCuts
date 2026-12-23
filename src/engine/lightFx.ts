@@ -175,6 +175,73 @@ function drawPrismOrb(ctx: CanvasRenderingContext2D, sec: number, r: number): vo
 }
 
 /** Draws into a context already carrying the sticker's opacity */
+let starWear: { size: number; canvas: HTMLCanvasElement } | null = null;
+
+/** A hollow star of five blades, painted on whatever surface is under it: the surface's own grain and shadows stay */
+function drawWallStar(ctx: CanvasRenderingContext2D, st: StickerOverlay, radius: number, deg: number): void {
+  const size = Math.max(16, Math.ceil(radius * 2.7));
+  if (starWear?.size !== size) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const c = canvas.getContext("2d");
+    if (!c) return;
+    const at = (r: number, a: number): [number, number] => [Math.cos(a) * r * radius, Math.sin(a) * r * radius];
+    c.translate(size / 2, size / 2);
+    c.fillStyle = "#ffffff";
+    for (let k = 0; k < 5; k++) {
+      const a = -Math.PI / 2 + (k * Math.PI * 2) / 5;
+      const long = [1.12, 1.3, 0.92, 1.04, 1.18][k];
+      const turn = Math.PI / 5;
+      // From one needle tip round the inner corner and up the side of the next arm, where a slanted gap ends it
+      c.beginPath();
+      c.moveTo(...at(long, a));
+      c.lineTo(...at(0.45, a + turn));
+      c.lineTo(...at(0.66, a + turn * 1.62));
+      c.lineTo(...at(0.4, a + turn * 1.66));
+      c.lineTo(...at(0.25, a + turn));
+      c.lineTo(...at(0.5, a + 0.02));
+      c.closePath();
+      c.fill();
+    }
+    // Worn paint: soft patches and small chips taken out
+    c.globalCompositeOperation = "destination-out";
+    let n = 7;
+    const rnd = () => (n = (n * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < 900; i++) {
+      const big = i < 260;
+      const r = (big ? 0.03 + 0.09 * rnd() : 0.004 + 0.012 * rnd()) * radius;
+      const [x, y] = [(rnd() - 0.5) * size, (rnd() - 0.5) * size];
+      const g = c.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, `rgba(0, 0, 0, ${big ? 0.42 : 0.6})`);
+      g.addColorStop(1, "rgba(0, 0, 0, 0)");
+      c.fillStyle = g;
+      c.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    starWear = { size, canvas };
+  }
+  const tint = document.createElement("canvas");
+  tint.width = tint.height = size;
+  const t = tint.getContext("2d");
+  if (!t) return;
+  const paint = (color: string) => {
+    t.globalCompositeOperation = "copy";
+    t.drawImage(starWear!.canvas, 0, 0);
+    t.globalCompositeOperation = "source-in";
+    t.fillStyle = color;
+    t.fillRect(0, 0, size, size);
+    ctx.drawImage(tint, -size / 2, -size / 2);
+  };
+  ctx.rotate((deg * Math.PI) / 180);
+  const strength = ctx.globalAlpha;
+  ctx.globalCompositeOperation = "color";
+  ctx.globalAlpha = strength * 0.6;
+  paint(st.colorHex ?? "#2f86ad");
+  // Dodge multiplies the light already there, so shaded parts of the wall stay shaded
+  ctx.globalCompositeOperation = "color-dodge";
+  ctx.globalAlpha = strength * 0.42;
+  paint(st.colorHex ?? "#2f86ad");
+}
+
 export function drawLightFx(ctx: CanvasRenderingContext2D, st: StickerOverlay, sec: number, w: number, h: number): void {
   const [look, ...rest] = (st.labelText || "dust").split(":");
   const nums = rest.map(Number).filter(Number.isFinite);
@@ -186,6 +253,9 @@ export function drawLightFx(ctx: CanvasRenderingContext2D, st: StickerOverlay, s
   switch (look) {
     case "line":
       return drawLightLine(ctx, progress, w, h);
+    case "wall-star":
+      ctx.translate(x, y);
+      return drawWallStar(ctx, st, 100 * s * pose.scale, nums[0] ?? 0);
     case "swoosh":
       ctx.translate(x, y);
       ctx.scale(pose.scale, pose.scale);

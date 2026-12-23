@@ -110,6 +110,18 @@ const EFFECT_CODE: Record<EffectKind, number> = {
   "circular-shake": 32,
   "rztrc-cards-v2": 33,
   "beat-dip": 34,
+  "hit-flash": 35,
+  "hit-blur": 36,
+  "rush-blur": 37,
+  "floor-shade": 38,
+  "frame-tear": 39,
+  "frame-invert": 40,
+  "frame-smear": 41,
+  "cold-flash": 42,
+  "frame-burst": 43,
+  "warp-hit": 44,
+  "warp-rush": 45,
+  "shard-burst": 46,
 };
 
 export interface RenderFrameInput {
@@ -135,7 +147,15 @@ export interface RenderFrameInput {
   fromRigTransform?: [number, number, number, number];
   fromRigAnchor?: [number, number];
   fromMotionVel?: [number, number, number, number];
+  /** Where the clip's own camera stands when the shutter closes, and its lens bend at open and close */
+  shutter?: CameraShutter;
+  fromShutter?: CameraShutter;
   transitionParams?: TransitionParams;
+}
+
+export interface CameraShutter {
+  transform: [number, number, number, number];
+  bend: [number, number];
 }
 
 const PATH_POINTS = 64;
@@ -582,6 +602,13 @@ export class PingPongCompositor {
       gl.uniform2f(this.loc(plain, "u_b"), rig.b[0], rig.b[1]);
       gl.uniform2f(this.loc(plain, "u_anchor"), anchor[0], anchor[1]);
       gl.uniform4f(this.loc(plain, "u_motionVel"), mv[0], mv[1], mv[2], mv[3]);
+      const shutter = side === "from" ? input.fromShutter : input.shutter;
+      const close = shutter ? rigMatrix(shutter.transform, undefined, aspect) : rig;
+      gl.uniform1i(this.loc(plain, "u_shutter"), shutter ? 1 : 0);
+      gl.uniformMatrix2fv(this.loc(plain, "u_m2"), false, close.m);
+      gl.uniform2f(this.loc(plain, "u_b2"), close.b[0], close.b[1]);
+      gl.uniform2f(this.loc(plain, "u_bend"), shutter?.bend[0] ?? 0, shutter?.bend[1] ?? 0);
+      gl.uniform2f(this.loc(plain, "u_frame"), w, h);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 

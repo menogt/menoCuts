@@ -2,7 +2,7 @@
  * Drives the MCP server over stdio against a running build, like an agent would.
  *   npx tsx scripts/qc/mcp-test.ts --out dir [--url http://localhost:3120]
  */
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -107,6 +107,14 @@ async function main() {
     check("shows the edit", (await call("view_timeline", { times: [0.3, 0.9, 1.35, 1.45, 1.9, 2.3, 3.0, 3.8] }, "edit")).picture);
 
     const id = edit.data.ids[1];
+    const swing = { id, mirror_edges: true, motion_blur: 0.8, keyframe_flow: "spline", keyframes: [{ at: 0.25, scale: 2, rotation: 25, bend: -0.4 }, { at: 0.35, scale: 1.2, rotation: 8, bend: -0.1 }, { at: 0.45, scale: 1, rotation: 0 }] };
+    check("a swinging camera with mirrored edges is kept", !(await call("set_clips", { clips: [swing] })).error);
+    const swung = (await call("get_project", { ids: [id] })).data.clips.find((c: { id: string }) => c.id === id);
+    check("camera settings read back", swung?.mirror_edges === true && swung?.motion_blur === 0.8 && swung?.keyframes?.[0]?.bend === -0.4, swung);
+    const swinging = await call("view_timeline", { times: [1.67, 1.7], reference: raw, reference_offset: 5.1 }, "swing");
+    const resting = await call("view_timeline", { times: [2.2, 2.3], reference: raw, reference_offset: 5.1 }, "swing-rest");
+    check("the camera swings, then comes to rest", swinging.data.average_difference > resting.data.average_difference + 3, [swinging.data, resting.data]);
+    await call("set_clips", { clips: [{ id, mirror_edges: false, motion_blur: 0, keyframe_flow: "ease", keyframes: [{ at: 0, scale: 1.4, x: 0.1 }, { at: 1.2, scale: 1 }] }] });
     const overlap = await call("set_clips", { clips: [{ id, start: 1.0 }] });
     check("rejects overlapping clips", overlap.error && /overlap/.test(overlap.raw), overlap.raw);
     const long = await call("set_clips", { clips: [{ media: footage.name, start: 4, duration: 5, source_start: 14 }] });
@@ -148,6 +156,26 @@ async function main() {
     check("one id twice is refused", (await call("set_clips", { clips: [{ id: "s01", scale: 2 }, { id: "s01", scale: 3 }] })).error);
     await call("set_overlays", { effects: [{ id: "flash", kind: "flash-strobe", start: 4.2, duration: 0.1, intensity: 1, on_beat: false }, { id: "soft", kind: "lens-blur", start: 4.6, duration: 0.1, intensity: 1 }] });
     await call("view_timeline", { times: [4.15, 4.2, 4.233, 4.267, 4.55, 4.6, 4.633, 4.667] }, "beat-effects");
+    // Any font file will do; every build has these
+    const fontDir = path.join(process.cwd(), ".next", "static", "media");
+    const font = existsSync(fontDir) ? readdirSync(fontDir).find((f) => f.endsWith(".woff2")) : undefined;
+    check("a build with a font file is present", Boolean(font));
+    const added = await call("import_media", { paths: [path.join(fontDir, font ?? "")] });
+    const name = added.data?.fonts_added?.[0];
+    check("adds a font file", !added.error && name, added.raw);
+    const title = (id: string, look: string, f?: string) => ({ id, start: 2.7, duration: 0.8, lines: [{ text: "MENO", at: 0, x: 50, y: 50, size: 200, look, ...(f ? { font: f } : {}) }] });
+    check("an unknown font is refused", (await call("set_text", { texts: [title("t3d", "metal3d", "No Such Font")] })).error);
+    const without = await call("view_timeline", { times: [3.1] }, "title-off");
+    check("sets a 3D title in that font", !without.error && !(await call("set_text", { texts: [title("t3d", "metal3d", name)] })).error);
+    check("the 3D title draws", !(await call("view_timeline", { times: [2.75, 2.9, 3.1, 3.3] }, "title-3d")).error);
+    const glitches = ["frame-tear", "frame-invert", "frame-burst", "frame-smear", "cold-flash"];
+    await call("set_overlays", { effects: glitches.map((kind, i) => ({ id: kind, kind, start: 3.6 + i * 0.1, duration: 0.03, intensity: 1, on_beat: false })) });
+    check("one-frame glitches draw", !(await call("view_timeline", { times: glitches.map((_, i) => 3.6 + i * 0.1) }, "glitches")).error);
+    await call("delete_items", { ids: glitches });
+    const hits = ["warp-hit", "warp-rush", "shard-burst"];
+    await call("set_overlays", { effects: hits.map((kind, i) => ({ id: kind, kind, start: 3.6 + i * 0.2, duration: 0.15, intensity: 1, on_beat: false })) });
+    check("warp effects draw", !(await call("view_timeline", { times: hits.map((_, i) => 3.65 + i * 0.2) }, "warps")).error);
+    await call("delete_items", { ids: hits });
     for (const kind of ["text-styles", "speed-curves", "cutout-backgrounds", "luts"]) {
       const list = await call("list_options", { kind });
       check(`${kind} are described`, Array.isArray(list.data) && list.data.length > 5 && list.data.every((x: string) => /^[\w-]+: \S/.test(x)), list.raw);

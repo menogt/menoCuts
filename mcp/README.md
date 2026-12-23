@@ -56,7 +56,7 @@ Then ask for an edit, for example:
 
 | Step | Tools |
 | --- | --- |
-| Look at material | `import_media`, `get_beats`, `find_cuts`, `view_footage` |
+| Look at material | `import_media` (also font files), `get_beats`, `find_cuts`, `view_footage` |
 | Edit | `set_clips`, `set_text`, `set_overlays`, `set_project`, `delete_items`, `undo`, `make_cutouts` |
 | Check | `view_timeline`, `get_project`, `list_options` |
 | Finish | `export_video`, `wait_for_job`, `save_project`, `open_project` |

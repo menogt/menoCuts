@@ -30,12 +30,16 @@ Good to know:
 - Slow footage with speed_keys: fast into the beat, slow on the pose, fast out.
 - Dense keyframes copied from a reference need keyframe_flow "spline".
 - A cutout needs a matte: pass a matte video, or call make_cutouts (slow, seconds to minutes per clip).
-- A flash or blur on a cut is a short transition (flash-cut, bokeh-defocus, whip-pan...). On a beat inside a clip, use a short effect (flash-strobe, lens-blur, radial-blur) in set_overlays.
+- A flash or blur on a cut is a short transition (flash-cut, bokeh-defocus, whip-pan...). For the usual AMV hit, put hit-flash and hit-blur (0.1 to 0.3 s) on the cut or beat and end a rush-blur on the next cut, all in set_overlays.
+- Cuts that hit hard are camera moves, not only effects. Give both clips mirror_edges and motion_blur (about 0.5 to 1) and dense keyframes: the old shot zooms or swings away in its last 2 or 3 frames, the new one lands rotated 10 to 30 degrees, zoomed in and with bend around -0.4, and is upright and sharp by its 4th frame. Add warp-rush into the cut and warp-hit after it for turbulence. Vary direction and strength; leave quiet cuts quiet.
+- One-frame glitches sell a hard cut: cold-flash on the last frame before it, frame-smear on the first frames after it; for a big accent frame-tear, then frame-invert, one frame each (0.03 s).
+- For a title with weight use the look metal3d (solid 3D letters). Add a bold font file with import_media and name it in font.
 - Clip colour cannot be animated. For a colour change inside a shot, split the clip and give each part its own grade.
 - Your own ids ("s01") make a long edit easier to change later.
 - Check a transition by viewing frames just before, on and just after the cut.
 - save_project often; cutouts made by make_cutouts are not stored in the file.`;
 
+const isFontFile = (file: string) => /\.(otf|ttf|woff2?)$/i.test(file);
 const editor = new Editor();
 const server = new McpServer({ name: "menocuts", version: "0.1.0" }, { instructions: GUIDE });
 
@@ -132,12 +136,16 @@ tool("get_project", "Read the project: media, clips, text, effects, stickers, so
   { ids: z.array(z.string()).min(1).max(60).optional() },
   async ({ ids }) => [text(describeProject(await editor.draft(), ids))], { readOnly: true });
 
-tool("import_media", "Import video, image and audio files from this computer. Nothing is placed on the timeline.",
+tool("import_media", "Import video, image, audio and font files (.otf, .ttf, .woff2) from this computer. Nothing is placed on the timeline.",
   { paths: z.array(z.string()).min(1).max(20).describe("Full paths") },
   async ({ paths }) => {
     const files = paths.map(localFile);
-    for (const file of files) await editor.importFile(file);
-    return [text({ media: describeMedia(await editor.draft()) })];
+    const fonts: string[] = [];
+    for (const file of files) {
+      if (isFontFile(file)) fonts.push(await editor.importFont(file));
+      else await editor.importFile(file);
+    }
+    return [text({ media: describeMedia(await editor.draft()), ...(fonts.length ? { fonts_added: fonts } : {}) })];
   });
 
 tool("get_beats", "Beats, downbeats, tempo and loudness of a song.",
@@ -210,6 +218,12 @@ tool("set_clips", "Add or change video clips. Clips on one track may not overlap
 tool("set_text", "Add or change titles and lyrics.",
   { texts: z.array(textSchema).min(1).max(200), replace_all: replaceAll },
   async ({ texts, replace_all = false }) => {
+    const wanted = new Set(texts.flatMap((t) => [t.font, ...(t.lines ?? []).map((l) => l.font)]).filter((f): f is string => !!f));
+    if (wanted.size) {
+      const fonts = await editor.fonts();
+      const missing = [...wanted].filter((f) => !fonts.includes(f));
+      if (missing.length) throw new EditError(`No font called ${missing.join(", ")}. Add its file with import_media. Added fonts: ${fonts.join(", ") || "none"}`);
+    }
     const before = await editor.draft();
     const after = await editor.change((d) => setTexts(d, texts, replace_all), `Agent: set ${texts.length} text(s)`);
     return report(after, `${texts.length} text(s) set`, newIds(before.captions, after.captions));

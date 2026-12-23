@@ -99,7 +99,19 @@ export type EffectKind =
   | "warp-puddle"
   | "circular-shake"
   | "rztrc-cards-v2"
-  | "beat-dip";
+  | "beat-dip"
+  | "hit-flash"
+  | "hit-blur"
+  | "rush-blur"
+  | "floor-shade"
+  | "frame-tear"
+  | "frame-invert"
+  | "frame-burst"
+  | "frame-smear"
+  | "cold-flash"
+  | "warp-hit"
+  | "warp-rush"
+  | "shard-burst";
 
 export interface EffectInstance {
   id: string;
@@ -242,6 +254,8 @@ export interface TransformKeyframe {
   yOffset: number;
   rotationDeg: number;
   opacity: number;
+  /** Lens bend, 0 = flat. Below 0 the edges bulge outwards, above 0 they pinch in */
+  bend?: number;
 }
 
 export type StickerKind =
@@ -523,6 +537,10 @@ export interface VideoSegment {
   cornerPin?: CornerPin;
   /** "ease" (default) settles on every key; "spline" flows through them, for dense or tracked keys */
   keyframeInterpolation?: "ease" | "spline";
+  /** Outside the picture shows its mirror image instead of black (Motion Tile, mirror edges) */
+  mirrorEdges?: boolean;
+  /** Blur along the clip's own camera move, as the part of a frame the shutter stays open (0..1.5) */
+  motionBlur?: number;
   opacity: number;
   scale: number;
   rotationDeg: number;
@@ -578,6 +596,8 @@ export type CaptionStylePreset =
   | "rztrc-v2-hey"
   | "rztrc-v2-outro"
   | "zyper-cinematic"
+  | "soft-serif"
+  | "metal-3d"
   | "impact-condensed"
   | "pop-letters";
 
@@ -589,7 +609,11 @@ export interface PopLine {
   x: number;
   y: number;
   size: number;
-  look: "glow" | "neon" | "sticker" | "block" | "wire";
+  look: "glow" | "neon" | "sticker" | "block" | "wire" | "chrome" | "tube" | "metal3d";
+  /** Name of an added font (see fonts.ts); the look's own font without it */
+  font?: string;
+  /** metal3d: how far the title swings and its letters turn. 1 by default, 0 = still */
+  swing?: number;
   /** Growth over the clip; 1.07 by default */
   grow?: number;
   /** Movement over the clip in percent of the frame, speeding up like a camera move */
@@ -622,6 +646,8 @@ export interface KineticCaptionClip {
   yPercent: number;
   align?: "left" | "center" | "right";
   behindSubject?: boolean;
+  /** Name of an added font, for the styles that take one (3D metal, pop letters) */
+  font?: string;
   fontSizePx: number;
 }
 

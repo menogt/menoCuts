@@ -31,6 +31,11 @@ uniform mat2 u_m;          // motion rig: matrix
 uniform vec2 u_b;          // motion rig: offset
 uniform vec2 u_anchor;     // focal anchor 0..1
 uniform vec4 u_motionVel;  // vx, vy, vScale, vRot
+uniform bool u_shutter;    // keyframed camera: blur between u_m/u_b (open) and u_m2/u_b2 (close)
+uniform mat2 u_m2;
+uniform vec2 u_b2;
+uniform vec2 u_bend;       // lens bend at open and close
+uniform vec2 u_frame;      // px
 
 // After Effects Motion Tile Mirror Edges (triangle wave wrap)
 vec2 mirrorUV(vec2 uv) {
@@ -40,6 +45,20 @@ vec2 mirrorUV(vec2 uv) {
 
 void main() {
   vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
+  if (u_shutter) {
+    vec2 c = uv - 0.5;
+    float r2 = dot(c * vec2(u_frame.x / u_frame.y, 1.0), c * vec2(u_frame.x / u_frame.y, 1.0));
+    vec2 a = u_m * (0.5 + c * (1.0 + u_bend.x * r2)) + u_b;
+    vec2 b = u_m2 * (0.5 + c * (1.0 + u_bend.y * r2)) + u_b2;
+    int taps = int(clamp(length((b - a) * u_frame) / 3.0, 1.0, 64.0));
+    float jitter = taps > 1 ? fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) : 0.5;
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < taps; i++) {
+      sum += textureLod(u_tex, mirrorUV(mix(a, b, (float(i) + jitter) / float(taps))), 0.0);
+    }
+    fragColor = sum / float(taps);
+    return;
+  }
   vec2 ruv = mirrorUV(u_m * uv + u_b);
   vec2 d = uv - u_anchor;
   // Derivative-driven directional / zoom motion blur (Mello / Gio AMV)
@@ -1442,6 +1461,54 @@ const EFFECT_HELPERS: [string, string][] = [
   vec2 m = mod(uv, 2.0);
   return mix(m, 2.0 - m, step(1.0, m));
 }`],
+  ["edgeAt", `float edgeAt(vec2 q, float px) {
+  vec2 o = vec2(px / (u_resolution.y * 1.7778), px / u_resolution.y);
+  vec3 gx = textureLod(u_inputTex, mirrorUVFx(q + vec2(o.x, 0.0)), 0.0).rgb - textureLod(u_inputTex, mirrorUVFx(q - vec2(o.x, 0.0)), 0.0).rgb;
+  vec3 gy = textureLod(u_inputTex, mirrorUVFx(q + vec2(0.0, o.y)), 0.0).rgb - textureLod(u_inputTex, mirrorUVFx(q - vec2(0.0, o.y)), 0.0).rgb;
+  return length(gx) + length(gy);
+}`],
+  ["warpField", `vec2 warpField(vec2 q, float t) {
+  // Smooth wandering noise, two sizes: the turbulent part of the warp
+  vec2 sum = vec2(0.0);
+  float gain = 1.0;
+  for (int o = 0; o < 2; o++) {
+    vec2 i = floor(q);
+    vec2 f = fract(q);
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    for (int k = 0; k < 4; k++) {
+      vec2 g = vec2(float(k & 1), float(k >> 1));
+      vec2 w = mix(1.0 - f, f, g);
+      float turn = hash12(i + g + float(o) * 17.0) * 6.28318 + t;
+      sum += vec2(cos(turn), sin(turn)) * w.x * w.y * gain;
+    }
+    q = q * 2.1 + 5.3;
+    gain *= 0.45;
+  }
+  return sum;
+}`],
+  ["warpPicture", `vec3 warpPicture(vec2 uv, float k) {
+  // Lens bulge, rings running outwards and turbulence, all strongest away from the middle
+  vec2 asp = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
+  vec2 c = (uv - 0.5) * asp;
+  float r = length(c);
+  float away = smoothstep(0.02, 0.75, r);
+  vec2 dir = c / max(r, 0.001);
+  float seed = floor(u_time * 1.3) * 3.7;
+  vec2 push = warpField(c * 2.6 + seed, u_time * 5.0) * 0.17 * away
+    + dir * sin(r * 19.0 - u_time * 26.0) * 0.045 * away
+    - c * r * r * 0.55;
+  vec2 fringe = dir * 0.012 * k * away / asp;
+  float shift = hash12(gl_FragCoord.xy);
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 14; i++) {
+    // Smears along its own push, so strong warps look fast rather than wobbly
+    vec2 q = uv + push / asp * k * (1.0 - 0.32 * k * (float(i) + shift) / 14.0);
+    acc.r += textureLod(u_inputTex, mirrorUVFx(q + fringe), 0.0).r;
+    acc.g += textureLod(u_inputTex, mirrorUVFx(q), 0.0).g;
+    acc.b += textureLod(u_inputTex, mirrorUVFx(q - fringe), 0.0).b;
+  }
+  return acc / 14.0;
+}`],
 ];
 
 /** Modular ping-pong visual effects, keyed by the compositor's EFFECT_CODE table */
@@ -2116,12 +2183,183 @@ const EFFECT_BODIES: Record<number, string> = {
     fragColor = vec4(textureLod(u_inputTex, uv, 0.0).rgb * keep, 1.0);
     return;
 `,
+  35: `
+    // 35: Hit Flash (exposure burst that decays over the effect)
+    float left = 1.0 - u_fxPhase;
+    float k = u_intensity * left * left;
+    vec3 col = textureLod(u_inputTex, uv, 0.0).rgb;
+    fragColor = vec4(clamp(col * (1.0 + 4.5 * k) + 0.09 * k, 0.0, 1.0), 1.0);
+    return;
+`,
+  36: `
+    // 36: Hit Blur (defocus that resolves over the effect), golden-angle disc
+    float left = 1.0 - u_fxPhase;
+    float radius = u_intensity * left * left * 0.11;
+    if (radius < 0.0008) {
+      fragColor = textureLod(u_inputTex, uv, 0.0);
+      return;
+    }
+    vec2 toUv = vec2(u_resolution.y / max(1.0, u_resolution.x), 1.0) * radius;
+    float turn = hash12(gl_FragCoord.xy) * 6.28318;
+    vec3 acc = vec3(0.0);
+    float wSum = 0.0;
+    for (int i = 0; i < 72; i++) {
+      float f = (float(i) + 0.5) / 72.0;
+      float a = float(i) * 2.39996 + turn;
+      float w = exp(-2.2 * f);
+      acc += textureLod(u_inputTex, mirrorUVFx(uv + vec2(cos(a), sin(a)) * sqrt(f) * toUv), 0.0).rgb * w;
+      wSum += w;
+    }
+    fragColor = vec4(acc / wSum, 1.0);
+    return;
+`,
+  37: `
+    // 37: Rush Blur (zoom blur that builds into a cut)
+    float reach = u_intensity * u_fxPhase * u_fxPhase * 0.6;
+    float shift = hash12(gl_FragCoord.xy);
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 40; i++) {
+      float f = (float(i) + shift) / 40.0;
+      acc += textureLod(u_inputTex, 0.5 + (uv - 0.5) * (1.0 - reach * f), 0.0).rgb;
+    }
+    fragColor = vec4(acc / 40.0, 1.0);
+    return;
+`,
+  38: `
+    // 38: Floor Shade (v_uv.y is 1 at the top)
+    float down = smoothstep(0.3, 1.08, 1.0 - uv.y);
+    fragColor = vec4(textureLod(u_inputTex, uv, 0.0).rgb * (1.0 - 0.45 * u_intensity * down), 1.0);
+    return;
+`,
+  39: `
+    // 39: Frame Tear (rows torn sideways, edges burning white-blue)
+    float seed = floor(u_time * 30.0 + 0.5);
+    float jag = (hash12(vec2(floor(uv.y * 240.0), seed)) - 0.5) * 0.026 * u_intensity;
+    vec2 tuv = vec2(uv.x + jag, uv.y);
+    vec3 col = textureLod(u_inputTex, mirrorUVFx(tuv), 0.0).rgb;
+    float burn = 0.0;
+    float halo = 0.0;
+    for (int i = -10; i <= 10; i++) {
+      float f = float(i) / 10.0;
+      burn += edgeAt(tuv + vec2(f * 0.016, 0.0), 2.0) * (1.0 - 0.8 * abs(f));
+      halo += edgeAt(uv + vec2(f * 0.03, sin(f * 9.0) * 0.03), 6.0);
+    }
+    burn = smoothstep(0.6, 5.0, burn);
+    halo = smoothstep(2.0, 14.0, halo);
+    col = col * (1.0 - 0.3 * u_intensity) + (vec3(0.86, 0.90, 1.12) * burn * 1.2 + vec3(0.34, 0.38, 0.85) * halo * 0.55) * u_intensity;
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    return;
+`,
+  40: `
+    // 40: Frame Invert (cold white negative: soft greys, dark where the picture has edges)
+    float seed = floor(u_time * 30.0 + 0.5);
+    float jag = (hash12(vec2(floor(uv.y * 240.0), seed)) - 0.5) * 0.03 * u_intensity;
+    vec2 tuv = vec2(uv.x + jag, uv.y);
+    vec3 src = textureLod(u_inputTex, mirrorUVFx(tuv), 0.0).rgb;
+    float burn = 0.0;
+    for (int i = -8; i <= 8; i++) {
+      float f = float(i) / 8.0;
+      burn += edgeAt(tuv + vec2(f * 0.018, 0.0), 2.5) * (1.0 - 0.7 * abs(f));
+    }
+    burn = smoothstep(0.5, 4.6, burn);
+    float tone = 1.0 - 0.26 * smoothstep(0.1, 0.9, dot(src, vec3(0.3, 0.55, 0.15)));
+    vec3 cold = mix(vec3(0.80, 0.82, 0.89), vec3(1.0), smoothstep(0.72, 1.0, tone)) - burn * vec3(0.87, 0.86, 0.80);
+    fragColor = vec4(mix(src, clamp(cold, 0.02, 1.0), clamp(u_intensity * 1.15, 0.0, 1.0)), 1.0);
+    return;
+`,
+  41: `
+    // 41: Frame Smear (slanted smear with colour fringes, clearing over the effect)
+    float left = 1.0 - u_fxPhase;
+    float reach = u_intensity * left * 0.34;
+    vec2 dir = normalize(vec2(1.0, 0.62)) * vec2(u_resolution.y / max(1.0, u_resolution.x), 1.0) * reach;
+    float shift = hash12(gl_FragCoord.xy);
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 40; i++) {
+      float f = (float(i) + shift) / 40.0 - 0.5;
+      vec2 q = uv + dir * f;
+      acc.r += textureLod(u_inputTex, mirrorUVFx(q - dir * 0.09), 0.0).r;
+      acc.g += textureLod(u_inputTex, mirrorUVFx(q + dir * 0.09), 0.0).g;
+      acc.b += textureLod(u_inputTex, mirrorUVFx(q - dir * 0.13), 0.0).b;
+    }
+    fragColor = vec4(acc / 40.0, 1.0);
+    return;
+`,
+  42: `
+    // 42: Cold Flash (highlights turn icy cyan)
+    vec3 src = textureLod(u_inputTex, uv, 0.0).rgb;
+    vec3 ice = src * vec3(0.56, 0.95, 1.05) + vec3(0.0, 0.03, 0.05) * src.r;
+    fragColor = vec4(clamp(mix(src, ice, clamp(u_intensity, 0.0, 1.0)), 0.0, 1.0), 1.0);
+    return;
+`,
+  43: `
+    // 43: Frame Burst (black frame, the picture's bright edges flying out of the centre)
+    float shift = hash12(gl_FragCoord.xy) * 0.6;
+    float acc = 0.0;
+    for (int i = 0; i < 36; i++) {
+      float f = (float(i) + shift) / 36.0;
+      vec2 q = 0.5 + (uv - 0.5) * (1.0 - 0.30 * f) * 0.8;
+      acc += smoothstep(0.3, 1.2, edgeAt(q, 3.0)) * (1.0 - 0.6 * f);
+    }
+    acc = smoothstep(0.05, 0.6, acc / 16.0);
+    vec3 star = mix(vec3(0.22, 0.26, 0.75), vec3(0.95, 0.97, 1.0), acc) * acc;
+    fragColor = vec4(mix(textureLod(u_inputTex, uv, 0.0).rgb, star, clamp(u_intensity * 1.2, 0.0, 1.0)), 1.0);
+    return;
+`,
+  44: `
+    // 44: Warp Hit (the picture lands bent and rippling, then settles)
+    float left = 1.0 - u_fxPhase;
+    fragColor = vec4(warpPicture(uv, u_intensity * left * left), 1.0);
+    return;
+`,
+  45: `
+    // 45: Warp Rush (the same warp building into a cut)
+    fragColor = vec4(warpPicture(uv, u_intensity * u_fxPhase * u_fxPhase), 1.0);
+    return;
+`,
+  46: `
+    // 46: Shard Burst (bright slivers thrown across the picture from the right)
+    vec3 col = textureLod(u_inputTex, uv, 0.0).rgb;
+    vec2 asp = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
+    float left = 1.0 - u_fxPhase;
+    float seed = floor(u_time * 0.7);
+    vec3 light = vec3(0.0);
+    for (int s = 0; s < 3; s++) {
+      float size = 6.0 + float(s) * 4.5;
+      vec2 p = uv * asp - vec2(0.55, -0.3) * u_fxPhase * (1.5 - 0.35 * float(s));
+      vec2 cell = floor(p * size);
+      for (int k = 0; k < 9; k++) {
+        vec2 id = cell + vec2(float(k % 3) - 1.0, float(k / 3) - 1.0);
+        float n = hash12(id + seed * 7.0 + float(s) * 31.0);
+        vec2 at = (id + vec2(hash12(id + 3.1), hash12(id + 8.7))) / size;
+        float dense = smoothstep(0.35, 1.0, at.x / asp.x) * (0.25 + 0.75 * left) * left * 1.5;
+        if (n > dense) continue;
+        float a = (hash12(id + 5.5) - 0.5) * 1.5 + 0.95;
+        vec2 d = p - at;
+        d = vec2(cos(a) * d.x + sin(a) * d.y, -sin(a) * d.x + cos(a) * d.y) * size;
+        float len = 0.14 + 0.32 * hash12(id + 1.7);
+        float g = length(vec2(max(abs(d.x) - len, 0.0), d.y));
+        float core = smoothstep(0.17 * (1.0 - 0.8 * abs(d.x) / (len + 0.05)), 0.0, abs(d.y)) * step(abs(d.x), len);
+        light += vec3(1.0, 1.0, 1.0) * core + vec3(0.42, 0.34, 1.0) * exp(-g * 9.0) * 0.6;
+      }
+    }
+    light += vec3(0.5, 0.42, 1.0) * pow(max(0.0, 1.0 - length((uv - vec2(1.0, 0.55)) * asp) / 1.1), 2.0) * left * left * 2.2;
+    fragColor = vec4(1.0 - (1.0 - col) * (1.0 - clamp(light * u_intensity, 0.0, 1.0)), 1.0);
+    return;
+`,
 };
 
 export function effectFragSource(code: number): string {
   const body = EFFECT_BODIES[code];
   if (body === undefined) throw new Error(`No effect shader for code ${code}`);
-  const helpers = EFFECT_HELPERS.filter(([name]) => body.includes(`${name}(`)).map(([, source]) => source);
+  const calls = (source: string, name: string) => source.includes(`${name}(`);
+  // A helper can call another one
+  let all = body;
+  const helpers: string[] = [];
+  for (const [name, source] of [...EFFECT_HELPERS].reverse()) {
+    if (!calls(all, name)) continue;
+    helpers.unshift(source);
+    all += source;
+  }
   return `${EFFECT_HEADER}
 ${helpers.join("\n\n")}
 

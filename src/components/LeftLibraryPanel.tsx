@@ -14,12 +14,15 @@ import {
   type TransitionKind,
 } from "@/engine/types";
 import { useEditorStore, type LeftTabId } from "@/store/useEditorStore";
+import { FontControls } from "./inspector/FontControls";
 import { BeatDipPanel } from "./inspector/BeatDipControls";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
 import { mediaRuntime } from "./mediaRuntime";
 
 const CAPTION_STYLES: Array<{ id: CaptionStylePreset; label: string; desc: string }> = [
   { id: "zyper-cinematic", label: "Zyper Cinematic", desc: "Cinematic title with accent words" },
+  { id: "metal-3d", label: "3D Metal", desc: "Solid letters that swing in and turn" },
+  { id: "soft-serif", label: "Soft Serif", desc: "Film subtitle, letters drift into focus" },
   { id: "impact-condensed", label: "Impact Condensed", desc: "Heavy condensed uppercase punch" },
   { id: "xenoz-stretch", label: "Xenoz Stretch", desc: "Cyan/chrome italic X/Y stretch slam" },
   { id: "xenoz-sweep", label: "Xenoz Sweep", desc: "L->R wipe white & electric cyan stack" },
@@ -612,6 +615,7 @@ export function LeftLibraryPanel() {
                 );
               })}
             </div>
+            <FontControls />
             {draft.captions.length === 0 ? (
               <p className="text-xs text-muted p-3 rounded bg-void border border-hairline">
                 No captions on timeline. Click "+ Add Text" to insert an animated caption at the playhead.

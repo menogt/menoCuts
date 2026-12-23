@@ -28,14 +28,28 @@ export async function videoLength(file: string): Promise<number> {
   return n;
 }
 
+const rates = new Map<string, number>();
+async function frameRate(file: string): Promise<number> {
+  const known = rates.get(file);
+  if (known) return known;
+  const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0", file]);
+  const [a, b = 1] = stdout.toString().trim().split("/").map(Number);
+  const rate = a > 0 && b > 0 ? a / b : 30;
+  rates.set(file, rate);
+  return rate;
+}
+
 /** JPEG frames as base64, or null where the file has no picture. JPEG colour is BT.601, video mostly BT.709 */
 export async function frames(file: string, times: number[], width = 640): Promise<Array<string | null>> {
   const out: Array<string | null> = Array(times.length).fill(null);
+  // Aim just before the frame on screen at that time: past it ffmpeg gives the next frame, and half a frame early it can give the one before
+  const fps = await frameRate(file);
+  const seek = (t: number) => Math.max(0, (Math.floor(t * fps + 0.05) - 0.1) / fps).toFixed(4);
   let next = 0;
   const worker = async () => {
     for (let i = next++; i < times.length; i = next++) {
       const { stdout } = await run("ffmpeg", [
-        "-nostdin", "-v", "error", "-ss", times[i].toFixed(3), "-i", file, "-frames:v", "1", "-vf", `scale=${width}:-2:out_color_matrix=bt601:out_range=pc`, "-q:v", "2", "-f", "mjpeg", "-",
+        "-nostdin", "-v", "error", "-ss", seek(times[i]), "-i", file, "-frames:v", "1", "-vf", `scale=${width}:-2:out_color_matrix=bt601:out_range=pc`, "-q:v", "2", "-f", "mjpeg", "-",
       ]);
       if (stdout.length) out[i] = stdout.toString("base64");
     }

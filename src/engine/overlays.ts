@@ -81,6 +81,7 @@ export interface EvaluatedTransform {
   yOffset: number;
   rotationDeg: number;
   opacity: number;
+  bend: number;
 }
 
 /**
@@ -88,10 +89,10 @@ export interface EvaluatedTransform {
  * 1) Keyframe interpolation (if keyframes exist) OR static clip properties
  * 2) Clip In / Out animation offsets
  */
-const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity"] as const;
+const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity", "bend"] as const;
 
 /** Monotone cubic through the keys: continuous speed, and it never overshoots a key */
-function splineKeys(keys: TransformKeyframe[], at: number): Record<(typeof KEYED)[number], number> {
+function splineKeys(keys: Required<TransformKeyframe>[], at: number): Record<(typeof KEYED)[number], number> {
   const i = Math.max(0, keys.findIndex((k, n) => n < keys.length - 1 && at <= keys[n + 1].offsetUs));
   const slope = (n: number, f: (typeof KEYED)[number]) =>
     (keys[n + 1][f] - keys[n][f]) / Math.max(1, keys[n + 1].offsetUs - keys[n].offsetUs);
@@ -129,16 +130,17 @@ export function evaluateSegmentTransform(
   let yOffset = seg.yOffset ?? 0;
   let rotationDeg = seg.rotationDeg ?? 0;
   let opacity = seg.opacity ?? 1;
+  let bend = 0;
 
   // 1. Keyframe interpolation
   if (seg.keyframes && seg.keyframes.length > 0) {
-    const sorted = [...seg.keyframes].sort((a, b) => a.offsetUs - b.offsetUs);
+    const sorted = seg.keyframes.map((k) => ({ ...k, bend: k.bend ?? 0 })).sort((a, b) => a.offsetUs - b.offsetUs);
     if (localUs <= sorted[0].offsetUs) {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity } = sorted[0]);
+      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend } = sorted[0]);
     } else if (localUs >= sorted[sorted.length - 1].offsetUs) {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity } = sorted[sorted.length - 1]);
+      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend } = sorted[sorted.length - 1]);
     } else if (seg.keyframeInterpolation === "spline") {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity } = splineKeys(sorted, localUs));
+      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend } = splineKeys(sorted, localUs));
     } else {
       for (let i = 0; i < sorted.length - 1; i++) {
         const a = sorted[i];
@@ -150,6 +152,7 @@ export function evaluateSegmentTransform(
           yOffset = a.yOffset + (b.yOffset - a.yOffset) * t;
           rotationDeg = a.rotationDeg + (b.rotationDeg - a.rotationDeg) * t;
           opacity = a.opacity + (b.opacity - a.opacity) * t;
+          bend = a.bend + (b.bend - a.bend) * t;
           break;
         }
       }
@@ -213,6 +216,7 @@ export function evaluateSegmentTransform(
     yOffset,
     rotationDeg,
     opacity: Math.max(0, Math.min(1, opacity)),
+    bend,
   };
 }
 

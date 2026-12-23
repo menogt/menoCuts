@@ -1,0 +1,265 @@
+import { drawGlowDust, drawLightLine } from "./tealStudio";
+import type { StickerOverlay } from "./types";
+
+/**
+ * "light-fx" stickers. The label picks the look, with optional numbers after colons:
+ *   dust:seed            glowing dust at three depths
+ *   line                 tapering light trail that draws itself across the frame
+ *   swoosh:from:to:rx:ry crescent of light travelling round an ellipse (degrees, px at 720p)
+ *   burst                star streaks flying out of the centre over a dark sky
+ *   halftone             dot screen that dissolves after a cut
+ *   eye-streak           thin horizontal lens streak
+ *   prism-orb            soft white ball with a rainbow rim
+ *   bars                 thin letterbox
+ *   plate:w:h:deg         glowing white slab, the flash frame before a word lands (px at 720p)
+ *   title-glow:off        black card with a soft teal light behind the title, dark after `off` seconds
+ *   night                lifts blacks to deep navy; use on the behind-subject layer
+ */
+
+const clamp01 = (t: number) => Math.max(0, Math.min(1, t));
+const smooth = (t: number) => t * t * (3 - 2 * t);
+const rand = (n: number) => {
+  const x = Math.sin(n * 53.3 + 7.9) * 43758.5453;
+  return x - Math.floor(x);
+};
+
+/** Position and scale along a sticker's motion path at `sec` after its start */
+export function stickerPose(st: StickerOverlay, sec: number): { x: number; y: number; scale: number } {
+  const path = st.path;
+  if (!path?.length) return { x: st.xPercent, y: st.yPercent, scale: st.scale };
+  if (sec <= path[0].at) return path[0];
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1];
+    const b = path[i];
+    if (sec > b.at) continue;
+    const t = (sec - a.at) / Math.max(1e-6, b.at - a.at);
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, scale: a.scale + (b.scale - a.scale) * t };
+  }
+  return path[path.length - 1];
+}
+
+function drawSwoosh(ctx: CanvasRenderingContext2D, progress: number, nums: number[], s: number): void {
+  const [from = 90, to = -30, rx = 260, ry = 130] = nums;
+  const head = from + (to - from) * (1 - (1 - progress) ** 2);
+  const span = 78 * Math.sin(Math.PI * clamp01(0.12 + progress * 0.86));
+  const dir = Math.sign(to - from) || 1;
+  const thick = 15 * s;
+  const point = (deg: number, off: number): [number, number] => {
+    const a = (deg * Math.PI) / 180;
+    return [Math.cos(a) * (rx * s + off), Math.sin(a) * (ry * s + off)];
+  };
+  // Filled crescent: outer edge there, inner edge back, both meeting at the tips
+  ctx.beginPath();
+  const steps = 28;
+  for (let i = 0; i <= steps; i++) ctx.lineTo(...point(head - dir * span * (i / steps), 0));
+  for (let i = steps; i >= 0; i--) {
+    const u = i / steps;
+    ctx.lineTo(...point(head - dir * span * u, -thick * Math.sin(Math.PI * u ** 0.75)));
+  }
+  ctx.closePath();
+  ctx.fillStyle = "#ffffff";
+  ctx.shadowColor = "rgba(130, 255, 236, 0.95)";
+  for (const blur of [26, 9]) {
+    ctx.shadowBlur = blur * s;
+    ctx.fill();
+  }
+}
+
+let burstLayer: HTMLCanvasElement | null = null;
+function drawBurst(ctx: CanvasRenderingContext2D, progress: number, w: number, h: number): void {
+  const s = h / 720;
+  const cover = smooth(clamp01((progress - 0.06) / 0.16)) * (1 - smooth(clamp01((progress - 0.6) / 0.2)));
+  if (cover > 0.003) {
+    ctx.save();
+    ctx.globalAlpha *= cover;
+    const sky = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w * 0.62);
+    sky.addColorStop(0, "#04040e");
+    sky.addColorStop(0.34, "#03071a");
+    sky.addColorStop(1, "#0b1c4a");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+  const fade = smooth(clamp01(progress / 0.12)) * (1 - smooth(clamp01((progress - 0.72) / 0.28)));
+  if (fade <= 0.003) return;
+  burstLayer ??= document.createElement("canvas");
+  burstLayer.width = w;
+  burstLayer.height = h;
+  const c = burstLayer.getContext("2d");
+  if (!c) return;
+  c.translate(w / 2, h / 2);
+  c.globalCompositeOperation = "lighter";
+  const reach = Math.hypot(w, h) * 0.55;
+  for (let i = 0; i < 120; i++) {
+    // Streaks speed up as they pass the camera
+    const life = (rand(i + 0.3) + progress * (0.8 + rand(i + 0.6) * 0.5)) % 1;
+    const r = reach * (0.1 + 1.25 * life ** 1.5);
+    const near = clamp01(r / reach);
+    if (near < 0.16) continue;
+    const white = i % 4 === 0;
+    const len = (white ? 0.34 : 0.24 + 0.1 * rand(i + 0.8)) * r;
+    const width = (white ? 46 : 13) * s * near ** 1.3 * (0.6 + 0.6 * rand(i + 0.9));
+    c.save();
+    c.rotate(rand(i) * Math.PI * 2);
+    c.globalAlpha = clamp01((near - 0.12) * 7);
+    const g = c.createLinearGradient(r - len, 0, r, 0);
+    g.addColorStop(0, white ? "rgba(150,220,235,0)" : "rgba(0,214,184,0)");
+    g.addColorStop(0.75, white ? "rgba(255,255,255,0.95)" : "rgba(20,236,200,0.9)");
+    g.addColorStop(1, white ? "#ffffff" : "#5dffe4");
+    c.fillStyle = g;
+    c.beginPath();
+    c.moveTo(r - len, 0);
+    c.quadraticCurveTo(r - len * 0.25, -width * 0.45, r, -width * 0.24);
+    c.quadraticCurveTo(r + width * 0.4, 0, r, width * 0.24);
+    c.quadraticCurveTo(r - len * 0.25, width * 0.45, r - len, 0);
+    c.fill();
+    c.restore();
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const alpha = ctx.globalAlpha * fade;
+  // Bloom: wide haze, tight halo, then the streaks themselves
+  for (const [blur, gain] of [[26, 0.85], [8, 0.9], [1.2, 1]]) {
+    ctx.filter = `blur(${(blur * s).toFixed(1)}px)`;
+    ctx.globalAlpha = alpha * gain;
+    ctx.drawImage(burstLayer, 0, 0);
+  }
+  ctx.restore();
+}
+
+let dotTile: { size: number; canvas: HTMLCanvasElement } | null = null;
+function drawHalftone(ctx: CanvasRenderingContext2D, progress: number, w: number, h: number): void {
+  const size = Math.max(3, Math.round((h / 720) * 4));
+  if (dotTile?.size !== size) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size * 2;
+    const c = canvas.getContext("2d")!;
+    c.fillStyle = "#ffffff";
+    for (const [x, y] of [[0.5, 0.5], [1.5, 1.5]]) {
+      c.beginPath();
+      c.arc(x * size, y * size, size * 0.42, 0, Math.PI * 2);
+      c.fill();
+    }
+    dotTile = { size, canvas };
+  }
+  const pattern = ctx.createPattern(dotTile.canvas, "repeat");
+  if (!pattern) return;
+  ctx.globalAlpha *= 0.34 * (1 - progress) ** 1.2;
+  ctx.fillStyle = pattern;
+  ctx.fillRect(0, 0, w, h);
+}
+
+function drawPrismOrb(ctx: CanvasRenderingContext2D, sec: number, r: number): void {
+  const spin = -0.9 + sec * 1.1;
+  ctx.filter = `blur(${(r * 0.055).toFixed(1)}px)`;
+  const rim = ctx.createConicGradient(spin, 0, 0);
+  ["#ffd9a8", "#b8ff9e", "#66f3e2", "#74c6ff", "#a98bff", "#ff8df0", "#ffb3c4", "#ffd9a8"].forEach((c, i) =>
+    rim.addColorStop(i / 7, c)
+  );
+  ctx.shadowColor = "rgba(190, 210, 255, 0.55)";
+  ctx.shadowBlur = r * 0.3;
+  ctx.fillStyle = rim;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  const milk = ctx.createRadialGradient(-r * 0.06, r * 0.06, 0, 0, 0, r);
+  milk.addColorStop(0, "rgba(250, 249, 255, 0.98)");
+  milk.addColorStop(0.55, "rgba(240, 240, 252, 0.88)");
+  milk.addColorStop(0.86, "rgba(236, 240, 255, 0.28)");
+  milk.addColorStop(1, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = milk;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** Draws into a context already carrying the sticker's opacity */
+export function drawLightFx(ctx: CanvasRenderingContext2D, st: StickerOverlay, sec: number, w: number, h: number): void {
+  const [look, ...rest] = (st.labelText || "dust").split(":");
+  const nums = rest.map(Number).filter(Number.isFinite);
+  const s = h / 720;
+  const progress = clamp01((sec * 1_000_000) / Math.max(1, st.durationUs));
+  const pose = stickerPose(st, sec);
+  const x = (pose.x / 100) * w;
+  const y = (pose.y / 100) * h;
+  switch (look) {
+    case "line":
+      return drawLightLine(ctx, progress, w, h);
+    case "swoosh":
+      ctx.translate(x, y);
+      ctx.scale(pose.scale, pose.scale);
+      return drawSwoosh(ctx, progress, nums, s);
+    case "plate": {
+      const [pw = 260, ph = 150, deg = 0] = nums;
+      ctx.translate(x, y);
+      ctx.rotate((deg * Math.PI) / 180);
+      ctx.fillStyle = "#ffffff";
+      ctx.shadowColor = "rgba(150, 255, 240, 0.8)";
+      ctx.shadowBlur = 34 * s;
+      ctx.beginPath();
+      ctx.roundRect((-pw / 2) * s, (-ph / 2) * s, pw * s, ph * s, 7 * s);
+      ctx.fill();
+      return;
+    }
+    case "title-glow": {
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, w, h);
+      const on = smooth(clamp01(sec / 0.1)) * (0.92 + 0.08 * Math.sin(sec * 17)) * (sec < (nums[0] ?? Infinity) ? 1 : 0);
+      ctx.translate(x, y);
+      ctx.scale(1.35, 1);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 270 * s);
+      g.addColorStop(0, "rgba(120, 226, 212, 0.8)");
+      g.addColorStop(0.3, "rgba(66, 160, 150, 0.5)");
+      g.addColorStop(0.65, "rgba(24, 70, 70, 0.2)");
+      g.addColorStop(1, "rgba(4, 14, 16, 0)");
+      ctx.globalAlpha *= on;
+      ctx.fillStyle = g;
+      ctx.fillRect(-w, -h, w * 2, h * 2);
+      return;
+    }
+    case "burst":
+      return drawBurst(ctx, progress, w, h);
+    case "halftone":
+      return drawHalftone(ctx, progress, w, h);
+    case "prism-orb":
+      ctx.translate(x, y);
+      return drawPrismOrb(ctx, sec, 100 * s * pose.scale);
+    case "night": {
+      ctx.globalCompositeOperation = "lighten";
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, "#02030f");
+      g.addColorStop(0.55, "#040824");
+      g.addColorStop(1, "#0a1346");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+      return;
+    }
+    case "bars": {
+      const bar = h * 0.026 * pose.scale;
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, w, bar);
+      ctx.fillRect(0, h - bar, w, bar);
+      return;
+    }
+    case "eye-streak": {
+      const on = smooth(clamp01(progress / 0.18)) * (1 - smooth(clamp01((progress - 0.82) / 0.18)));
+      ctx.globalCompositeOperation = "screen";
+      const g = ctx.createLinearGradient(x - w * 0.62, 0, x + w * 0.62, 0);
+      g.addColorStop(0, "rgba(20, 220, 206, 0)");
+      g.addColorStop(0.5, "rgba(120, 255, 244, 0.95)");
+      g.addColorStop(1, "rgba(20, 220, 206, 0)");
+      ctx.fillStyle = g;
+      for (const [thick, alpha] of [[16, 0.22], [2.4, 0.95]]) {
+        ctx.save();
+        ctx.globalAlpha *= alpha * on;
+        ctx.filter = `blur(${(thick * 0.4 * s).toFixed(1)}px)`;
+        ctx.fillRect(x - w * 0.62, y - (thick / 2) * s, w * 1.24, thick * s);
+        ctx.restore();
+      }
+      return;
+    }
+    default:
+      return drawGlowDust(ctx, sec, w, h, pose.scale, nums[0] ?? 0);
+  }
+}

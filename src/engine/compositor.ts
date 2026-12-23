@@ -1,15 +1,24 @@
+import { DEFAULT_TRANSITION_PRISM } from "./catalog";
 import { computeColorUniforms } from "./colorMath";
-import { COLOR_GRADE_MEGA_FRAG, EFFECT_PASS_FRAG, FULLSCREEN_VERT, TRANSITION_FRAG } from "./shaders";
-import type {
-  ChromaKeyParams,
-  ColorGradeParams,
-  ColorWheelsParams,
-  EffectInstance,
-  EffectKind,
-  HslChannelId,
-  HslParams,
-  LutPreset,
-  TransitionKind,
+import {
+  COLOR_GRADE_MEGA_FRAG,
+  effectFragSource,
+  FULLSCREEN_VERT,
+  PLAIN_FRAG,
+  transitionFragSource,
+} from "./shaders";
+import {
+  US_PER_SEC,
+  type ChromaKeyParams,
+  type ColorGradeParams,
+  type ColorWheelsParams,
+  type EffectInstance,
+  type EffectKind,
+  type HslChannelId,
+  type HslParams,
+  type LutPreset,
+  type TransitionKind,
+  type TransitionParams,
 } from "./types";
 
 const HSL_ORDER: HslChannelId[] = [
@@ -52,6 +61,17 @@ const TRANSITION_CODE: Record<TransitionKind, number> = {
   "silky-whip": 25,
   "fisheye-suction": 26,
   "bloom-whip": 27,
+  "plasma-whip-v2": 28,
+  "laser-whip-v2": 29,
+  "starburst-v2": 30,
+  "indigo-defocus-v2": 31,
+  "mask-iris-dive": 32,
+  "mask-slash-wipe": 33,
+  "mask-path-reveal": 34,
+  "mask-luma-matte": 35,
+  "mask-foreground-wipe": 36,
+  "silk-leak": 37,
+  "light-streaks": 38,
 };
 
 const EFFECT_CODE: Record<EffectKind, number> = {
@@ -88,6 +108,8 @@ const EFFECT_CODE: Record<EffectKind, number> = {
   "warp-bend-shake": 30,
   "warp-puddle": 31,
   "circular-shake": 32,
+  "rztrc-cards-v2": 33,
+  "beat-dip": 34,
 };
 
 export interface RenderFrameInput {
@@ -109,47 +131,137 @@ export interface RenderFrameInput {
   rigAnchor?: [number, number];
   /** Instantaneous velocity vector [vx, vy, vScale, vRot] driving GPU velocity-linked motion blur */
   motionVel?: [number, number, number, number];
+  /** Same three for the outgoing clip during a transition (rig* / motionVel drive the incoming one) */
+  fromRigTransform?: [number, number, number, number];
+  fromRigAnchor?: [number, number];
+  fromMotionVel?: [number, number, number, number];
+  transitionParams?: TransitionParams;
 }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
-  const sh = gl.createShader(type);
-  if (!sh) throw new Error("Failed to allocate WebGL shader.");
-  gl.shaderSource(sh, src);
-  gl.compileShader(sh);
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh) || "Unknown shader error";
-    gl.deleteShader(sh);
-    throw new Error(`Shader compile error: ${log}`);
+const PATH_POINTS = 64;
+
+/** Per-kind defaults for the parts of TransitionParams a caller leaves out */
+const TRANSITION_ANGLE: Partial<Record<TransitionKind, number>> = {
+  "mask-slash-wipe": 22,
+  "mask-foreground-wipe": 8,
+};
+
+interface FlatPath {
+  /** xy pairs in height units around the centroid */
+  points: Float32Array;
+  count: number;
+  center: [number, number];
+  coverScale: number;
+}
+
+/**
+ * Flatten a closed cubic-bezier path to a polyline for the signed-distance shader, and work
+ * out the scale at which it covers the whole frame.
+ */
+function flattenTransitionPath(params: TransitionParams | undefined, aspect: number): FlatPath {
+  const path = params?.path;
+  const pts: [number, number][] = [];
+  if (path && path.length >= 3) {
+    const n = Math.min(16, path.length);
+    const steps = Math.floor(PATH_POINTS / n);
+    for (let i = 0; i < n; i++) {
+      const a = path[i];
+      const b = path[(i + 1) % n];
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        const m = 1 - t;
+        const bez = (p0: number, o: number, i1: number, p1: number) =>
+          m * m * m * p0 + 3 * m * m * t * (p0 + o) + 3 * m * t * t * (p1 + i1) + t * t * t * p1;
+        pts.push([
+          bez(a.x, a.outX ?? 0, b.inX ?? 0, b.x) * aspect,
+          bez(a.y, a.outY ?? 0, b.inY ?? 0, b.y),
+        ]);
+      }
+    }
+  } else {
+    // Default: softened hexagonal aperture
+    for (let i = 0; i < PATH_POINTS; i++) {
+      const th = (i / PATH_POINTS) * Math.PI * 2;
+      const hex = Math.cos(Math.PI / 6) / Math.cos((th % (Math.PI / 3)) - Math.PI / 6);
+      const r = 0.26 * (0.25 + 0.75 * hex);
+      pts.push([0.5 * aspect + r * Math.cos(th), 0.5 + r * Math.sin(th)]);
+    }
   }
-  return sh;
+
+  const mx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const my = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const center: [number, number] = [
+    params?.centerX !== undefined ? params.centerX * aspect : mx,
+    params?.centerY !== undefined ? params.centerY : my,
+  ];
+
+  const points = new Float32Array(PATH_POINTS * 2);
+  let inner = Infinity;
+  let inside = false;
+  pts.forEach((p, i) => {
+    const ax = p[0] - mx;
+    const ay = p[1] - my;
+    points[i * 2] = ax;
+    points[i * 2 + 1] = ay;
+    const q = pts[(i + 1) % pts.length];
+    const bx = q[0] - mx;
+    const by = q[1] - my;
+    const ex = bx - ax;
+    const ey = by - ay;
+    const t = Math.max(0, Math.min(1, -(ax * ex + ay * ey) / Math.max(1e-9, ex * ex + ey * ey)));
+    inner = Math.min(inner, Math.hypot(ax + ex * t, ay + ey * t));
+    if (ay > 0 !== by > 0 && ax - (ay * ex) / ey > 0) inside = !inside;
+  });
+  const far = Math.hypot(
+    Math.max(center[0], aspect - center[0]),
+    Math.max(center[1], 1 - center[1])
+  );
+  // A concave shape whose centroid falls outside it has no covering disc; just grow it hard
+  const coverScale = inside ? Math.min(40, (far + 0.1) / Math.max(0.02, inner)) : 40;
+  return { points, count: pts.length, center, coverScale };
 }
 
-function createProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
-  const prog = gl.createProgram();
-  if (!prog) throw new Error("Failed to create WebGL program.");
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
-  gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(prog) || "Unknown link error";
-    gl.deleteProgram(prog);
-    throw new Error(`Program link error: ${log}`);
-  }
-  return prog;
+export interface RenderOptions {
+  /**
+   * Block until every program this frame needs is linked. Exports must set this; without it
+   * a frame may show the plain clip or skip an effect while its program is still compiling.
+   */
+  waitForPrograms?: boolean;
 }
 
-function create2DTexture(gl: WebGL2RenderingContext): WebGLTexture {
+interface ProgramEntry {
+  prog: WebGLProgram;
+  shaders: WebGLShader[];
+  state: "linking" | "ready" | "failed";
+  error?: string;
+  locations: Map<string, WebGLUniformLocation | null>;
+}
+
+/** Column-major mat2 + offset equivalent to rotating/scaling about the anchor in pixel space */
+function rigMatrix(
+  rig: [number, number, number, number] | undefined,
+  anchor: [number, number] | undefined,
+  aspect: number
+): { m: [number, number, number, number]; b: [number, number] } {
+  const [dx, dy, scale, rot] = rig ?? [0, 0, 1, 0];
+  const [ax, ay] = anchor ?? [0.5, 0.5];
+  const s = Math.max(0.22, scale);
+  const ca = Math.cos(-rot) / s;
+  const sa = Math.sin(-rot) / s;
+  const m: [number, number, number, number] = [ca, sa * aspect, -sa / aspect, ca];
+  const px = ax + dx;
+  const py = ay + dy;
+  return { m, b: [ax - (m[0] * px + m[2] * py), ay - (m[1] * px + m[3] * py)] };
+}
+
+function create2DTexture(gl: WebGL2RenderingContext, wrap: number): WebGLTexture {
   const tex = gl.createTexture();
   if (!tex) throw new Error("Failed to allocate 2D texture.");
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
   return tex;
 }
 
@@ -160,20 +272,23 @@ function create2DTexture(gl: WebGL2RenderingContext): WebGLTexture {
  */
 export class PingPongCompositor {
   private gl: WebGL2RenderingContext;
-  private vao: WebGLVertexArrayObject | null;
-  private progTransition: WebGLProgram;
-  private progColorGrade: WebGLProgram;
-  private progEffect: WebGLProgram;
+  private vao: WebGLVertexArrayObject | null = null;
+  /** KHR_parallel_shader_compile: links run off the main thread and can be polled */
+  private parallel: { COMPLETION_STATUS_KHR: number } | null = null;
+  private programs = new Map<string, ProgramEntry>();
 
-  private texFrom: WebGLTexture;
-  private texTo: WebGLTexture;
-  private fbos: [WebGLFramebuffer, WebGLFramebuffer];
-  private fboTex: [WebGLTexture, WebGLTexture];
+  private texFrom!: WebGLTexture;
+  private texTo!: WebGLTexture;
+  private fbos!: [WebGLFramebuffer, WebGLFramebuffer];
+  private fboTex!: [WebGLTexture, WebGLTexture];
   private fboWidth = 0;
   private fboHeight = 0;
 
   private lutTextures = new Map<string, WebGLTexture>();
+  private luts = new Map<string, LutPreset>();
+  private lost = false;
   private disposed = false;
+  private canvas: HTMLCanvasElement;
 
   constructor(canvas: HTMLCanvasElement, initialLuts: LutPreset[]) {
     const gl = canvas.getContext("webgl2", {
@@ -186,30 +301,165 @@ export class PingPongCompositor {
       throw new Error("WebGL2 is unavailable in this browser.");
     }
     this.gl = gl;
+    this.canvas = canvas;
+    if (gl.isContextLost()) throw new Error("The WebGL2 context is lost.");
+    for (const lut of initialLuts) this.luts.set(lut.id, lut);
+    this.createResources();
+    canvas.addEventListener("webglcontextlost", this.handleLost);
+    canvas.addEventListener("webglcontextrestored", this.handleRestored);
+  }
+
+  /** Everything that dies with the context. Only the plain and grade programs are started up front. */
+  private createResources(): void {
+    const gl = this.gl;
     this.vao = gl.createVertexArray();
+    this.parallel = gl.getExtension("KHR_parallel_shader_compile");
+    this.programs.clear();
+    this.lutTextures.clear();
 
-    this.progTransition = createProgram(gl, FULLSCREEN_VERT, TRANSITION_FRAG);
-    this.progColorGrade = createProgram(gl, FULLSCREEN_VERT, COLOR_GRADE_MEGA_FRAG);
-    this.progEffect = createProgram(gl, FULLSCREEN_VERT, EFFECT_PASS_FRAG);
-
-    this.texFrom = create2DTexture(gl);
-    this.texTo = create2DTexture(gl);
+    this.texFrom = create2DTexture(gl, gl.MIRRORED_REPEAT);
+    this.texTo = create2DTexture(gl, gl.MIRRORED_REPEAT);
 
     const fbo0 = gl.createFramebuffer();
     const fbo1 = gl.createFramebuffer();
     if (!fbo0 || !fbo1) throw new Error("Failed to allocate ping-pong FBOs.");
     this.fbos = [fbo0, fbo1];
-    this.fboTex = [create2DTexture(gl), create2DTexture(gl)];
+    this.fboTex = [create2DTexture(gl, gl.CLAMP_TO_EDGE), create2DTexture(gl, gl.CLAMP_TO_EDGE)];
+    this.fboWidth = 0;
+    this.fboHeight = 0;
 
-    for (const lut of initialLuts) {
-      this.registerLut(lut);
+    for (const lut of this.luts.values()) this.uploadLut(lut);
+    this.ensureSize(this.canvas.width || 1280, this.canvas.height || 720);
+
+    this.startProgram("plain", PLAIN_FRAG);
+    this.startProgram("grade", COLOR_GRADE_MEGA_FRAG);
+    this.resolve("plain", true); // tiny; the grade program finishes linking in the background
+  }
+
+  private handleLost = (event: Event): void => {
+    event.preventDefault(); // without this the context is never restored
+    this.lost = true;
+    this.programs.clear();
+  };
+
+  private handleRestored = (): void => {
+    if (this.disposed) return;
+    try {
+      this.createResources();
+      this.lost = false;
+    } catch (err) {
+      console.error("Could not rebuild the WebGL2 compositor after a context loss.", err);
     }
+  };
 
-    this.ensureSize(canvas.width || 1280, canvas.height || 720);
+  /** Compile and link without querying any status, so the caller is not blocked */
+  private startProgram(key: string, fragSrc: string): void {
+    const gl = this.gl;
+    if (this.programs.has(key) || gl.isContextLost()) return;
+    const prog = gl.createProgram();
+    if (!prog) return;
+    const shaders: WebGLShader[] = [];
+    for (const [type, src] of [
+      [gl.VERTEX_SHADER, FULLSCREEN_VERT],
+      [gl.FRAGMENT_SHADER, fragSrc],
+    ] as const) {
+      const shader = gl.createShader(type);
+      if (!shader) return;
+      gl.shaderSource(shader, src);
+      gl.compileShader(shader);
+      gl.attachShader(prog, shader);
+      shaders.push(shader);
+    }
+    gl.linkProgram(prog);
+    this.programs.set(key, { prog, shaders, state: "linking", locations: new Map() });
+  }
+
+  /**
+   * The program if it is usable now. With `wait` it blocks until linked and throws on failure;
+   * otherwise it returns null while compiling (or after a failure, which is logged once).
+   */
+  private resolve(key: string, wait: boolean): ProgramEntry | null {
+    const gl = this.gl;
+    const entry = this.programs.get(key);
+    if (!entry) {
+      if (wait) throw new Error(`WebGL context lost: shader "${key}" could not be created.`);
+      return null;
+    }
+    if (entry.state === "linking") {
+      if (!wait && this.parallel && !gl.getProgramParameter(entry.prog, this.parallel.COMPLETION_STATUS_KHR)) {
+        return null;
+      }
+      if (gl.getProgramParameter(entry.prog, gl.LINK_STATUS)) {
+        entry.state = "ready";
+      } else {
+        if (gl.isContextLost()) {
+          this.programs.delete(key);
+          if (wait) throw new Error(`WebGL context lost while compiling shader "${key}".`);
+          return null;
+        }
+        const logs = [
+          ...entry.shaders.map((s) => gl.getShaderInfoLog(s)),
+          gl.getProgramInfoLog(entry.prog),
+        ].filter(Boolean);
+        entry.state = "failed";
+        entry.error = `Shader "${key}" failed to link: ${logs.join(" | ") || `no driver log (GL error ${gl.getError()})`}`;
+        console.error(entry.error);
+      }
+      entry.shaders.forEach((s) => gl.deleteShader(s));
+    }
+    if (entry.state === "failed") {
+      if (wait) throw new Error(entry.error);
+      return null;
+    }
+    return entry;
+  }
+
+  private transitionProgram(kind: TransitionKind): string {
+    const code = TRANSITION_CODE[kind];
+    const key = `transition:${kind}`;
+    if (!this.programs.has(key)) this.startProgram(key, transitionFragSource(code));
+    return key;
+  }
+
+  private effectProgram(kind: EffectKind): string {
+    const key = `effect:${kind}`;
+    if (!this.programs.has(key)) this.startProgram(key, effectFragSource(EFFECT_CODE[kind]));
+    return key;
+  }
+
+  /** Start compiling the programs a timeline will need, without blocking */
+  public prewarm(transitionKinds: Iterable<TransitionKind>, effectKinds: Iterable<EffectKind> = []): void {
+    if (this.disposed || this.lost) return;
+    for (const kind of transitionKinds) if (kind !== "none") this.transitionProgram(kind);
+    for (const kind of effectKinds) this.effectProgram(kind);
+  }
+
+  /** Non-blocking where the browser supports parallel compile; starts the compile if needed */
+  public isTransitionReady(kind: TransitionKind): boolean {
+    if (kind === "none") return true;
+    if (this.disposed || this.lost) return false;
+    return this.resolve(this.transitionProgram(kind), false) !== null;
+  }
+
+  public isEffectReady(kind: EffectKind): boolean {
+    if (this.disposed || this.lost) return false;
+    return this.resolve(this.effectProgram(kind), false) !== null;
+  }
+
+  private loc(entry: ProgramEntry, name: string): WebGLUniformLocation | null {
+    let l = entry.locations.get(name);
+    if (l === undefined) entry.locations.set(name, (l = this.gl.getUniformLocation(entry.prog, name)));
+    return l;
   }
 
   public registerLut(lut: LutPreset): void {
     if (!lut.data || this.disposed) return;
+    this.luts.set(lut.id, lut);
+    if (!this.lost) this.uploadLut(lut);
+  }
+
+  private uploadLut(lut: LutPreset): void {
+    if (!lut.data) return;
     const gl = this.gl;
     const existing = this.lutTextures.get(lut.id);
     if (existing) gl.deleteTexture(existing);
@@ -262,95 +512,171 @@ export class PingPongCompositor {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  public render(input: RenderFrameInput): void {
-    if (this.disposed) return;
+  /**
+   * Draw one frame. Returns false if anything was substituted or skipped because a program
+   * was still compiling (never the case with `waitForPrograms`, which throws instead).
+   */
+  public render(input: RenderFrameInput, options: RenderOptions = {}): boolean {
+    const wait = options.waitForPrograms ?? false;
+    if (this.disposed) return false;
     const gl = this.gl;
+    if (this.lost || gl.isContextLost()) {
+      if (wait) throw new Error("WebGL context lost: cannot render this frame.");
+      return false;
+    }
     const w = gl.canvas.width;
     const h = gl.canvas.height;
     this.ensureSize(w, h);
-
-    gl.bindVertexArray(this.vao);
-    gl.viewport(0, 0, w, h);
-
-    // Upload current video/demo frame to texTo
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.texTo);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, input.toSource);
-
-    if (input.fromSource && input.transitionKind !== "none" && input.transitionProgress < 0.999) {
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, this.texFrom);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, input.fromSource);
-    }
-
-    // PASS 0: Transition/Source blit -> FBO 0 (flips Y once so all subsequent passes are right-side-up)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbos[0]);
-    gl.useProgram(this.progTransition);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.texFrom);
-    gl.uniform1i(gl.getUniformLocation(this.progTransition, "u_fromTex"), 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.texTo);
-    gl.uniform1i(gl.getUniformLocation(this.progTransition, "u_toTex"), 1);
-    gl.uniform1f(gl.getUniformLocation(this.progTransition, "u_progress"), input.transitionProgress);
-    gl.uniform1i(
-      gl.getUniformLocation(this.progTransition, "u_mode"),
-      input.fromSource ? TRANSITION_CODE[input.transitionKind] : 0
-    );
-    gl.uniform1f(gl.getUniformLocation(this.progTransition, "u_time"), input.timeSec);
-    const rt = input.rigTransform ?? [0, 0, 1, 0];
-    const ra = input.rigAnchor ?? [0.5, 0.5];
-    const mv = input.motionVel ?? [0, 0, 0, 0];
-    gl.uniform4f(gl.getUniformLocation(this.progTransition, "u_rigTransform"), rt[0], rt[1], rt[2], rt[3]);
-    gl.uniform2f(gl.getUniformLocation(this.progTransition, "u_anchor"), ra[0], ra[1]);
-    gl.uniform4f(gl.getUniformLocation(this.progTransition, "u_motionVel"), mv[0], mv[1], mv[2], mv[3]);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    let complete = true;
 
     const enabledFx = input.activeEffects
       .filter((fx) => fx.enabled && fx.intensity > 0.001)
       .sort((a, b) => a.zOrder - b.zOrder);
 
+    // Start everything this frame needs before waiting on any of it
+    const progress = input.transitionProgress;
+    const inTransition =
+      !!input.fromSource && input.transitionKind !== "none" && progress > 0.001 && progress < 0.999;
+    const transitionKey = inTransition ? this.transitionProgram(input.transitionKind) : null;
+    const fxKeys = enabledFx.map((fx) => this.effectProgram(fx.kind));
+
+    const transition = transitionKey ? this.resolve(transitionKey, wait) : null;
+    if (transitionKey && !transition) complete = false;
+    const passes: { fx: EffectInstance; program: ProgramEntry }[] = [];
+    enabledFx.forEach((fx, i) => {
+      const program = this.resolve(fxKeys[i], wait);
+      if (program) passes.push({ fx, program });
+      else complete = false;
+    });
+    const plain = this.resolve("plain", true)!;
+    const grade = this.resolve("grade", wait);
+    if (!grade) {
+      complete = false;
+      passes.length = 0;
+    }
+
+    gl.bindVertexArray(this.vao);
+    gl.viewport(0, 0, w, h);
+
+    const hasFrom = !!input.fromSource && input.transitionKind !== "none" && progress < 0.999;
+    // Upload current video/demo frame to texTo
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.texTo);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, input.toSource);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texFrom);
+    if (hasFrom) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, input.fromSource!);
+    }
+
+    const aspect = w / Math.max(1, h);
+    const to = rigMatrix(input.rigTransform, input.rigAnchor, aspect);
+    const from = rigMatrix(input.fromRigTransform, input.fromRigAnchor, aspect);
+    const drawPlain = (side: "from" | "to") => {
+      const rig = side === "from" ? from : to;
+      const anchor = (side === "from" ? input.fromRigAnchor : input.rigAnchor) ?? [0.5, 0.5];
+      const mv = (side === "from" ? input.fromMotionVel : input.motionVel) ?? [0, 0, 0, 0];
+      gl.useProgram(plain.prog);
+      gl.uniform1i(this.loc(plain, "u_tex"), side === "from" ? 0 : 1);
+      gl.uniformMatrix2fv(this.loc(plain, "u_m"), false, rig.m);
+      gl.uniform2f(this.loc(plain, "u_b"), rig.b[0], rig.b[1]);
+      gl.uniform2f(this.loc(plain, "u_anchor"), anchor[0], anchor[1]);
+      gl.uniform4f(this.loc(plain, "u_motionVel"), mv[0], mv[1], mv[2], mv[3]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+
+    // PASS 0: Transition/Source blit -> FBO 0 (flips Y once so all subsequent passes are right-side-up)
+    // Until the grade program is linked, show the clip ungraded straight on screen
+    gl.bindFramebuffer(gl.FRAMEBUFFER, grade ? this.fbos[0] : null);
+    if (!transition) {
+      // Outside a transition, at its ends, or while its program is still compiling
+      drawPlain(hasFrom && (progress <= 0.001 || (inTransition && progress < 0.5)) ? "from" : "to");
+    } else {
+      const t = transition;
+      gl.useProgram(t.prog);
+      gl.uniform1i(this.loc(t, "u_fromTex"), 0);
+      gl.uniform1i(this.loc(t, "u_toTex"), 1);
+      gl.uniform1f(this.loc(t, "u_progress"), progress);
+      gl.uniform1f(this.loc(t, "u_time"), input.timeSec);
+      gl.uniformMatrix2fv(this.loc(t, "u_fromM"), false, from.m);
+      gl.uniform2f(this.loc(t, "u_fromB"), from.b[0], from.b[1]);
+      gl.uniformMatrix2fv(this.loc(t, "u_toM"), false, to.m);
+      gl.uniform2f(this.loc(t, "u_toB"), to.b[0], to.b[1]);
+      const ra = input.rigAnchor ?? [0.5, 0.5];
+      gl.uniform2f(this.loc(t, "u_anchor"), ra[0], ra[1]);
+      gl.uniform1f(this.loc(t, "u_aspect"), aspect);
+
+      const tp = input.transitionParams;
+      const angle = tp?.angleDeg ?? TRANSITION_ANGLE[input.transitionKind] ?? 0;
+      gl.uniform2f(this.loc(t, "u_center"), tp?.centerX ?? 0.5, tp?.centerY ?? 0.5);
+      gl.uniform1f(this.loc(t, "u_angle"), (angle * Math.PI) / 180);
+      gl.uniform1f(this.loc(t, "u_feather"), tp?.feather ?? 0.35);
+      gl.uniform1f(this.loc(t, "u_prism"), tp?.prism ?? DEFAULT_TRANSITION_PRISM);
+      if (input.transitionKind === "mask-path-reveal") {
+        const path = flattenTransitionPath(tp, aspect);
+        gl.uniform2fv(this.loc(t, "u_path[0]"), path.points);
+        gl.uniform1i(this.loc(t, "u_pathCount"), path.count);
+        gl.uniform2f(this.loc(t, "u_pathCenter"), path.center[0], path.center[1]);
+        gl.uniform1f(this.loc(t, "u_pathScale"), path.coverScale);
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      // Ease out of / into the plain clips so neither end of a transition can pop
+      const ease = (x: number) => x * x * (3 - 2 * x);
+      const side = progress < 0.5 ? "from" : "to";
+      const edge = Math.min(progress, 1 - progress) / 0.08;
+      if (edge < 1) {
+        gl.enable(gl.BLEND);
+        gl.blendColor(0, 0, 0, 1 - ease(edge));
+        gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+        drawPlain(side);
+        gl.disable(gl.BLEND);
+      }
+    }
+
+    if (!grade) return false;
+
     // PASS 1: Unified Color Grade + 3D LUT + Wheels + 8-Band HSL + Grain + ChromaKey
-    const writeGradeToScreen = enabledFx.length === 0;
+    const writeGradeToScreen = passes.length === 0;
     gl.bindFramebuffer(gl.FRAMEBUFFER, writeGradeToScreen ? null : this.fbos[1]);
-    gl.useProgram(this.progColorGrade);
+    gl.useProgram(grade.prog);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.fboTex[0]);
-    gl.uniform1i(gl.getUniformLocation(this.progColorGrade, "u_inputTex"), 0);
+    gl.uniform1i(this.loc(grade, "u_inputTex"), 0);
 
     const lutTex =
       this.lutTextures.get(input.colorGrade.lutId) ?? this.lutTextures.get("none") ?? null;
     if (lutTex) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_3D, lutTex);
-      gl.uniform1i(gl.getUniformLocation(this.progColorGrade, "u_lutTex"), 1);
+      gl.uniform1i(this.loc(grade, "u_lutTex"), 1);
     }
 
     const c = computeColorUniforms(input.colorGrade);
-    gl.uniform3fv(gl.getUniformLocation(this.progColorGrade, "u_wbRowR"), c.wbRowR);
-    gl.uniform3fv(gl.getUniformLocation(this.progColorGrade, "u_wbRowG"), c.wbRowG);
-    gl.uniform3fv(gl.getUniformLocation(this.progColorGrade, "u_wbRowB"), c.wbRowB);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_brightnessExp"), c.brightnessExp);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_contrastGain"), c.contrastGain);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_saturation"), input.colorGrade.saturation);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_shadowExp"), c.shadowExp);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_highlightExp"), c.highlightExp);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_bwSlope"), c.bwSlope);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_bwBias"), c.bwBias);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_fade"), input.colorGrade.fade);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_vignette"), input.colorGrade.vignette);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_grain"), input.colorGrade.grain);
+    gl.uniform3fv(this.loc(grade, "u_wbRowR"), c.wbRowR);
+    gl.uniform3fv(this.loc(grade, "u_wbRowG"), c.wbRowG);
+    gl.uniform3fv(this.loc(grade, "u_wbRowB"), c.wbRowB);
+    gl.uniform1f(this.loc(grade, "u_brightnessExp"), c.brightnessExp);
+    gl.uniform1f(this.loc(grade, "u_contrastGain"), c.contrastGain);
+    gl.uniform1f(this.loc(grade, "u_saturation"), input.colorGrade.saturation);
+    gl.uniform1f(this.loc(grade, "u_shadowExp"), c.shadowExp);
+    gl.uniform1f(this.loc(grade, "u_highlightExp"), c.highlightExp);
+    gl.uniform1f(this.loc(grade, "u_bwSlope"), c.bwSlope);
+    gl.uniform1f(this.loc(grade, "u_bwBias"), c.bwBias);
+    gl.uniform1f(this.loc(grade, "u_fade"), input.colorGrade.fade);
+    gl.uniform1f(this.loc(grade, "u_vignette"), input.colorGrade.vignette);
+    gl.uniform1f(this.loc(grade, "u_grain"), input.colorGrade.grain);
     gl.uniform1f(
-      gl.getUniformLocation(this.progColorGrade, "u_lutIntensity"),
+      this.loc(grade, "u_lutIntensity"),
       input.colorGrade.lutId === "none" ? 0 : input.colorGrade.lutIntensity
     );
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_time"), input.timeSec);
+    gl.uniform1f(this.loc(grade, "u_time"), input.timeSec);
 
-    gl.uniform3fv(gl.getUniformLocation(this.progColorGrade, "u_lift"), input.colorWheels.lift);
-    gl.uniform3fv(gl.getUniformLocation(this.progColorGrade, "u_gamma"), input.colorWheels.gamma);
-    gl.uniform3fv(gl.getUniformLocation(this.progColorGrade, "u_gain"), input.colorWheels.gain);
-    gl.uniform1f(gl.getUniformLocation(this.progColorGrade, "u_lumaMix"), input.colorWheels.lumaMix);
+    gl.uniform3fv(this.loc(grade, "u_lift"), input.colorWheels.lift);
+    gl.uniform3fv(this.loc(grade, "u_gamma"), input.colorWheels.gamma);
+    gl.uniform3fv(this.loc(grade, "u_gain"), input.colorWheels.gain);
+    gl.uniform1f(this.loc(grade, "u_lumaMix"), input.colorWheels.lumaMix);
 
     const hslFlat = new Float32Array(24);
     for (let i = 0; i < 8; i++) {
@@ -359,71 +685,76 @@ export class PingPongCompositor {
       hslFlat[i * 3 + 1] = band.saturation;
       hslFlat[i * 3 + 2] = band.luminance;
     }
-    gl.uniform3fv(gl.getUniformLocation(this.progColorGrade, "u_hsl[0]"), hslFlat);
+    gl.uniform3fv(this.loc(grade, "u_hsl[0]"), hslFlat);
 
     gl.uniform1i(
-      gl.getUniformLocation(this.progColorGrade, "u_chromaEnabled"),
+      this.loc(grade, "u_chromaEnabled"),
       input.chromaKey.enabled ? 1 : 0
     );
     gl.uniform3fv(
-      gl.getUniformLocation(this.progColorGrade, "u_chromaKeyColor"),
+      this.loc(grade, "u_chromaKeyColor"),
       input.chromaKey.keyColor
     );
     gl.uniform1f(
-      gl.getUniformLocation(this.progColorGrade, "u_chromaSimilarity"),
+      this.loc(grade, "u_chromaSimilarity"),
       input.chromaKey.similarity
     );
     gl.uniform1f(
-      gl.getUniformLocation(this.progColorGrade, "u_chromaSmoothness"),
+      this.loc(grade, "u_chromaSmoothness"),
       input.chromaKey.smoothness
     );
     gl.uniform1f(
-      gl.getUniformLocation(this.progColorGrade, "u_chromaSpill"),
+      this.loc(grade, "u_chromaSpill"),
       input.chromaKey.spillSuppression
     );
     gl.uniform1f(
-      gl.getUniformLocation(this.progColorGrade, "u_compareSplitX"),
+      this.loc(grade, "u_compareSplitX"),
       input.compareSplitX
     );
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    if (writeGradeToScreen) return;
+    if (!writeGradeToScreen) {
+      // PASS 2..N: Ping-Pong EffectPackage Chain
+      let readIdx = 1;
+      for (let i = 0; i < passes.length; i++) {
+        const { fx, program } = passes[i];
+        const writeIdx = 1 - readIdx;
 
-    // PASS 2..N: Ping-Pong EffectPackage Chain
-    let readIdx = 1;
-    gl.useProgram(this.progEffect);
-    for (let i = 0; i < enabledFx.length; i++) {
-      const fx = enabledFx[i];
-      const isLast = i === enabledFx.length - 1;
-      const writeIdx = 1 - readIdx;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, i === passes.length - 1 ? null : this.fbos[writeIdx]);
+        gl.useProgram(program.prog);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.fboTex[readIdx]);
+        gl.uniform1i(this.loc(program, "u_inputTex"), 0);
+        gl.uniform1f(this.loc(program, "u_intensity"), fx.intensity);
+        gl.uniform1f(this.loc(program, "u_speed"), fx.speed);
+        gl.uniform1f(this.loc(program, "u_time"), input.timeSec);
+        gl.uniform1f(this.loc(program, "u_beatPulse"), fx.beatReactive ? input.beatPulse : 0);
+        gl.uniform2f(this.loc(program, "u_resolution"), w, h);
+        gl.uniform1i(this.loc(program, "u_beatReactive"), fx.beatReactive ? 1 : 0);
+        gl.uniform1f(
+          this.loc(program, "u_fxPhase"),
+          Math.max(0, Math.min(1, (input.timeSec * US_PER_SEC - fx.startUs) / Math.max(1, fx.durationUs)))
+        );
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, isLast ? null : this.fbos[writeIdx]);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.fboTex[readIdx]);
-      gl.uniform1i(gl.getUniformLocation(this.progEffect, "u_inputTex"), 0);
-      gl.uniform1i(gl.getUniformLocation(this.progEffect, "u_effectKind"), EFFECT_CODE[fx.kind]);
-      gl.uniform1f(gl.getUniformLocation(this.progEffect, "u_intensity"), fx.intensity);
-      gl.uniform1f(gl.getUniformLocation(this.progEffect, "u_speed"), fx.speed);
-      gl.uniform1f(gl.getUniformLocation(this.progEffect, "u_time"), input.timeSec);
-      gl.uniform1f(
-        gl.getUniformLocation(this.progEffect, "u_beatPulse"),
-        fx.beatReactive ? input.beatPulse : 0
-      );
-      gl.uniform2f(gl.getUniformLocation(this.progEffect, "u_resolution"), w, h);
-
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      readIdx = writeIdx;
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        readIdx = writeIdx;
+      }
     }
+
+    // never let an export keep a frame drawn on a dead context
+    if (wait && gl.isContextLost()) throw new Error("WebGL context lost while rendering this frame.");
+    return complete;
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.canvas.removeEventListener("webglcontextlost", this.handleLost);
+    this.canvas.removeEventListener("webglcontextrestored", this.handleRestored);
     const gl = this.gl;
-    gl.deleteProgram(this.progTransition);
-    gl.deleteProgram(this.progColorGrade);
-    gl.deleteProgram(this.progEffect);
+    this.programs.forEach((entry) => gl.deleteProgram(entry.prog));
+    this.programs.clear();
     gl.deleteTexture(this.texFrom);
     gl.deleteTexture(this.texTo);
     this.fboTex.forEach((t) => gl.deleteTexture(t));

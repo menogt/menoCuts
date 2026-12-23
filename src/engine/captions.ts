@@ -1,3 +1,4 @@
+import { drawPopLetters } from "./popLetters";
 import type { CaptionStylePreset, KineticCaptionClip } from "./types";
 
 /**
@@ -97,6 +98,36 @@ interface StyleTokens {
 }
 
 const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
+  "zyper-cinematic": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "500",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.86, 0.08, 0.14],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: false,
+  },
+  "pop-letters": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "800",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.0, 0.94, 0.63],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: false,
+  },
+  "impact-condensed": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "800",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.86, 0.08, 0.14],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: true,
+  },
   "punch-yellow": {
     fontFamily: "system-ui, -apple-system, sans-serif",
     weight: "800",
@@ -291,6 +322,72 @@ const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
     pillBg: null,
     uppercase: false,
   },
+  "rztrc-v2-hero": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "700",
+    italic: false,
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.36, 1.0, 0.82],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "#061618",
+    pillBg: null,
+    uppercase: false,
+  },
+  "rztrc-v2-pill": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "700",
+    italic: false,
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [1.0, 1.0, 1.0],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: "rgba(7, 11, 16, 0.88)",
+    uppercase: false,
+  },
+  "rztrc-v2-retro": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "700",
+    italic: false,
+    unreadRgb: [0.75, 0.91, 1.0],
+    activeRgb: [0.42, 0.78, 1.0],
+    readRgb: [0.75, 0.91, 1.0],
+    strokeColor: "#6EC6FF",
+    pillBg: null,
+    uppercase: false,
+  },
+  "rztrc-v2-orb-arc": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "700",
+    italic: false,
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.48, 0.92, 1.0],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "#6EE7FF",
+    pillBg: null,
+    uppercase: false,
+  },
+  "rztrc-v2-hey": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "800",
+    italic: false,
+    unreadRgb: [0.23, 0.31, 0.66],
+    activeRgb: [0.23, 0.31, 0.66],
+    readRgb: [0.23, 0.31, 0.66],
+    strokeColor: "#F2FAFF",
+    pillBg: null,
+    uppercase: false,
+  },
+  "rztrc-v2-outro": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "700",
+    italic: false,
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [0.36, 0.96, 0.84],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: false,
+  },
 };
 
 function computeAnchorX(
@@ -303,6 +400,168 @@ function computeAnchorX(
   if (align === "left") return Math.max(width * 0.05, ax);
   if (align === "right") return Math.min(width * 0.95 - totalW, ax - totalW);
   return Math.max(width * 0.04, Math.min(width * 0.96 - totalW, ax - totalW * 0.5));
+}
+
+interface TitleWord {
+  text: string;
+  accent?: boolean;
+  startUs: number;
+  endUs: number;
+}
+
+/** Greedy wrap, shrinking the font until the block fits inside the frame */
+function fitLines(
+  ctx: CanvasRenderingContext2D,
+  words: TitleWord[],
+  font: (px: number) => string,
+  startSize: number,
+  maxW: number,
+  maxH: number,
+  lineHeight: number
+): { size: number; lines: TitleWord[][]; widths: number[] } {
+  let size = startSize;
+  for (;;) {
+    ctx.font = font(size);
+    const space = ctx.measureText(" ").width;
+    const lines: TitleWord[][] = [];
+    const widths: number[] = [];
+    for (const w of words) {
+      const ww = ctx.measureText(w.text).width;
+      const i = lines.length - 1;
+      if (i >= 0 && widths[i] + space + ww <= maxW) {
+        lines[i].push(w);
+        widths[i] += space + ww;
+      } else {
+        lines.push([w]);
+        widths.push(ww);
+      }
+    }
+    const fits = Math.max(...widths) <= maxW && lines.length * size * lineHeight <= maxH;
+    if (fits || size <= 8) return { size, lines, widths };
+    size = Math.floor(size * 0.92);
+  }
+}
+
+/** Where a line starts, kept inside the frame whatever the clip's anchor says */
+function lineLeft(clip: KineticCaptionClip, lineW: number, width: number): number {
+  const ax = ((clip.xPercent ?? 50) / 100) * width;
+  const left = clip.align === "left" ? ax : clip.align === "right" ? ax - lineW : ax - lineW * 0.5;
+  return Math.max(width * 0.05, Math.min(width * 0.95 - lineW, left));
+}
+
+const blockTop = (yPercent: number, blockH: number, height: number) =>
+  Math.max(height * 0.05, Math.min(height * 0.95 - blockH, (yPercent / 100) * height - blockH / 2));
+
+const CRIMSON = "#dc1430";
+
+/** Cinema typewriter: characters land one at a time, accent words in crimson */
+function drawZyperCinematic(
+  ctx: CanvasRenderingContext2D,
+  clip: KineticCaptionClip,
+  timeUs: number,
+  width: number,
+  height: number,
+  alpha: number
+): void {
+  const family = getDisplayFontFamily();
+  const font = (px: number) => `500 ${px}px ${family}`;
+  const startSize = Math.max(18, Math.round(clip.fontSizePx * (height / 720)));
+  const { size, lines, widths } = fitLines(ctx, clip.words, font, startSize, width * 0.86, height * 0.7, 1.22);
+  const lineH = size * 1.22;
+  const top = blockTop(clip.yPercent, lines.length * lineH, height);
+
+  ctx.save();
+  ctx.font = font(size);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+  ctx.shadowBlur = size * 0.22;
+  ctx.shadowOffsetY = size * 0.04;
+  const space = ctx.measureText(" ").width;
+  let caret: { x: number; y: number } | null = null;
+  // A word waits for the one before it to finish typing
+  let typedUntilUs = 0;
+
+  lines.forEach((line, li) => {
+    // Position comes from the full line, so typed text never slides
+    let x = lineLeft(clip, widths[li], width);
+    const y = top + lineH * (li + 0.5);
+    for (const w of line) {
+      const chars = [...w.text];
+      const perChar = Math.min(45_000, Math.max(1, (w.endUs - w.startUs) * 0.8) / Math.max(1, chars.length));
+      const beginUs = Math.max(w.startUs, typedUntilUs);
+      typedUntilUs = beginUs + perChar * chars.length;
+      const shown = timeUs < beginUs ? 0 : Math.min(chars.length, 1 + Math.floor((timeUs - beginUs) / perChar));
+      if (shown > 0) {
+        const typed = chars.slice(0, shown).join("");
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = w.accent ? CRIMSON : "#f6f3ee";
+        ctx.fillText(typed, x, y);
+        caret = { x: x + ctx.measureText(typed).width, y };
+      }
+      x += ctx.measureText(w.text).width + space;
+    }
+  });
+
+  const at = caret as { x: number; y: number } | null;
+  if (at && Math.floor(timeUs / 260_000) % 2 === 0) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = CRIMSON;
+    ctx.fillRect(at.x + size * 0.07, at.y - size * 0.42, Math.max(2, size * 0.06), size * 0.84);
+  }
+  ctx.restore();
+}
+
+/** Tall compressed poster caps that slam in word by word */
+function drawImpactCondensed(
+  ctx: CanvasRenderingContext2D,
+  clip: KineticCaptionClip,
+  timeUs: number,
+  width: number,
+  height: number,
+  alpha: number
+): void {
+  const family = getDisplayFontFamily();
+  // Horizontal squeeze makes any loaded display face read as condensed
+  const squeeze = 0.68;
+  const font = (px: number) => `800 ${px}px ${family}`;
+  const startSize = Math.max(22, Math.round(clip.fontSizePx * (height / 720) * 1.5));
+  const words = clip.words.map((w) => ({ ...w, text: w.text.toUpperCase() }));
+  const { size, lines, widths } = fitLines(ctx, words, font, startSize, (width * 0.84) / squeeze, height * 0.72, 0.96);
+  const lineH = size * 0.96;
+  const top = blockTop(clip.yPercent, lines.length * lineH, height);
+
+  ctx.save();
+  ctx.font = font(size);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const space = ctx.measureText(" ").width;
+
+  lines.forEach((line, li) => {
+    const lineW = widths[li] * squeeze;
+    let x = lineLeft(clip, lineW, width);
+    const y = top + lineH * (li + 0.5);
+    for (const w of line) {
+      const ww = ctx.measureText(w.text).width * squeeze;
+      if (timeUs >= w.startUs) {
+        const p = easeOutExpo(Math.min(1, (timeUs - w.startUs) / 180_000));
+        // Punch scale is capped by the side margin so a slam can't leave the frame
+        const punch = 1 + (1 - p) * Math.min(0.5, (width * 0.08) / Math.max(1, ww));
+        ctx.save();
+        ctx.globalAlpha = alpha * Math.min(1, p * 2);
+        ctx.translate(x + ww / 2, y);
+        ctx.scale(squeeze * punch, punch);
+        ctx.shadowColor = "rgba(0, 0, 0, 0.7)";
+        ctx.shadowBlur = size * 0.12;
+        ctx.shadowOffsetY = size * 0.07;
+        ctx.fillStyle = w.accent ? CRIMSON : "#ffffff";
+        ctx.fillText(w.text, 0, 0);
+        ctx.restore();
+      }
+      x += ww + space * squeeze;
+    }
+  });
+  ctx.restore();
 }
 
 /** Measure wide-tracked Coolvetica string width (AE Tracking VA = +100 => +0.10em per char) */
@@ -403,6 +662,19 @@ export function renderKineticCaptions(
     const clipAgeUs = timeUs - activeClip.startUs;
     const clipRemUs = activeClip.startUs + activeClip.durationUs - timeUs;
     const fadeOutAlpha = clipRemUs < 180_000 ? Math.max(0, clipRemUs / 180_000) : 1;
+
+    if (activeClip.style === "zyper-cinematic") {
+      drawZyperCinematic(ctx, activeClip, timeUs, width, height, fadeOutAlpha);
+      continue;
+    }
+    if (activeClip.style === "pop-letters") {
+      drawPopLetters(ctx, activeClip, timeUs, width, height, getDisplayFontFamily());
+      continue;
+    }
+    if (activeClip.style === "impact-condensed") {
+      drawImpactCondensed(ctx, activeClip, timeUs, width, height, fadeOutAlpha);
+      continue;
+    }
 
     // 1. XENOZ STRETCH SLAM (Perpendicular X/Y stretch-blur impact + Cyan/Chrome vertical gradients)
     if (activeClip.style === "xenoz-stretch") {
@@ -1074,9 +1346,482 @@ export function renderKineticCaptions(
       continue;
     }
 
+    // 3K. RZTRC V2 HERO LYRIC LOCKUPS (zero white placeholder flash boxes; exact ORIG colors, casing & staggered layout!)
+    if (activeClip.style === "rztrc-v2-hero") {
+      const joined = words.map((w) => w.text).join(" ").trim();
+      const cx = ((activeClip.xPercent ?? 74) / 100) * width;
+      const entryP = easeOutExpo(Math.min(1, clipAgeUs / 180_000));
+
+      // Special Walking-Feet Pill+Mint Lockup ("you're" @ 04.08s & "oh what's" @ 17.68s)
+      if (/^(you're|oh what's)$/i.test(joined)) {
+        const isYoure = /^you're$/i.test(joined);
+        const pillChar = isYoure ? "y" : "o";
+        const midStr = isYoure ? "ou'r" : "h what'";
+        const endChar = isYoure ? "e" : "s";
+        const mainSz = Math.round(fontSize * 0.88);
+        const bigSz = Math.round(fontSize * 1.28);
+
+        ctx.save();
+        ctx.globalAlpha = fadeOutAlpha * entryP;
+        ctx.translate(cx, baseY);
+        ctx.scale(0.9 + 0.1 * entryP, 0.9 + 0.1 * entryP);
+
+        const pillW = mainSz * 0.72;
+        const pillH = mainSz * 1.54;
+        ctx.font = `700 ${mainSz}px ${tokens.fontFamily}`;
+        const midW = ctx.measureText(midStr).width;
+        ctx.font = `800 ${bigSz}px ${tokens.fontFamily}`;
+        const endW = ctx.measureText(endChar).width;
+        const gap = mainSz * 0.34;
+        const totW = pillW + gap + midW + gap * 0.95 + endW;
+        let x = -totW * 0.5;
+
+        // 1) Crisp white vertical rounded pill on first letter ("y" / "o")
+        ctx.save();
+        ctx.shadowColor = "rgba(98, 252, 227, 0.55)";
+        ctx.shadowBlur = 14 * scaleFactor;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.beginPath();
+        ctx.roundRect(x, -pillH * 0.5, pillW, pillH, pillW * 0.28);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.font = `700 ${mainSz}px ${tokens.fontFamily}`;
+        ctx.fillStyle = "#081418";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(pillChar, x + pillW * 0.5, 2 * scaleFactor);
+        ctx.restore();
+        x += pillW + gap;
+
+        // 2) Clean white middle letters
+        ctx.save();
+        ctx.font = `700 ${mainSz}px ${tokens.fontFamily}`;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.shadowColor = "rgba(0, 12, 16, 0.75)";
+        ctx.shadowBlur = 10 * scaleFactor;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(midStr, x, 2 * scaleFactor);
+        ctx.restore();
+        x += midW + gap * 0.8;
+
+        // 3) Oversized glowing emerald-mint final letter ("e" / "s") + subtle glowing mint underline sweep
+        ctx.save();
+        ctx.font = `800 ${bigSz}px ${tokens.fontFamily}`;
+        ctx.fillStyle = "#48FFB8";
+        ctx.shadowColor = "rgba(56, 255, 184, 0.95)";
+        ctx.shadowBlur = 22 * scaleFactor;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(endChar, x, -4 * scaleFactor);
+        ctx.strokeStyle = "rgba(180, 255, 232, 0.92)";
+        ctx.lineWidth = 3.2 * scaleFactor;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(x - bigSz * 0.12, bigSz * 0.44);
+        ctx.quadraticCurveTo(x + endW * 0.5, bigSz * 0.52, x + endW * 1.05, bigSz * 0.36);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.restore();
+        continue;
+      }
+
+      // Special 3-tier "really / glad / to" lockup (ORIG 02.25s)
+      if (words.length === 3 && /^really$/i.test(words[0].text) && /^glad$/i.test(words[1].text)) {
+        const szTop = Math.round(fontSize * 0.78);
+        const szMid = Math.round(fontSize * 1.72);
+        const szBot = Math.round(fontSize * 1.22);
+        ctx.save();
+        ctx.globalAlpha = fadeOutAlpha;
+        ctx.textBaseline = "middle";
+
+        // "really" (top-left of right block)
+        const p0 = easeOutExpo(Math.min(1, clipAgeUs / 150_000));
+        ctx.save();
+        ctx.translate(cx - fontSize * 0.62, baseY - szMid * 0.66);
+        ctx.scale(0.86 + 0.14 * p0, 0.86 + 0.14 * p0);
+        ctx.font = `700 ${szTop}px ${tokens.fontFamily}`;
+        ctx.textAlign = "center";
+        ctx.lineWidth = Math.max(2.5, szTop * 0.1);
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "#061618";
+        ctx.strokeText("really", 0, 0);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillText("really", 0, 0);
+        ctx.restore();
+
+        // Giant mint "glad" with crisp dark outline (center)
+        if (clipAgeUs >= 70_000) {
+          const p1 = easeOutExpo(Math.min(1, (clipAgeUs - 70_000) / 170_000));
+          ctx.save();
+          ctx.translate(cx, baseY - szMid * 0.04);
+          ctx.scale(0.85 + 0.15 * p1, 0.85 + 0.15 * p1);
+          ctx.font = `800 ${szMid}px ${tokens.fontFamily}`;
+          ctx.textAlign = "center";
+          ctx.shadowColor = "rgba(72, 255, 204, 0.55)";
+          ctx.shadowBlur = 16 * scaleFactor;
+          ctx.lineWidth = Math.max(4, szMid * 0.085);
+          ctx.lineJoin = "round";
+          ctx.strokeStyle = "#06181A";
+          ctx.strokeText("glad", 0, 0);
+          ctx.fillStyle = "#5CFFD0";
+          ctx.fillText("glad", 0, 0);
+          ctx.restore();
+        }
+
+        // "to" (bottom-right under "ad")
+        if (clipAgeUs >= 150_000) {
+          const p2 = easeOutExpo(Math.min(1, (clipAgeUs - 150_000) / 170_000));
+          ctx.save();
+          ctx.translate(cx + fontSize * 1.15, baseY + szMid * 0.58);
+          ctx.scale(0.85 + 0.15 * p2, 0.85 + 0.15 * p2);
+          ctx.font = `800 ${szBot}px ${tokens.fontFamily}`;
+          ctx.textAlign = "center";
+          ctx.lineWidth = Math.max(3.5, szBot * 0.09);
+          ctx.lineJoin = "round";
+          ctx.strokeStyle = "#06181A";
+          ctx.strokeText("to", 0, 0);
+          ctx.fillStyle = "#E6F4F2";
+          ctx.fillText("to", 0, 0);
+          ctx.restore();
+        }
+        ctx.restore();
+        continue;
+      }
+
+      // Multi-line stacked hero lockups ("My name is / PINK / and I'm", "I've suffered / quite", "a few / times", "with / PARANOIA")
+      const rowConfigs = words.map((w, idx) => {
+        const raw = w.text;
+        const isPink = /^(pink|paranoia)$/i.test(raw);
+        const isMint = /^(and i'm|times)$/i.test(raw);
+        const sz = isPink
+          ? Math.round(fontSize * (/^paranoia$/i.test(raw) ? 1.18 : 1.48))
+          : idx === 0
+            ? Math.round(fontSize * 0.74)
+            : Math.round(fontSize * (isMint ? 0.98 : 1.18));
+        return { word: w, text: raw, isPink, isMint, sz };
+      });
+
+      const gapY = fontSize * 0.12;
+      const totalH = rowConfigs.reduce((acc, r) => acc + r.sz * 0.96, 0) + gapY * Math.max(0, rowConfigs.length - 1);
+      const isPinkBlock = rowConfigs.some((r) => /^PINK$/i.test(r.text));
+      let curY = -totalH * 0.5;
+
+      ctx.save();
+      ctx.globalAlpha = fadeOutAlpha;
+      ctx.translate(cx, baseY);
+      if (isPinkBlock) {
+        ctx.rotate((-3.5 * Math.PI) / 180);
+      }
+      for (let i = 0; i < rowConfigs.length; i++) {
+        const rc = rowConfigs[i];
+        const ry = curY + rc.sz * 0.48;
+        curY += rc.sz * 0.96 + gapY;
+        if (timeUs < rc.word.startUs) continue;
+
+        const wAgeSec = (timeUs - rc.word.startUs) / 1_000_000;
+        const pop = easeOutExpo(Math.min(1, wAgeSec / 0.18));
+
+        ctx.save();
+        ctx.translate(0, ry);
+        ctx.scale(0.88 + 0.12 * pop, 0.88 + 0.12 * pop);
+        ctx.font = `${rc.isPink ? "800" : "700"} ${rc.sz}px ${tokens.fontFamily}`;
+        ctx.textBaseline = "middle";
+
+        // Split-color "I've suffered" (emerald "I've" + glowing white " suffered", ORIG 14.70s)
+        if (/^i've suffered$/i.test(rc.text)) {
+          const pA = "I've";
+          const pB = " suffered";
+          const wA = ctx.measureText(pA).width;
+          const wB = ctx.measureText(pB).width;
+          const startX = -(wA + wB) * 0.5;
+          ctx.textAlign = "left";
+          ctx.shadowColor = "rgba(56, 242, 168, 0.85)";
+          ctx.shadowBlur = 16 * scaleFactor;
+          ctx.fillStyle = "#3EE8A0";
+          ctx.fillText(pA, startX, 0);
+          ctx.shadowColor = "rgba(255, 255, 255, 0.85)";
+          ctx.shadowBlur = 16 * scaleFactor;
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillText(pB, startX + wA, 0);
+          ctx.restore();
+          continue;
+        }
+
+        // Progressive character/outline reveal on "PINK" ("P[]>" @ 01.15s -> "PINK" @ 01.75s) and hollow "Q" -> "quite" (14.70s)
+        ctx.textAlign = "center";
+        if (/^quite$/i.test(rc.text) && wAgeSec < 0.34) {
+          const sub = wAgeSec < 0.18 ? "Q" : rc.text.slice(0, Math.min(rc.text.length, Math.ceil((wAgeSec / 0.34) * rc.text.length)));
+          ctx.strokeStyle = "rgba(245, 255, 252, 0.95)";
+          ctx.lineWidth = Math.max(2.6, rc.sz * 0.05);
+          ctx.shadowColor = "rgba(120, 255, 230, 0.85)";
+          ctx.shadowBlur = 14 * scaleFactor;
+          ctx.strokeText(sub, 0, 0);
+          ctx.restore();
+          continue;
+        }
+
+        if (/^PINK$/i.test(rc.text) && wAgeSec < 0.18) {
+          ctx.shadowColor = "rgba(255, 76, 194, 0.92)";
+          ctx.shadowBlur = 18 * scaleFactor;
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillText("P", -rc.sz * 0.48, 0);
+          ctx.strokeStyle = "#FF58C4";
+          ctx.lineWidth = Math.max(3.0, rc.sz * 0.05);
+          ctx.strokeRect(-rc.sz * 0.12, -rc.sz * 0.28, rc.sz * 0.32, rc.sz * 0.54);
+          ctx.fillStyle = "#FF58C4";
+          ctx.fillText(">", rc.sz * 0.48, 0);
+          ctx.restore();
+          continue;
+        }
+
+        const drawTxt = rc.text;
+
+        if (rc.isPink) {
+          ctx.shadowColor = "rgba(255, 76, 194, 0.92)";
+          ctx.shadowBlur = 22 * scaleFactor;
+          ctx.fillStyle = "#FF58C4";
+        } else if (rc.isMint) {
+          ctx.shadowColor = "rgba(76, 255, 208, 0.85)";
+          ctx.shadowBlur = 18 * scaleFactor;
+          ctx.fillStyle = "#5EFFD2";
+        } else {
+          ctx.shadowColor = "rgba(255, 255, 255, 0.55)";
+          ctx.shadowBlur = 12 * scaleFactor;
+          ctx.fillStyle = "#FFFFFF";
+        }
+        ctx.fillText(drawTxt, 0, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // 3L. RZTRC V2 DARK MATTE CURSOR PILL ("by" -> "some" @ 5.42-5.88s & "I" -> "should" @ 19.02-19.48s, ORIG 05.45s & 19.15s)
+    if (activeClip.style === "rztrc-v2-pill") {
+      const cx = ((activeClip.xPercent ?? 18) / 100) * width;
+      const ageSec = clipAgeUs / 1_000_000;
+      const durSec = Math.max(0.2, activeClip.durationUs / 1_000_000);
+      const entry = easeOutCubic(Math.min(1, ageSec / 0.08));
+      const exit = clipRemUs < 90_000 ? Math.max(0, clipRemUs / 90_000) : 1;
+
+      const pSize = Math.round(fontSize * 0.62);
+      ctx.save();
+      ctx.globalAlpha = entry * exit;
+      ctx.font = `700 ${pSize}px ${tokens.fontFamily}`;
+
+      // Phase 0 (0..0.08s): tiny white cursor square inside dark pill (ORIG 05.45s!)
+      // Phase 1 (0.08..dur*0.48): word 0 ("by" / "I")
+      // Phase 2 (dur*0.48..end): word 1 ("some" / "should")
+      const isCursorOnly = ageSec < 0.095;
+      const activeWord =
+        words.length > 1 && ageSec >= durSec * 0.48 ? words[1].text : words[0].text;
+      const textW = isCursorOnly ? 22 * scaleFactor : ctx.measureText(activeWord).width;
+      const pillW = isCursorOnly ? 52 * scaleFactor : Math.max(96 * scaleFactor, textW + 46 * scaleFactor);
+      const pillH = Math.max(38 * scaleFactor, pSize * 1.48);
+
+      ctx.translate(cx, baseY);
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 12 * scaleFactor;
+      ctx.fillStyle = isCursorOnly ? "#FFFFFF" : "rgba(8, 11, 15, 0.90)";
+      ctx.beginPath();
+      ctx.roundRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH, 7 * scaleFactor);
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#FFFFFF";
+      if (!isCursorOnly) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(activeWord, 0, 1 * scaleFactor);
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // 3M. RZTRC V2 WIDE HOLLOW NEON "Retro" HEADER (Capital R, 1.38x wide, -1.8 deg tilt, ZERO vertex star dots! ORIG 06.40s & 20.05s)
+    if (activeClip.style === "rztrc-v2-retro") {
+      const label = words.map((w) => w.text).join(" ") || "Retro";
+      const dispSize = Math.round(fontSize * 1.18);
+      const cx = ((activeClip.xPercent ?? 50) / 100) * width;
+      const entryP = easeOutExpo(Math.min(1, clipAgeUs / 260_000));
+
+      ctx.save();
+      ctx.globalAlpha = fadeOutAlpha * (0.35 + 0.65 * entryP);
+      ctx.translate(cx, baseY);
+      ctx.rotate((-1.8 * Math.PI) / 180);
+      ctx.transform(1.36 * (0.94 + 0.06 * entryP), 0, -0.07, 0.96 + 0.04 * entryP, 0, 0);
+      ctx.font = `700 ${dispSize}px ${tokens.fontFamily}`;
+      const trk = dispSize * 0.085;
+      const tw = measureTrackedWidth(ctx, label, trk);
+
+      let x = -tw * 0.5;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+
+      for (const ch of [...label]) {
+        const cw = ctx.measureText(ch).width;
+        // Soft outer sky-blue neon bloom
+        ctx.save();
+        ctx.shadowColor = "rgba(74, 174, 255, 0.95)";
+        ctx.shadowBlur = 20 * scaleFactor;
+        ctx.strokeStyle = "rgba(104, 194, 255, 0.85)";
+        ctx.lineWidth = Math.max(2.8, dispSize * 0.028);
+        ctx.strokeText(ch, x, 0);
+        // Crisp bright ice-blue inner outline + subtle translucent glass fill
+        ctx.shadowBlur = 6 * scaleFactor;
+        ctx.strokeStyle = "#B8E4FF";
+        ctx.lineWidth = Math.max(1.6, dispSize * 0.016);
+        ctx.strokeText(ch, x, 0);
+        ctx.fillStyle = "rgba(82, 156, 255, 0.07)";
+        ctx.fillText(ch, x, 0);
+        ctx.restore();
+        x += cw + trk;
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // 3N. RZTRC V2 ORB-HUGGING CURVED ARC TEXT ("is this illegal?" / "here's twenty for ya" wrapping the (38%, 87%) iridescent orb!)
+    if (activeClip.style === "rztrc-v2-orb-arc") {
+      const fullText = words.map((w) => w.text.toLowerCase()).join(" ");
+      const chars = [...fullText];
+      const orbCx = ((activeClip.xPercent ?? 41) / 100) * width;
+      const orbCy = ((activeClip.yPercent ?? 88) / 100) * height;
+      const radius = 202 * scaleFactor;
+      const entryP = easeOutExpo(Math.min(1, clipAgeUs / 220_000));
+
+      ctx.save();
+      ctx.globalAlpha = fadeOutAlpha * entryP;
+      ctx.font = `700 ${fontSize}px ${tokens.fontFamily}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      const track = fontSize * 0.09;
+      const charWs = chars.map((ch) => Math.max(fontSize * 0.28, ctx.measureText(ch).width) + track);
+      const totalArcLen = charWs.reduce((a, b) => a + b, 0);
+      const arcSpan = totalArcLen / radius;
+      // Anchor arc around top-left/top rim of the orb (-118 deg center for short phrase, -106 deg for longer phrase)
+      const centerAng = chars.length > 17 ? (-104 * Math.PI) / 180 : (-122 * Math.PI) / 180;
+      let curAng = centerAng - arcSpan * 0.5;
+
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        const halfA = (charWs[i] * 0.5) / radius;
+        const ang = curAng + halfA;
+        curAng += charWs[i] / radius;
+
+        const x = orbCx + Math.cos(ang) * radius;
+        const y = orbCy + Math.sin(ang) * radius;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(ang + Math.PI / 2);
+        ctx.shadowColor = "rgba(72, 224, 255, 0.98)";
+        ctx.shadowBlur = 16 * scaleFactor;
+        ctx.lineWidth = Math.max(2.0, fontSize * 0.06);
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = "rgba(118, 236, 255, 0.85)";
+        ctx.strokeText(ch, 0, 0);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillText(ch, 0, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // 3O. RZTRC V2 GIANT INDIGO-FILL + WHITE-CYAN NEON HALO "Hey!" / "Hey" (ORIG 10.72s & 24.30s)
+    if (activeClip.style === "rztrc-v2-hey") {
+      const label = words.map((w) => w.text).join(" ");
+      const cx = ((activeClip.xPercent ?? 73) / 100) * width;
+      const entryP = backOut(Math.min(1, clipAgeUs / 200_000));
+
+      ctx.save();
+      ctx.globalAlpha = fadeOutAlpha * Math.min(1, clipAgeUs / 90_000);
+      ctx.translate(cx, baseY);
+      ctx.rotate((2.0 * Math.PI) / 180);
+      ctx.scale(0.82 + 0.18 * entryP, 0.82 + 0.18 * entryP);
+      ctx.font = `800 ${fontSize}px ${tokens.fontFamily}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+
+      // Bright cyan-white neon outer bloom
+      ctx.shadowColor = "rgba(110, 228, 255, 0.98)";
+      ctx.shadowBlur = 26 * scaleFactor;
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = Math.max(4.5, fontSize * 0.075);
+      ctx.strokeText(label, 0, 0);
+
+      // Deep royal-indigo interior fill matching ORIG 10.72s & 24.30s
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#3A4FA8";
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+      continue;
+    }
+
+    // 3P. RZTRC V2 PURE BLACK + STACKED MINT-GLOW OUTRO ("Edited by:" + underline + right-offset "@rztrc", ORIG 28.50s)
+    if (activeClip.style === "rztrc-v2-outro") {
+      const fadeIn = easeOutCubic(Math.min(1, clipAgeUs / 450_000));
+      const fadeOut = clipRemUs < 650_000 ? Math.max(0, clipRemUs / 650_000) : 1;
+
+      ctx.save();
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalAlpha = fadeIn * fadeOut;
+
+      const line1 = words[0]?.text || "Edited by:";
+      const line2 = words[1]?.text || "@rztrc";
+      const sz = Math.round(fontSize * 1.0);
+      ctx.font = `700 ${sz}px ${tokens.fontFamily}`;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+
+      const w1 = ctx.measureText(line1).width;
+      const wEdited = ctx.measureText("Edited").width;
+      const x1 = width * 0.5 - w1 * 0.58;
+      const y1 = height * 0.465;
+      const x2 = x1 + wEdited * 0.82;
+      const y2 = y1 + sz * 1.15;
+
+      // Soft emerald-mint ambient halo behind lockup
+      const g = ctx.createRadialGradient(width * 0.5, height * 0.5, 4, width * 0.5, height * 0.5, 160 * scaleFactor);
+      g.addColorStop(0, "rgba(56, 238, 206, 0.30)");
+      g.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.shadowColor = "rgba(64, 244, 212, 0.96)";
+      ctx.shadowBlur = 20 * scaleFactor;
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillText(line1, x1, y1);
+
+      // Crisp short white underline bar under "Edited"
+      const barH = Math.max(2.5, 3.4 * scaleFactor);
+      ctx.beginPath();
+      ctx.roundRect(x1 + 1 * scaleFactor, y1 + sz * 0.56, wEdited * 0.72, barH, barH * 0.5);
+      ctx.fill();
+
+      // Right-offset "@rztrc" on row 2
+      ctx.fillText(line2, x2, y2);
+      ctx.restore();
+      continue;
+    }
+
     // 4. VOICEFRAME BLUR-RISE + GOTHIC CRIMSON + Standard CapCut Word-Level Kinetic Captions
-    const spaceW = ctx.measureText(" ").width * 1.15;
-    const widths = words.map((w) => ctx.measureText(w.display).width);
+    let spaceW = ctx.measureText(" ").width * 1.15;
+    let widths = words.map((w) => ctx.measureText(w.display).width);
+    // Word-highlight styles are single-line: shrink rather than run off a narrow frame
+    const rawW = widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, words.length - 1);
+    const shrink = Math.min(1, (width * 0.86) / Math.max(1, rawW));
+    if (shrink < 1) {
+      ctx.font = `${fontStyle}${tokens.weight} ${Math.floor(fontSize * shrink)}px ${tokens.fontFamily}`;
+      spaceW = ctx.measureText(" ").width * 1.15;
+      widths = words.map((w) => ctx.measureText(w.display).width);
+    }
     const totalW = widths.reduce((a, b) => a + b, 0) + spaceW * Math.max(0, words.length - 1);
     let cursorX = computeAnchorX(activeClip.xPercent, activeClip.align, totalW, width);
 

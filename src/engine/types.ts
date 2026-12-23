@@ -97,7 +97,9 @@ export type EffectKind =
   | "rztrc-cards"
   | "warp-bend-shake"
   | "warp-puddle"
-  | "circular-shake";
+  | "circular-shake"
+  | "rztrc-cards-v2"
+  | "beat-dip";
 
 export interface EffectInstance {
   id: string;
@@ -140,11 +142,48 @@ export type TransitionKind =
   | "bokeh-defocus"
   | "silky-whip"
   | "fisheye-suction"
-  | "bloom-whip";
+  | "bloom-whip"
+  | "silk-leak"
+  | "light-streaks"
+  | "plasma-whip-v2"
+  | "laser-whip-v2"
+  | "starburst-v2"
+  | "indigo-defocus-v2"
+  | "mask-iris-dive"
+  | "mask-slash-wipe"
+  | "mask-path-reveal"
+  | "mask-luma-matte"
+  | "mask-foreground-wipe";
+
+/** Vertex of a closed cubic-bezier mask path. Coordinates are 0..1 frame space, y down. */
+export interface MaskPathPoint {
+  x: number;
+  y: number;
+  /** Bezier handles as offsets from the vertex (omit both for a hard polygon corner) */
+  inX?: number;
+  inY?: number;
+  outX?: number;
+  outY?: number;
+}
+
+export interface TransitionParams {
+  /** Focal centre for iris / path transitions, 0..1, y down */
+  centerX?: number;
+  centerY?: number;
+  /** Wipe travel direction in degrees (0 = left to right, 90 = top to bottom) */
+  angleDeg?: number;
+  /** Matte edge softness 0..1 */
+  feather?: number;
+  /** Chromatic edge prism strength 0..1 */
+  prism?: number;
+  /** Closed shape used by mask-path-reveal (3..16 vertices) */
+  path?: MaskPathPoint[];
+}
 
 export interface TransitionSpec {
   kind: TransitionKind;
   durationUs: number;
+  params?: TransitionParams;
 }
 
 export type ClipAnimInKind =
@@ -173,7 +212,26 @@ export type SpeedCurvePreset =
   | "flash-in"
   | "flash-out"
   | "xenoz-twixtor"
-  | "slam-coast";
+  | "slam-coast"
+  | "custom";
+
+/**
+ * One keyframe of an AE-style speed graph. `rate` is relative velocity (> 0), so the
+ * integrated time remap is strictly monotone by construction. `ease` is the
+ * cubic-bezier [x1, y1, x2, y2] (each 0..1) used from this key to the next one.
+ */
+export interface SpeedGraphKey {
+  u: number;
+  rate: number;
+  ease?: [number, number, number, number];
+}
+
+/** Corners clockwise from the top left as [x, y] fractions of the frame, keyed in seconds after the clip starts */
+export interface CornerPin {
+  keys: Array<{ at: number; quad: [number, number, number, number, number, number, number, number] }>;
+  /** Frame width in px at 720p */
+  border: number;
+}
 
 export interface TransformKeyframe {
   id: string;
@@ -202,9 +260,15 @@ export type StickerKind =
   | "music-card"
   | "hud-callout"
   | "gesture-arcs"
+  | "light-fx"
   | "optical-flare"
   | "bokeh-orbs"
-  | "cursor-like";
+  | "cursor-like"
+  | "iridescent-orb"
+  | "behind-text";
+
+/** Compositing depth: "behind-subject" items are drawn under the rotoscoped foreground. */
+export type OverlayLayer = "top" | "behind-subject";
 
 export interface StickerOverlay {
   id: string;
@@ -217,6 +281,14 @@ export interface StickerOverlay {
   scale: number; // 0.3..2.5
   opacity: number; // 0..1
   labelText: string;
+  /** Defaults to "top" */
+  layer?: OverlayLayer;
+  /** light-fx: motion path in seconds after the start, percent of the frame */
+  path?: Array<{ at: number; x: number; y: number; scale: number }>;
+  /** cinema-bars: absolute timeline time at which the bars snap open */
+  snapOpenAtUs?: number;
+  /** Optional tint for flares / behind-text */
+  colorHex?: string;
 }
 
 export interface TimelineMarker {
@@ -238,6 +310,13 @@ export type TrackControlsMap = Record<TrackKey, TrackControlState>;
 
 export type MediaSourceKind = "demo-scene" | "video" | "image";
 
+/** Hard cuts found inside a source file, within the scanned range */
+export interface SceneCuts {
+  startUs: number;
+  endUs: number;
+  cutsUs: number[];
+}
+
 export interface VideoMaterial {
   id: string;
   name: string;
@@ -249,6 +328,7 @@ export interface VideoMaterial {
   width: number;
   height: number;
   accentHex: string;
+  sceneCuts?: SceneCuts;
 }
 
 export interface BeatMap {
@@ -327,31 +407,58 @@ export interface CropInsets {
   left: number;
 }
 
-export type ClipMaskKind = "none" | "dark-void-key" | "ai-matte" | "ellipse" | "rounded-rect";
+export type ClipMaskKind =
+  | "none"
+  | "dark-void-key"
+  | "ai-matte"
+  | "ellipse"
+  | "rounded-rect"
+  | "feet-lighting"
+  | "path";
+
+export interface MaskPathKeyframe {
+  offsetUs: number;
+  points: MaskPathPoint[];
+}
 
 export type ClipMaskBgMode =
   | "original"
   | "emerald-studio"
   | "feet-stage"
   | "starfield-indigo"
-  | "dim-bg";
+  | "dim-bg"
+  /** Backlit teal set with a light rim painted onto the subject */
+  | "teal-bloom"
+  | "teal-bloom-dark"
+  | "teal-stage"
+  /** Navy night with drifting stars */
+  | "night-sky"
+  /** Nothing: the cutout sits over whatever is below its track */
+  | "transparent";
 
 export interface ClipMaskSpec {
   kind: ClipMaskKind;
   /** Video material ID carrying a synced grayscale alpha matte (white=subject, black=bg) */
   matteMaterialId?: string;
+  /** Matte time minus clip source time in seconds. Set when a bake re-bases the clip source. */
+  matteOffsetSec?: number;
   /** Synthetic or styled background composited behind the masked subject */
   bgMode: ClipMaskBgMode;
   /** Optional local clip offset (sec) where background smoothly reveals the original footage */
   revealOriginalAtSec?: number;
   /** Silhouette rim-glow strength hugging cutout edges (0..1) */
   rimGlow: number;
+  /** Lens blur on the cutout in px at 720p, for foreground passes */
+  defocus?: number;
   /** Silhouette rim-glow hex color */
   rimColor: string;
   /** Edge feather amount (0..1) */
   feather: number;
   /** Layer interactive stickers (e.g. thumbs-up badge) behind the rotoscoped subject foreground */
   stickersBehindSubject?: boolean;
+  /** "path" masks: keyframes with equal vertex counts, interpolated over clip-local time */
+  pathKeyframes?: MaskPathKeyframe[];
+  invert?: boolean;
 }
 
 export type MotionRigInPreset =
@@ -404,12 +511,18 @@ export interface VideoSegment {
   targetRange: TimeRangeUs;
   speed: number;
   speedCurve: SpeedCurvePreset;
+  /** Speed graph used when speedCurve === "custom" */
+  speedGraph?: SpeedGraphKey[];
   transitionIn: TransitionSpec;
   animIn: ClipAnimInKind;
   animInUs: number;
   animOut: ClipAnimOutKind;
   animOutUs: number;
   keyframes: TransformKeyframe[];
+  /** Four-corner warp onto a framed card over a night sky (the sky only under the main track) */
+  cornerPin?: CornerPin;
+  /** "ease" (default) settles on every key; "spline" flows through them, for dense or tracked keys */
+  keyframeInterpolation?: "ease" | "spline";
   opacity: number;
   scale: number;
   rotationDeg: number;
@@ -423,6 +536,8 @@ export interface VideoSegment {
   muted: boolean;
   /** Optional per-clip 3D LUT override for dual-palette edits (e.g. rztrc Emerald <-> Indigo) */
   lutOverride?: string;
+  /** Colour settings that replace the project grade while this clip is the main picture */
+  gradeOverride?: Partial<ColorGradeParams>;
   /** Optional subject rotoscope / shape mask & background replacement */
   mask?: ClipMaskSpec;
   /** Optional Dual-Null AMV Motion Rig (Null 1 In, Null 2 Out, Null 3 Swing/Circular Shake + Velocity Blur) */
@@ -431,6 +546,8 @@ export interface VideoSegment {
 
 export interface CaptionWord {
   text: string;
+  /** Rendered in the style's accent colour */
+  accent?: boolean;
   startUs: number;
   endUs: number;
 }
@@ -453,9 +570,49 @@ export type CaptionStylePreset =
   | "script-vertical"
   | "rztrc-pop"
   | "rztrc-constellation"
-  | "rztrc-credit";
+  | "rztrc-credit"
+  | "rztrc-v2-hero"
+  | "rztrc-v2-pill"
+  | "rztrc-v2-retro"
+  | "rztrc-v2-orb-arc"
+  | "rztrc-v2-hey"
+  | "rztrc-v2-outro"
+  | "zyper-cinematic"
+  | "impact-condensed"
+  | "pop-letters";
+
+/** One line of a "pop-letters" lockup. Positions are percent of the frame, sizes px at 720p. */
+export interface PopLine {
+  text: string;
+  /** Seconds after the clip starts */
+  at: number;
+  x: number;
+  y: number;
+  size: number;
+  look: "glow" | "neon" | "sticker" | "block" | "wire";
+  /** Growth over the clip; 1.07 by default */
+  grow?: number;
+  /** Movement over the clip in percent of the frame, speeding up like a camera move */
+  drift?: [number, number];
+  /** One code per character: w white, g green, t teal, p pink, b blue, s sky */
+  colors?: string;
+  tilt?: number;
+  /** 0..1 random variation in size, tilt and height between letters */
+  wobble?: number;
+  /** Per-letter overrides */
+  sizes?: number[];
+  tilts?: number[];
+  rise?: number[];
+  stagger?: number;
+  /** Stand the letters on a circle of this radius around (x, y) */
+  arcRadius?: number;
+  /** Start and end of a light bar under the line, as fractions of its width */
+  underline?: [number, number];
+}
 
 export interface KineticCaptionClip {
+  /** Hand-made layout for the "pop-letters" style; without it one is made from the words */
+  pop?: PopLine[];
   id: string;
   startUs: number;
   durationUs: number;
@@ -524,7 +681,12 @@ export interface EditOp {
     | "set_captions_style"
     | "generate_captions"
     | "add_sticker"
-    | "set_speed_curve";
+    | "set_speed_curve"
+    | "set_motion_rig"
+    | "apply_roto_mask"
+    | "add_kinetic_caption"
+    | "add_beat_fx"
+    | "auto_edit_amv";
   summary: string;
   payload: Record<string, unknown>;
 }

@@ -15,6 +15,7 @@ import type { BeatMap, DraftDocument, SfxKind } from "@/engine/types";
  * - Actually calls video.play() during playback instead of seeking a paused video 7x/sec
  * - Queues scrub seeks while video.seeking === true to prevent keyframe decoder stalls
  * - Holds last-valid decoded frame per video so seeking never flashes black
+ * - Keeps a small decoder pool per material so both sides of a cut can move at once
  * - Supports Freeze Frame capture directly from the active preview
  */
 
@@ -38,17 +39,39 @@ interface ManagedVideo {
   pendingSeekSec: number | null;
   lastFrameCanvas: HTMLCanvasElement;
   hasValidFrame: boolean;
+  /** Source time of lastFrameCanvas */
+  frameSec: number;
+  /** Segment currently driving this decoder */
+  owner: string | null;
+  usedTick: number;
 }
+
+export interface MediaFrame {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+}
+
+const MAX_LIVE_DECODERS = 3;
+/** Below this rate (or in reverse) play() can't follow, so live preview seeks frame by frame */
+const MIN_PLAY_RATE = 0.25;
+const MAX_PLAY_RATE = 8;
 
 interface GeneratedMatteEntry {
   startSec: number;
   fps: number;
   frames: HTMLCanvasElement[];
+  /** breaks[i]: don't blend frame i into i + 1 (cut or very fast motion) */
+  breaks?: boolean[];
+  blend?: HTMLCanvasElement;
 }
 
 class MediaRuntime {
   public readonly audioGraph = new StudioAudioGraph();
-  private videos = new Map<string, ManagedVideo>();
+  private videos = new Map<string, ManagedVideo[]>();
+  private exactVideos = new Map<string, ManagedVideo>();
+  private exactQueue = new Map<string, Promise<unknown>>();
+  private liveTick = 0;
   private imageEls = new Map<string, HTMLImageElement>();
   private generatedMattes = new Map<string, GeneratedMatteEntry>();
   private objectUrls = new Map<string, string>();
@@ -58,7 +81,6 @@ class MediaRuntime {
     | ((timeUs: number, width: number, height: number) => Promise<HTMLCanvasElement | null>)
     | null = null;
   private offlineExportActive = false;
-  private activePlayingMaterialId: string | null = null;
   private micRecorder: MediaRecorder | null = null;
   private micStream: MediaStream | null = null;
   private micChunks: BlobPart[] = [];
@@ -94,51 +116,84 @@ class MediaRuntime {
     return this.offlineFrameRenderer(timeUs, width, height);
   }
 
-  /** Deterministically seek a video element and await 'seeked' for frame-accurate offline export */
-  public async seekVideoExact(
-    materialId: string,
-    targetSec: number
-  ): Promise<{ source: CanvasImageSource; width: number; height: number } | null> {
-    const entry = this.videos.get(materialId);
-    if (!entry) return null;
-    const v = entry.el;
-    if (!v.paused) v.pause();
-    const dur = Math.max(0.1, v.duration || 1);
-    const clamped = Math.max(0, Math.min(dur - 0.015, targetSec));
+  /**
+   * Seek a dedicated decoder and confirm the requested frame is the one presented.
+   * Throws instead of handing a stale frame to an export.
+   */
+  public seekVideoExact(materialId: string, targetSec: number): Promise<MediaFrame | null> {
+    if (!this.videos.has(materialId)) return Promise.resolve(null);
+    const prev = this.exactQueue.get(materialId) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(() => this.seekExactNow(materialId, targetSec));
+    this.exactQueue.set(materialId, next);
+    return next;
+  }
 
-    if (Math.abs(v.currentTime - clamped) > 0.008 || v.readyState < 2) {
-      await new Promise<void>((resolve) => {
-        let done = false;
+  /** Media time of the picture each exact decoder last presented */
+  private exactShown = new WeakMap<HTMLVideoElement, number>();
+
+  private async seekExactNow(materialId: string, targetSec: number): Promise<MediaFrame | null> {
+    let entry = this.exactVideos.get(materialId);
+    if (!entry) {
+      const url = this.objectUrls.get(materialId);
+      if (!url) return null;
+      entry = this.createDecoder(url);
+      this.exactVideos.set(materialId, entry);
+    }
+    const v = entry.el;
+
+    const waitFor = (event: string, ms: number, start?: () => void) =>
+      new Promise<void>((resolve) => {
         const finish = () => {
-          if (done) return;
-          done = true;
-          v.removeEventListener("seeked", onSeeked);
           clearTimeout(timer);
+          v.removeEventListener(event, finish);
+          v.removeEventListener("error", finish);
           resolve();
         };
-        const onSeeked = () => finish();
-        const timer = setTimeout(finish, 450);
-        v.addEventListener("seeked", onSeeked);
-        try {
-          v.currentTime = clamped;
-        } catch {
-          finish();
-        }
+        const timer = setTimeout(finish, ms);
+        v.addEventListener(event, finish);
+        v.addEventListener("error", finish);
+        start?.();
       });
-    }
 
-    if (v.readyState >= 2) {
-      this.snapshotVideoFrame(entry);
-      return { source: v, width: v.videoWidth || 1280, height: v.videoHeight || 720 };
+    if (v.readyState < 2) await waitFor("loadeddata", 8000);
+    const dur = Math.max(0.1, v.duration || 1);
+    const target = Math.max(0, Math.min(dur - 0.015, targetSec));
+    const onTarget = () => !v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - target) < 0.006;
+
+    // "seeked" can fire while the element still paints the old picture, so also wait for the
+    // frame callback. A seek inside the frame already on show never triggers one.
+    const presented = (ms: number) =>
+      new Promise<number | null>((resolve) => {
+        if (!v.requestVideoFrameCallback) return resolve(target);
+        const timer = setTimeout(() => {
+          v.cancelVideoFrameCallback(id);
+          resolve(null);
+        }, ms);
+        const id = v.requestVideoFrameCallback((_, meta) => {
+          clearTimeout(timer);
+          resolve(meta.mediaTime);
+        });
+      });
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0 || !onTarget()) {
+        const shown = this.exactShown.get(v);
+        const near = shown !== undefined && Math.abs(shown - target) < 0.045;
+        let frameTime = presented(1500 * (attempt + 1));
+        // Retries nudge the time so the element can't treat the seek as a no-op
+        await waitFor("seeked", 1500 * (attempt + 1), () => {
+          v.currentTime = target + attempt * 0.001;
+        });
+        if (near) frameTime = Promise.race([frameTime, new Promise<null>((r) => setTimeout(() => r(null), 50))]);
+        const at = await frameTime;
+        if (at !== null) this.exactShown.set(v, at);
+        else if (!near) continue;
+      }
+      if (onTarget()) {
+        return { source: v, width: v.videoWidth || 1280, height: v.videoHeight || 720 };
+      }
     }
-    if (entry.hasValidFrame) {
-      return {
-        source: entry.lastFrameCanvas,
-        width: entry.lastFrameCanvas.width || 1280,
-        height: entry.lastFrameCanvas.height || 720,
-      };
-    }
-    return null;
+    throw new Error(`Could not decode the frame at ${target.toFixed(3)}s of "${materialId}".`);
   }
 
   public ensureDemoAudio(): void {
@@ -290,40 +345,17 @@ class MediaRuntime {
     thumbnailUrl: string;
   }> {
     return new Promise((resolve, reject) => {
-      const video = document.createElement("video");
-      video.src = objectUrl;
-      video.playsInline = true;
-      video.preload = "auto";
-      video.crossOrigin = "anonymous";
-      video.muted = true;
-
-      const lastFrameCanvas = document.createElement("canvas");
-      const entry: ManagedVideo = {
-        el: video,
-        pendingSeekSec: null,
-        lastFrameCanvas,
-        hasValidFrame: false,
-      };
-
-      // Drain queued scrub seeks cleanly on 'seeked' so we never flood the decoder
-      video.addEventListener("seeked", () => {
-        this.snapshotVideoFrame(entry);
-        if (entry.pendingSeekSec !== null) {
-          const nextTarget = entry.pendingSeekSec;
-          entry.pendingSeekSec = null;
-          if (Math.abs(video.currentTime - nextTarget) > 0.02) {
-            video.currentTime = nextTarget;
-          }
-        }
-      });
+      const entry = this.createDecoder(objectUrl);
+      const video = entry.el;
 
       let settled = false;
       const finish = (thumb: string) => {
         if (settled) return;
         settled = true;
         this.snapshotVideoFrame(entry);
-        this.videos.set(id, entry);
         this.objectUrls.set(id, objectUrl);
+        // Second decoder is warmed up front so the first transition has a live handle
+        this.videos.set(id, [entry, this.createDecoder(objectUrl)]);
         resolve({
           durationUs: Math.max(1_000_000, Math.round((video.duration || 5) * 1_000_000)),
           width: video.videoWidth || 1280,
@@ -362,6 +394,38 @@ class MediaRuntime {
     });
   }
 
+  private createDecoder(objectUrl: string): ManagedVideo {
+    const video = document.createElement("video");
+    video.src = objectUrl;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.crossOrigin = "anonymous";
+    video.muted = true;
+
+    const entry: ManagedVideo = {
+      el: video,
+      pendingSeekSec: null,
+      lastFrameCanvas: document.createElement("canvas"),
+      hasValidFrame: false,
+      frameSec: 0,
+      owner: null,
+      usedTick: -1,
+    };
+
+    // Drain queued scrub seeks cleanly on 'seeked' so we never flood the decoder
+    video.addEventListener("seeked", () => {
+      this.snapshotVideoFrame(entry);
+      if (entry.pendingSeekSec !== null) {
+        const nextTarget = entry.pendingSeekSec;
+        entry.pendingSeekSec = null;
+        if (Math.abs(video.currentTime - nextTarget) > 0.008) {
+          video.currentTime = nextTarget;
+        }
+      }
+    });
+    return entry;
+  }
+
   private snapshotVideoFrame(entry: ManagedVideo): void {
     const v = entry.el;
     if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) return;
@@ -373,7 +437,60 @@ class MediaRuntime {
     if (ctx) {
       ctx.drawImage(v, 0, 0);
       entry.hasValidFrame = true;
+      entry.frameSec = v.currentTime;
     }
+  }
+
+  /** The decoder already driving `owner`, else the idle one parked closest to the target */
+  private acquireDecoder(materialId: string, owner: string, targetSec: number): ManagedVideo | null {
+    const pool = this.videos.get(materialId);
+    if (!pool) return null;
+    let entry = pool.find((e) => e.owner === owner);
+    if (!entry) {
+      const distance = (e: ManagedVideo) => Math.abs(e.el.currentTime - targetSec);
+      entry = pool.filter((e) => e.usedTick !== this.liveTick).sort((a, b) => distance(a) - distance(b))[0];
+      const url = this.objectUrls.get(materialId);
+      if (!entry && url && pool.length < MAX_LIVE_DECODERS) {
+        entry = this.createDecoder(url);
+        pool.push(entry);
+      }
+      entry ??= pool[0];
+      entry.owner = owner;
+      entry.pendingSeekSec = null;
+    }
+    entry.usedTick = this.liveTick;
+    return entry;
+  }
+
+  private seekWhenIdle(entry: ManagedVideo, sec: number, tolerance: number): void {
+    const v = entry.el;
+    if (v.seeking) {
+      // Queue the latest position instead of flooding the decoder
+      entry.pendingSeekSec = sec;
+    } else if (Math.abs(v.currentTime - sec) > tolerance) {
+      v.currentTime = sec;
+    }
+  }
+
+  public beginLiveFrame(): void {
+    this.liveTick++;
+  }
+
+  /** Pause every decoder the frame that was just drawn didn't ask for */
+  public endLiveFrame(): void {
+    for (const pool of this.videos.values()) {
+      for (const e of pool) {
+        if (e.usedTick !== this.liveTick && !e.el.paused) e.el.pause();
+      }
+    }
+  }
+
+  /** Park an idle decoder on an upcoming clip's first frame so the cut doesn't wait on a seek */
+  public primeVideo(materialId: string, owner: string, targetSec: number): void {
+    const entry = this.acquireDecoder(materialId, owner, targetSec);
+    if (!entry) return;
+    if (!entry.el.paused) entry.el.pause();
+    this.seekWhenIdle(entry, Math.max(0, targetSec), 0.05);
   }
 
   /**
@@ -387,35 +504,34 @@ class MediaRuntime {
     playbackRate: number,
     volume: number,
     muted: boolean,
-    allowConcurrent = false
-  ): { source: CanvasImageSource; width: number; height: number } | null {
-    const entry = this.videos.get(materialId);
+    owner: string,
+    range: [number, number] = [0, Infinity]
+  ): MediaFrame | null {
+    const entry = this.acquireDecoder(materialId, owner, targetSec);
     if (!entry) return null;
     const v = entry.el;
     const dur = Math.max(0.1, v.duration || 1);
     const clampedTarget = Math.max(0, Math.min(dur - 0.02, targetSec));
+    // play() on an ended element restarts from zero, so the tail is seek-driven too
+    const seekDriven = playbackRate < MIN_PLAY_RATE || clampedTarget > dur - 0.08;
+    const inRange = (sec: number) => sec >= range[0] - 0.03 && sec <= range[1] + 0.03;
+    // A lagging decoder may be a little behind, but never in the neighbouring shot
+    const strayed = !inRange(v.currentTime);
 
-    if (isPlaying) {
-      // Pause any other primary video unless this is a concurrent matte/V2 companion decoder
-      if (!allowConcurrent) {
-        if (this.activePlayingMaterialId && this.activePlayingMaterialId !== materialId) {
-          const prev = this.videos.get(this.activePlayingMaterialId);
-          if (prev && !prev.el.paused) prev.el.pause();
-        }
-        this.activePlayingMaterialId = materialId;
-      }
-
-      const safeRate = Math.max(0.25, Math.min(4, playbackRate));
-      if (Math.abs(v.playbackRate - safeRate) > 0.01) {
-        v.playbackRate = safeRate;
-      }
+    if (isPlaying && !seekDriven) {
       v.muted = muted;
       v.volume = Math.max(0, Math.min(1, volume));
 
-      // Only seek when starting playback on a clip or if drift exceeds 0.42s, and never while seeking
-      const drift = Math.abs(v.currentTime - clampedTarget);
-      if (!v.seeking && (v.paused || drift > 0.42)) {
+      const drift = clampedTarget - v.currentTime;
+      // Silent decoders can be re-timed freely; audible ones only jump on large drift
+      const limit = muted ? 0.2 : 0.42;
+      if (!v.seeking && (strayed || Math.abs(drift) > limit || (v.paused && Math.abs(drift) > 0.04))) {
         v.currentTime = clampedTarget;
+      }
+      const catchUp = muted && !v.seeking ? Math.max(-0.2, Math.min(0.2, drift * 1.5)) : 0;
+      const safeRate = Math.max(MIN_PLAY_RATE, Math.min(MAX_PLAY_RATE, playbackRate * (1 + catchUp)));
+      if (Math.abs(v.playbackRate - safeRate) > 0.01) {
+        v.playbackRate = safeRate;
       }
       if (v.paused) {
         const p = v.play();
@@ -429,40 +545,39 @@ class MediaRuntime {
       }
     } else {
       if (!v.paused) v.pause();
-      if (this.activePlayingMaterialId === materialId) {
-        this.activePlayingMaterialId = null;
-      }
-      const drift = Math.abs(v.currentTime - clampedTarget);
-      if (drift > 0.03) {
-        if (v.seeking) {
-          // Queue the latest scrub position instead of flooding the decoder
-          entry.pendingSeekSec = clampedTarget;
-        } else {
-          v.currentTime = clampedTarget;
-        }
-      }
+      this.seekWhenIdle(entry, clampedTarget, isPlaying ? 0.008 : 0.03);
     }
 
     // If decoder is mid-seek or not yet ready, return cached last valid frame (zero black flash!)
-    if (!v.seeking && v.readyState >= 2) {
+    if (!v.seeking && v.readyState >= 2 && inRange(v.currentTime)) {
       this.snapshotVideoFrame(entry);
       return { source: v, width: v.videoWidth || 1280, height: v.videoHeight || 720 };
     }
-    if (entry.hasValidFrame) {
+    // Any sibling's cache may be closer to the target than this decoder's own
+    const cached = (this.videos.get(materialId) ?? [])
+      .filter((e) => e.hasValidFrame)
+      // Frames from this clip's own span win over merely nearer ones
+      .sort(
+        (a, b) =>
+          Number(inRange(b.frameSec)) - Number(inRange(a.frameSec)) ||
+          Math.abs(a.frameSec - clampedTarget) - Math.abs(b.frameSec - clampedTarget)
+      )[0];
+    if (cached) {
       return {
-        source: entry.lastFrameCanvas,
-        width: entry.lastFrameCanvas.width || 1280,
-        height: entry.lastFrameCanvas.height || 720,
+        source: cached.lastFrameCanvas,
+        width: cached.lastFrameCanvas.width || 1280,
+        height: cached.lastFrameCanvas.height || 720,
       };
     }
     return null;
   }
 
   public pauseAllVideos(): void {
-    this.activePlayingMaterialId = null;
-    for (const entry of this.videos.values()) {
-      if (!entry.el.paused) entry.el.pause();
-      entry.pendingSeekSec = null;
+    for (const pool of this.videos.values()) {
+      for (const entry of pool) {
+        if (!entry.el.paused) entry.el.pause();
+        entry.pendingSeekSec = null;
+      }
     }
   }
 
@@ -526,26 +641,44 @@ class MediaRuntime {
     return this.generatedMattes.has(id);
   }
 
-  public getGeneratedMatteFrame(
-    id: string,
-    sourceSec: number
-  ): { source: CanvasImageSource; width: number; height: number } | null {
+  public getGeneratedMatteFrame(id: string, sourceSec: number): MediaFrame | null {
     const entry = this.generatedMattes.get(id);
     if (!entry || entry.frames.length === 0) return null;
-    const rawIdx = Math.round((sourceSec - entry.startSec) * entry.fps);
-    const idx = Math.max(0, Math.min(entry.frames.length - 1, rawIdx));
-    const frame = entry.frames[idx];
+    const last = entry.frames.length - 1;
+    const pos = Math.max(0, Math.min(last, (sourceSec - entry.startSec) * entry.fps));
+    const i = Math.floor(pos);
+    const f = pos - i;
+    let frame = entry.frames[f < 0.5 ? i : Math.min(last, i + 1)];
+    if (f > 0.02 && f < 0.98 && i < last && !entry.breaks?.[i]) {
+      // Mattes are sampled well below timeline fps, so cross-fade neighbours
+      const blend = (entry.blend ??= document.createElement("canvas"));
+      const a = entry.frames[i];
+      if (blend.width !== a.width || blend.height !== a.height) {
+        blend.width = a.width;
+        blend.height = a.height;
+      }
+      const ctx = blend.getContext("2d");
+      if (ctx) {
+        ctx.globalAlpha = 1;
+        ctx.drawImage(a, 0, 0);
+        ctx.globalAlpha = f;
+        ctx.drawImage(entry.frames[i + 1], 0, 0, a.width, a.height);
+        frame = blend;
+      }
+    }
     return { source: frame, width: frame.width, height: frame.height };
   }
 
   public disposeMedia(id: string): void {
-    const entry = this.videos.get(id);
-    if (entry) {
+    const exact = this.exactVideos.get(id);
+    for (const entry of [...(this.videos.get(id) ?? []), ...(exact ? [exact] : [])]) {
       entry.el.pause();
       entry.el.removeAttribute("src");
       entry.el.load();
-      this.videos.delete(id);
     }
+    this.videos.delete(id);
+    this.exactVideos.delete(id);
+    this.exactQueue.delete(id);
     this.imageEls.delete(id);
     this.generatedMattes.delete(id);
     const url = this.objectUrls.get(id);

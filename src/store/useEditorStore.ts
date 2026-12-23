@@ -1536,7 +1536,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const startAt = playbackClock.getTimeUs();
     get().commitDraftMutation((d) => {
       newId = `fx-${kind}-${Date.now()}`;
-      const dur = Math.max(3 * US_PER_SEC, Math.min(6 * US_PER_SEC, d.durationUs - startAt || 4 * US_PER_SEC));
+      const dur =
+        kind === "beat-dip"
+          ? 133_000 // A dip is a four-frame hit, not a sustained look
+          : Math.max(3 * US_PER_SEC, Math.min(6 * US_PER_SEC, d.durationUs - startAt || 4 * US_PER_SEC));
       d.effects.push({
         id: newId,
         kind,
@@ -1735,6 +1738,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             text: w,
             startUs: c.startUs + i * wDur,
             endUs: c.startUs + (i + 1) * wDur,
+            ...(c.words[i]?.accent ? { accent: true } : {}),
           })),
         };
       });

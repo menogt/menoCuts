@@ -1,9 +1,13 @@
 /**
  * Clean-room WebGL2 (#version 300 es) shader suite.
  *
- * Pass 0: 10-Mode Transition Compositor
- * Pass 1: Unified Color Grade + Native sampler3D LUT + Primary Wheels + 8-Band HSL + ChromaKey + Vignette + Film Grain
- * Pass 2+: 18 Modular CapCut-Class Ping-Pong GPU Visual Effects
+ * Every transition mode and every effect is assembled into its own small program, so a
+ * driver only ever compiles what the timeline actually uses (one program holding every
+ * mode took over half a minute to link under ANGLE/D3D11).
+ *
+ * Source textures sampled by transitions use MIRRORED_REPEAT wrapping (Motion Tile edges)
+ * and the motion rig arrives as a ready-made 2x2 matrix + offset. All fetches are textureLod:
+ * implicit-derivative fetches force D3D to unroll every blur loop at link time.
  */
 
 export const FULLSCREEN_VERT = `#version 300 es
@@ -16,29 +20,17 @@ void main() {
 }
 `;
 
-export const TRANSITION_FRAG = `#version 300 es
+/** One clip with its motion rig and derivative-driven motion blur. Used for normal playback. */
+export const PLAIN_FRAG = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 out vec4 fragColor;
 
-uniform sampler2D u_fromTex;
-uniform sampler2D u_toTex;
-uniform float u_progress; // 0..1
-// 0=none, 1=dissolve, 2=whip-pan, 3=zoom-burst, 4=glitch-wipe, 5=flash-cut,
-// 6=dip-black, 7=spin-blur, 8=slide-up, 9=iris-circle,
-// 10=tile-zoom-warp, 11=eye-zoom-punch, 12=whip-whiteout, 13=bleach-impact, 14=beat-blackout
-uniform int u_mode;
-uniform float u_time;
-uniform vec4 u_rigTransform; // dx, dy, scaleMul, rotRad
-uniform vec2 u_anchor;       // focal anchor 0..1
-uniform vec4 u_motionVel;    // vx, vy, vScale, vRot (derivative velocity blur)
-
-float hash11(float p) {
-  p = fract(p * 0.1031);
-  p *= p + 33.33;
-  p *= p + p;
-  return fract(p);
-}
+uniform sampler2D u_tex;   // MIRRORED_REPEAT
+uniform mat2 u_m;          // motion rig: matrix
+uniform vec2 u_b;          // motion rig: offset
+uniform vec2 u_anchor;     // focal anchor 0..1
+uniform vec4 u_motionVel;  // vx, vy, vScale, vRot
 
 // After Effects Motion Tile Mirror Edges (triangle wave wrap)
 vec2 mirrorUV(vec2 uv) {
@@ -46,141 +38,282 @@ vec2 mirrorUV(vec2 uv) {
   return mix(m, 2.0 - m, step(1.0, m));
 }
 
-// Apply Dual-Null Motion Rig around focal anchor with mirrored Motion Tile protection
-vec2 applyRigUV(vec2 baseUv) {
-  vec2 d = baseUv - u_anchor - u_rigTransform.xy;
-  float sc = max(0.22, u_rigTransform.z);
-  d /= sc;
-  float ca = cos(-u_rigTransform.w);
-  float sa = sin(-u_rigTransform.w);
-  // Aspect-correct rotation (16:9 canvas)
-  vec2 r = vec2(d.x * 1.7778 * ca - d.y * sa, d.x * 1.7778 * sa + d.y * ca);
-  r.x /= 1.7778;
-  return mirrorUV(u_anchor + r);
-}
-
-// Derivative-driven Velocity-Linked Directional + Zoom Motion Blur (Mello / Gio AMV)
-vec4 sampleWithVelocityBlur(sampler2D tex, vec2 baseUv) {
-  vec2 ruv = applyRigUV(baseUv);
-  vec2 d = baseUv - u_anchor;
+void main() {
+  vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
+  vec2 ruv = mirrorUV(u_m * uv + u_b);
+  vec2 d = uv - u_anchor;
+  // Derivative-driven directional / zoom motion blur (Mello / Gio AMV)
   vec2 vel = vec2(
     u_motionVel.x + d.x * u_motionVel.z * 0.52 - d.y * u_motionVel.w * 0.35,
     u_motionVel.y + d.y * u_motionVel.z * 0.52 + d.x * u_motionVel.w * 0.35
   ) * 0.022;
   float vLen = length(vel);
   if (vLen < 0.0012) {
-    return texture(tex, ruv);
+    fragColor = textureLod(u_tex, ruv, 0.0);
+    return;
   }
   vel *= min(0.055, vLen) / vLen;
   vec4 acc = vec4(0.0);
-  for (int i = 0; i < 8; i++) {
-    float t = (float(i) / 7.0) - 0.5;
-    acc += texture(tex, mirrorUV(ruv + vel * t));
+  for (int i = 0; i < 14; i++) {
+    float t = (float(i) / 13.0) - 0.5;
+    acc += textureLod(u_tex, ruv + vel * t, 0.0);
   }
-  return acc / 8.0;
+  fragColor = acc / 14.0;
 }
+`;
 
-void main() {
-  vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
-  if (u_mode == 0 || u_progress >= 0.999) {
-    fragColor = sampleWithVelocityBlur(u_toTex, uv);
-    return;
+const TRANSITION_HEADER = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 fragColor;
+
+uniform sampler2D u_fromTex;
+uniform sampler2D u_toTex;
+uniform float u_progress; // 0..1
+uniform float u_time;
+uniform mat2 u_fromM;        // outgoing motion rig
+uniform vec2 u_fromB;
+uniform mat2 u_toM;          // incoming motion rig
+uniform vec2 u_toB;
+uniform vec2 u_anchor;       // incoming focal anchor 0..1
+uniform float u_aspect;      // canvas width / height
+
+// TransitionParams (mask transitions)
+uniform vec2 u_center;
+uniform float u_angle;       // radians, 0 = left to right, y down
+uniform float u_feather;     // 0..1
+uniform float u_prism;       // 0..1
+uniform vec2 u_path[64];     // flattened closed path, height units around its centroid
+uniform int u_pathCount;
+uniform vec2 u_pathCenter;   // height units
+uniform float u_pathScale;   // scale at which the path covers the frame
+
+const int TAPS = 22;
+`;
+
+/** Helpers in dependency order; a program only includes the ones its mode calls */
+const TRANSITION_HELPERS: [string, string][] = [
+  ["hash11", `float hash11(float p) {
+  p = fract(p * 0.1031);
+  p *= p + 33.33;
+  p *= p + p;
+  return fract(p);
+}`],
+  ["mirrorUV", `// After Effects Motion Tile Mirror Edges (triangle wave wrap)
+vec2 mirrorUV(vec2 uv) {
+  vec2 m = mod(uv, 2.0);
+  return mix(m, 2.0 - m, step(1.0, m));
+}`],
+  ["sampleFrom", `vec4 sampleFrom(vec2 uv) {
+  return textureLod(u_fromTex, u_fromM * uv + u_fromB, 0.0);
+}`],
+  ["sampleTo", `vec4 sampleTo(vec2 uv) {
+  return textureLod(u_toTex, u_toM * uv + u_toB, 0.0);
+}`],
+  ["dirFrom", `vec3 dirFrom(vec2 uv, vec2 span) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < TAPS; i++) acc += sampleFrom(uv + span * (float(i) / float(TAPS - 1) - 0.5)).rgb;
+  return acc / float(TAPS);
+}`],
+  ["dirTo", `vec3 dirTo(vec2 uv, vec2 span) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < TAPS; i++) acc += sampleTo(uv + span * (float(i) / float(TAPS - 1) - 0.5)).rgb;
+  return acc / float(TAPS);
+}`],
+  ["radialFrom", `vec3 radialFrom(vec2 uv, vec2 c, float amt) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < TAPS; i++) acc += sampleFrom(c + (uv - c) * (1.0 + amt * (float(i) / float(TAPS - 1) - 0.5))).rgb;
+  return acc / float(TAPS);
+}`],
+  ["radialTo", `vec3 radialTo(vec2 uv, vec2 c, float amt) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < TAPS; i++) acc += sampleTo(c + (uv - c) * (1.0 + amt * (float(i) / float(TAPS - 1) - 0.5))).rgb;
+  return acc / float(TAPS);
+}`],
+  ["matteAt", `// d < 0 is inside the revealed region
+float matteAt(float d, float f) {
+  return 1.0 - smoothstep(-f, f, d);
+}`],
+  ["prismMatte", `// Feathered matte with per-channel offset (chromatic prism) and a spectral rim on the edge
+vec3 prismMatte(vec3 a, vec3 b, float d, float f, float off, float env) {
+  vec3 col = mix(a, b, vec3(matteAt(d - off, f), matteAt(d, f), matteAt(d + off, f)));
+  float w = max(f * 0.28 + 0.002, off * 1.1);
+  vec3 rim = exp(-pow(vec3(d - off * 0.8, d, d + off * 0.8) / w, vec3(2.0)));
+  // Mostly neutral light with a hint of dispersion; full saturation reads as a rainbow ring
+  rim = mix(vec3(dot(rim, vec3(0.3333))), rim, 0.45);
+  return 1.0 - (1.0 - col) * (1.0 - rim * u_prism * env * 0.72);
+}`],
+  ["sdPath", `float sdPath(vec2 p) {
+  float d = 1e9;
+  float s = 1.0;
+  int n = u_pathCount;
+  for (int i = 0, j = n - 1; i < n; j = i, i++) {
+    vec2 e = u_path[j] - u_path[i];
+    vec2 w = p - u_path[i];
+    vec2 b = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-8), 0.0, 1.0);
+    d = min(d, dot(b, b));
+    bvec3 c = bvec3(p.y >= u_path[i].y, p.y < u_path[j].y, e.x * w.y > e.y * w.x);
+    if (all(c) || all(not(c))) s = -s;
   }
-  if (u_progress <= 0.001) {
-    fragColor = texture(u_fromTex, uv);
+  return s * sqrt(d);
+}`],
+];
+
+/** Keyed by the u_mode codes of the compositor's TRANSITION_CODE table */
+const TRANSITION_MODES: Record<number, string> = {
+  // silk-leak: a soft sheet of light swells over the cut from one side of the frame
+  37: `
+    float p = u_progress;
+    float env = sin(3.14159 * p);
+    float r = 0.042 * pow(env, 1.5);
+    float turn = hash11(dot(gl_FragCoord.xy, vec2(0.754, 0.569))) * 6.2832;
+    vec2 cA = (uv - 0.5) / (1.0 + 0.3 * p * p);
+    vec2 cB = (uv - 0.5) / (1.0 + 0.3 * (1.0 - p) * (1.0 - p));
+    float useTo = smoothstep(0.42, 0.58, p);
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 44; i++) {
+      float a = float(i) * 2.39996 + turn;
+      vec2 o = vec2(cos(a) / u_aspect, sin(a)) * r * sqrt((float(i) + 0.5) / 44.0);
+      if (useTo < 1.0) acc += sampleFrom(mirrorUV(cA + 0.5 + o)).rgb * (1.0 - useTo);
+      if (useTo > 0.0) acc += sampleTo(mirrorUV(cB + 0.5 + o)).rgb * useTo;
+    }
+    vec3 col = acc / 44.0;
+    // The light swells in from one edge and drains back out of it; u_angle picks the edge
+    float side = cos(u_angle) >= 0.0 ? uv.x : 1.0 - uv.x;
+    float x = side + (uv.y - 0.5) * 0.12 + 0.03 * sin(uv.y * 4.0 + p * 5.0) - mix(-0.34, 0.2, env);
+    float sheet = 1.0 - smoothstep(0.1, 0.34, abs(x));
+    sheet *= 0.86 + 0.14 * sin(uv.x * 19.0 + uv.y * 2.0);
+    float halo = exp(-pow(x / 0.34, 2.0));
+    float on = smoothstep(0.0, 0.22, env);
+    col += halo * on * mix(vec3(0.08, 0.34, 0.31), vec3(0.03, 0.09, 0.75), u_prism);
+    col = mix(col, vec3(0.95, 0.985, 0.985), sheet * on * 0.93);
+    fragColor = vec4(col, 1.0);
+`,
+  // light-streaks: uneven comet lines tear the frame open; u_prism 1 = teal wash, 0 = dark
+  38: `
+    float p = u_progress;
+    float env = sin(3.14159 * p);
+    float smear = 0.3 * env * env * env;
+    vec2 span = vec2(smear, smear * 0.12);
+    vec2 juv = uv + span * (hash11(dot(gl_FragCoord.xy, vec2(0.754, 0.569))) - 0.5) / float(TAPS);
+    vec3 col = p < 0.5 ? dirFrom(juv, span) : dirTo(juv, span);
+    vec3 teal = mix(vec3(0.09, 0.32, 0.33), vec3(0.25, 0.78, 0.74), smoothstep(-0.1, 1.05, uv.x + (uv.y - 0.5) * 0.25));
+    vec3 dark = vec3(0.004, 0.022, 0.024);
+    float sweep = (uv.x - 0.5) * 0.16;
+    float wash = p < 0.5 ? smoothstep(0.26, 0.42, p + sweep) : 1.0 - smoothstep(mix(0.5, 0.68, u_prism), mix(0.68, 0.88, u_prism), p + sweep);
+    col = mix(col, mix(dark, teal, u_prism), wash);
+    float light = 0.0;
+    float glow = 0.0;
+    for (int i = 0; i < 38; i++) {
+      float k = float(i);
+      float h1 = hash11(k + 1.3);
+      float h2 = hash11(k + 41.7);
+      float h3 = hash11(k + 87.1);
+      // Lines gather in three loose bundles
+      float lane = floor(h1 * 3.0) / 3.0 + 0.16 + (h2 - 0.5) * 0.26;
+      float slope = tan(u_angle) + (h3 - 0.5) * 0.05;
+      float dy = uv.y - lane - (uv.x - 0.5) * slope / 1.0;
+      float t = (p - 0.02 - h2 * 0.36) / (0.46 + 0.2 * h1);
+      if (t <= 0.0 || t >= 1.0) continue;
+      float head = t * 3.0;
+      float along = smoothstep(head - 2.0, head - 0.95, uv.x) * (1.0 - smoothstep(head - 0.55, head, uv.x));
+      float th = mix(0.0018, 0.025, h3 * h3 * h3) * (0.35 + 0.65 * along);
+      light += exp(-pow(dy / th, 2.0)) * along;
+      glow += exp(-abs(dy) / (th * 3.0 + 0.007)) * along * (0.16 + th * 9.0);
+    }
+    col += glow * vec3(0.16, 0.85, 0.76);
+    col = mix(col, vec3(0.97, 1.0, 0.995), clamp(light, 0.0, 1.0));
+    fragColor = vec4(col, 1.0);
+`,
+  1: `
+    float p = smoothstep(0.0, 1.0, u_progress);
+    fragColor = mix(sampleFrom(uv), sampleTo(uv), p);
     return;
-  }
-
-  float p = smoothstep(0.0, 1.0, u_progress);
-
-  if (u_mode == 1) {
-    fragColor = mix(texture(u_fromTex, uv), texture(u_toTex, uv), p);
-    return;
-  }
-
-  if (u_mode == 2) {
+`,
+  2: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Whip-pan with 5-tap directional blur
     float blurAmt = sin(p * 3.14159265) * 0.045;
     vec4 acc = vec4(0.0);
     for (int i = -2; i <= 2; i++) {
       float x = uv.x + p + float(i) * blurAmt;
-      if (x < 1.0) acc += texture(u_fromTex, vec2(clamp(x, 0.0, 1.0), uv.y));
-      else acc += texture(u_toTex, vec2(clamp(x - 1.0, 0.0, 1.0), uv.y));
+      if (x < 1.0) acc += sampleFrom(vec2(x, uv.y));
+      else acc += sampleTo(vec2(x - 1.0, uv.y));
     }
     fragColor = acc / 5.0;
     return;
-  }
-
-  if (u_mode == 3) {
+`,
+  3: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Zoom-burst pull-in
     float peak = sin(p * 3.14159265);
     vec2 c = uv - 0.5;
     vec2 uvFrom = 0.5 + c / (1.0 + p * 0.8);
     vec2 uvTo = 0.5 + c * (1.0 + (1.0 - p) * 0.6);
-    vec4 a = texture(u_fromTex, clamp(uvFrom, 0.0, 1.0));
-    vec4 b = texture(u_toTex, clamp(uvTo, 0.0, 1.0));
+    vec4 a = sampleFrom(uvFrom);
+    vec4 b = sampleTo(uvTo);
     vec4 col = mix(a, b, p);
-    col.r = mix(col.r, texture(u_toTex, clamp(uvTo + c * peak * 0.035, 0.0, 1.0)).r, peak * 0.55);
+    col.r = mix(col.r, sampleTo(uvTo + c * peak * 0.035).r, peak * 0.55);
     fragColor = col;
     return;
-  }
-
-  if (u_mode == 4) {
+`,
+  4: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Glitch slice wipe
     float band = floor(uv.y * 22.0);
     float rnd = hash11(band + floor(u_time * 30.0) * 0.17);
     float shift = (rnd - 0.5) * 0.24 * sin(p * 3.14159265);
     vec2 suv = vec2(fract(uv.x + shift), uv.y);
     float mask = step(p + (rnd - 0.5) * 0.25, uv.x);
-    fragColor = mix(texture(u_toTex, suv), texture(u_fromTex, suv), mask);
+    fragColor = mix(sampleTo(suv), sampleFrom(suv), mask);
     return;
-  }
-
-  if (u_mode == 5) {
+`,
+  5: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Flash-cut white strobe
     float flash = pow(sin(p * 3.14159265), 1.5);
-    vec4 base = p < 0.5 ? texture(u_fromTex, uv) : texture(u_toTex, uv);
+    vec4 base = p < 0.5 ? sampleFrom(uv) : sampleTo(uv);
     fragColor = vec4(mix(base.rgb, vec3(1.0, 0.98, 0.94), flash * 0.88), 1.0);
     return;
-  }
-
-  if (u_mode == 6) {
+`,
+  6: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Dip to black
     float dip = abs(p - 0.5) * 2.0;
-    vec4 base = p < 0.5 ? texture(u_fromTex, uv) : texture(u_toTex, uv);
+    vec4 base = p < 0.5 ? sampleFrom(uv) : sampleTo(uv);
     fragColor = vec4(base.rgb * dip, 1.0);
     return;
-  }
-
-  if (u_mode == 7) {
+`,
+  7: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Spin blur transition
     float peak = sin(p * 3.14159265);
     float angle = (p < 0.5 ? p : p - 1.0) * 2.4;
     mat2 rot = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
     vec2 ruv = 0.5 + rot * ((uv - 0.5) * (1.0 - peak * 0.22));
-    vec4 base = p < 0.5 ? texture(u_fromTex, clamp(ruv, 0.0, 1.0)) : texture(u_toTex, clamp(ruv, 0.0, 1.0));
-    vec4 blur = p < 0.5 ? texture(u_fromTex, clamp(ruv + vec2(0.015 * peak, 0.0), 0.0, 1.0)) : texture(u_toTex, clamp(ruv - vec2(0.015 * peak, 0.0), 0.0, 1.0));
+    vec4 base = p < 0.5 ? sampleFrom(ruv) : sampleTo(ruv);
+    vec4 blur = p < 0.5 ? sampleFrom(ruv + vec2(0.015 * peak, 0.0)) : sampleTo(ruv - vec2(0.015 * peak, 0.0));
     fragColor = mix(base, blur, 0.45 * peak);
     return;
-  }
-
-  if (u_mode == 8) {
+`,
+  8: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Slide up vertical push
     float y = uv.y + p;
-    if (y < 1.0) fragColor = texture(u_fromTex, vec2(uv.x, clamp(y, 0.0, 1.0)));
-    else fragColor = texture(u_toTex, vec2(uv.x, clamp(y - 1.0, 0.0, 1.0)));
+    if (y < 1.0) fragColor = sampleFrom(vec2(uv.x, y));
+    else fragColor = sampleTo(vec2(uv.x, y - 1.0));
     return;
-  }
-
-  if (u_mode == 9) {
+`,
+  9: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Mode 9: Iris circle wipe
-    float d = length((uv - 0.5) * vec2(1.5, 1.0));
+    vec2 ia = vec2(u_aspect * 0.84375, 1.0);
+    float d = length((uv - 0.5) * ia) * 0.901 / length(ia * 0.5);
     float mask = smoothstep(p * 0.95 - 0.04, p * 0.95 + 0.04, d);
-    fragColor = mix(texture(u_toTex, uv), texture(u_fromTex, uv), mask);
+    fragColor = mix(sampleTo(uv), sampleFrom(uv), mask);
     return;
-  }
-
-  if (u_mode == 10) {
+`,
+  10: `
     // Mode 10: Xenoz Tile Zoom Warp (Mirrored Motion Tile zoom-out -> Optics Compensation barrel-warp landing)
     vec2 c = uv - 0.5;
     if (u_progress < 0.45) {
@@ -192,7 +325,7 @@ void main() {
       for (int i = 0; i < 7; i++) {
         float fi = float(i) / 6.0;
         vec2 suv = mirrorUV(0.5 + c * mix(sc, sc * 1.18, fi * easeIn));
-        col += texture(u_fromTex, suv).rgb;
+        col += sampleFrom(suv).rgb;
       }
       col /= 7.0;
       fragColor = vec4(col * (1.0 - 0.25 * easeIn), 1.0);
@@ -208,9 +341,9 @@ void main() {
       for (int i = 0; i < 6; i++) {
         float fi = float(i) / 5.0;
         vec2 blurUv = mix(warped, 0.5 + c * 0.92, fi * (1.0 - expo) * 0.35);
-        col.r += texture(u_toTex, mirrorUV(blurUv + c * ca)).r;
-        col.g += texture(u_toTex, mirrorUV(blurUv)).g;
-        col.b += texture(u_toTex, mirrorUV(blurUv - c * ca)).b;
+        col.r += sampleTo(mirrorUV(blurUv + c * ca)).r;
+        col.g += sampleTo(mirrorUV(blurUv)).g;
+        col.b += sampleTo(mirrorUV(blurUv - c * ca)).b;
       }
       col /= 6.0;
       // Subtle impact bloom kick right on frame 0
@@ -218,16 +351,15 @@ void main() {
       fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       return;
     }
-  }
-
-  if (u_mode == 11) {
+`,
+  11: `
     // Mode 11: Xenoz Eye Zoom Punch (2.15x eye slam -> easeOutExpo elastic zoom-out + radial blur)
     vec2 c = uv - 0.5;
     if (u_progress < 0.22) {
       float t = u_progress / 0.22;
       float dip = 1.0 - 0.48 * t;
       vec2 zf = mirrorUV(0.5 + c * (1.0 - 0.28 * pow(t, 2.0)));
-      fragColor = vec4(texture(u_fromTex, zf).rgb * dip, 1.0);
+      fragColor = vec4(sampleFrom(zf).rgb * dip, 1.0);
       return;
     } else {
       float t = (u_progress - 0.22) / 0.78;
@@ -238,7 +370,7 @@ void main() {
       for (int i = 0; i < 8; i++) {
         float fi = float(i) / 7.0;
         vec2 zuv = mirrorUV(0.5 + c * (zoomScale + fi * blurAmt));
-        acc += texture(u_toTex, zuv).rgb;
+        acc += sampleTo(zuv).rgb;
       }
       vec3 col = acc / 8.0;
       float glow = pow(max(0.0, 1.0 - t * 2.4), 1.8);
@@ -246,9 +378,8 @@ void main() {
       fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       return;
     }
-  }
-
-  if (u_mode == 12) {
+`,
+  12: `
     // Mode 12: Xenoz Whip Whiteout Smear (-1.2 EV dip -> horizontal directional white/cyan smear -> expo slide settle)
     float peak = sin(u_progress * 3.14159265);
     float blurSpan = pow(peak, 1.2) * 0.16;
@@ -257,28 +388,27 @@ void main() {
     for (int i = -4; i <= 4; i++) {
       float off = float(i) / 4.0 * blurSpan;
       vec2 suv = mirrorUV(vec2(uv.x + slide + off, uv.y));
-      vec3 s = u_progress < 0.5 ? texture(u_fromTex, suv).rgb : texture(u_toTex, suv).rgb;
+      vec3 s = u_progress < 0.5 ? sampleFrom(suv).rgb : sampleTo(suv).rgb;
       acc += s;
     }
     vec3 col = acc / 9.0;
     // Edge RGB split + white/cyan exposure surge at peak
     float ca = peak * 0.018;
     vec2 baseUv = mirrorUV(vec2(uv.x + slide, uv.y));
-    col.r = mix(col.r, (u_progress < 0.5 ? texture(u_fromTex, mirrorUV(baseUv + vec2(ca, 0.0))).r : texture(u_toTex, mirrorUV(baseUv + vec2(ca, 0.0))).r), peak * 0.5);
-    col.b = mix(col.b, (u_progress < 0.5 ? texture(u_fromTex, mirrorUV(baseUv - vec2(ca, 0.0))).b : texture(u_toTex, mirrorUV(baseUv - vec2(ca, 0.0))).b), peak * 0.5);
+    col.r = mix(col.r, (u_progress < 0.5 ? sampleFrom(mirrorUV(baseUv + vec2(ca, 0.0))).r : sampleTo(mirrorUV(baseUv + vec2(ca, 0.0))).r), peak * 0.5);
+    col.b = mix(col.b, (u_progress < 0.5 ? sampleFrom(mirrorUV(baseUv - vec2(ca, 0.0))).b : sampleTo(mirrorUV(baseUv - vec2(ca, 0.0))).b), peak * 0.5);
     float preDip = smoothstep(0.0, 0.18, u_progress) * (1.0 - smoothstep(0.18, 0.34, u_progress));
     col *= (1.0 - preDip * 0.42);
     float whiteout = pow(peak, 2.4);
     col = mix(col, vec3(0.92, 0.98, 1.0), whiteout * 0.78);
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 13) {
+`,
+  13: `
     // Mode 13: Xenoz Bleach-Bypass Impact Hit (silver-grey desat hold -> explosive defocus bloom + color punch)
     vec2 c = uv - 0.5;
     if (u_progress < 0.38) {
-      vec3 col = texture(u_toTex, mirrorUV(0.5 + c * 0.92)).rgb;
+      vec3 col = sampleTo(mirrorUV(0.5 + c * 0.92)).rgb;
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
       vec3 silver = mix(vec3(luma * 1.05), col, 0.14);
       fragColor = vec4(clamp(silver, 0.0, 1.0), 1.0);
@@ -292,7 +422,7 @@ void main() {
       for (int x = -1; x <= 1; x++) {
         for (int y = -1; y <= 1; y++) {
           vec2 suv = mirrorUV(0.5 + c * mix(0.76, 1.0, expo) + vec2(float(x), float(y)) * rad);
-          acc += texture(u_toTex, suv).rgb;
+          acc += sampleTo(suv).rgb;
         }
       }
       vec3 col = acc / 9.0;
@@ -302,9 +432,8 @@ void main() {
       fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       return;
     }
-  }
-
-  if (u_mode == 14) {
+`,
+  14: `
     // Mode 14: Xenoz Defocus Blackout Drop (heavy blur -> abrupt #000000 visual silence -> hard cut)
     if (u_progress < 0.36) {
       float t = u_progress / 0.36;
@@ -312,7 +441,7 @@ void main() {
       float rad = t * 0.032;
       for (int x = -1; x <= 1; x++) {
         for (int y = -1; y <= 1; y++) {
-          acc += texture(u_fromTex, mirrorUV(uv + vec2(float(x), float(y)) * rad)).rgb;
+          acc += sampleFrom(mirrorUV(uv + vec2(float(x), float(y)) * rad)).rgb;
         }
       }
       fragColor = vec4((acc / 9.0) * (1.0 - t), 1.0);
@@ -322,15 +451,14 @@ void main() {
       float t = (u_progress - 0.72) / 0.28;
       float expo = 1.0 - pow(2.0, -9.0 * t);
       vec2 zuv = mirrorUV(0.5 + (uv - 0.5) * mix(0.84, 1.0, expo));
-      fragColor = texture(u_toTex, zuv);
+      fragColor = sampleTo(zuv);
     }
     return;
-  }
-
-  if (u_mode == 15) {
+`,
+  15: `
     // Mode 15: Neptun Anamorphic Laser Streak Cut (magenta/amber horizontal flare sweep + exposure peak)
     float peak = sin(u_progress * 3.14159265);
-    vec4 base = mix(texture(u_fromTex, uv), texture(u_toTex, uv), smoothstep(0.35, 0.65, u_progress));
+    vec4 base = mix(sampleFrom(uv), sampleTo(uv), smoothstep(0.35, 0.65, u_progress));
     float yBeam1 = exp(-abs(uv.y - 0.52) * 26.0);
     float yBeam2 = exp(-abs(uv.y - 0.36) * 34.0);
     float yBeam3 = exp(-abs(uv.y - 0.68) * 30.0);
@@ -342,9 +470,9 @@ void main() {
       vec3(1.0, 0.96, 1.0) * yBeam1 * sweep * 1.4;
     fragColor = vec4(clamp(base.rgb + flare * pow(peak, 0.9) * 1.1, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 16) {
+`,
+  16: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Mode 16: Neptun Warm Film-Burn + Soft Defocus Cross-Dissolve
     float peak = sin(u_progress * 3.14159265);
     float rad = peak * 0.018;
@@ -353,8 +481,8 @@ void main() {
     for (int x = -1; x <= 1; x++) {
       for (int y = -1; y <= 1; y++) {
         vec2 off = vec2(float(x), float(y)) * rad;
-        a += texture(u_fromTex, clamp(uv + off, 0.0, 1.0)).rgb;
-        b += texture(u_toTex, clamp(uv + off, 0.0, 1.0)).rgb;
+        a += sampleFrom(uv + off).rgb;
+        b += sampleTo(uv + off).rgb;
       }
     }
     vec3 col = mix(a, b, p) / 9.0;
@@ -363,9 +491,8 @@ void main() {
     vec3 burnCol = mix(vec3(1.0, 0.25, 0.08), vec3(1.0, 0.72, 0.26), burnNoise);
     fragColor = vec4(clamp(col + burnCol * edgeMask * peak * 0.95, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 17) {
+`,
+  17: `
     // Mode 17: Kakashi/Itachi Center PiP Box-Zoom Reveal
     float expo = 1.0 - pow(2.0, -7.5 * u_progress);
     float boxScale = mix(0.16, 1.0, expo);
@@ -377,31 +504,30 @@ void main() {
         smoothstep(0.025, 0.0, min(abs(boxUv.y), abs(1.0 - boxUv.y)))
       );
     if (inside) {
-      vec3 inner = texture(u_toTex, clamp(boxUv, 0.0, 1.0)).rgb;
+      vec3 inner = sampleTo(boxUv).rgb;
       inner = mix(inner, vec3(0.95, 0.98, 1.0), border * (1.0 - expo) * 0.85);
       fragColor = vec4(inner, 1.0);
     } else {
-      vec3 bg = texture(u_fromTex, uv).rgb * mix(1.0, 0.35, expo);
+      vec3 bg = sampleFrom(uv).rgb * mix(1.0, 0.35, expo);
       fragColor = vec4(bg, 1.0);
     }
     return;
-  }
-
-  if (u_mode == 18) {
+`,
+  18: `
     // Mode 18: Marin 3D Mirror Corridor Tunnel Warp -> Ice-White Flash
     vec2 c = uv - 0.5;
     float peak = sin(u_progress * 3.14159265);
-    float depth = 1.0 + pow(peak, 1.3) * 3.2;
+    float depth = 1.0 + pow(peak, 1.3) * 1.1;
     float r = length(c);
-    vec2 tunnelUv = mirrorUV(0.5 + c * depth * (1.0 + r * peak * 1.4));
-    vec3 col = u_progress < 0.5 ? texture(u_fromTex, tunnelUv).rgb : texture(u_toTex, tunnelUv).rgb;
+    vec2 tunnelUv = mirrorUV(0.5 + c * depth * (1.0 + r * peak * 0.6));
+    vec3 col = u_progress < 0.5 ? sampleFrom(tunnelUv).rgb : sampleTo(tunnelUv).rgb;
     float flash = pow(peak, 2.2);
     col = mix(col, vec3(0.9, 0.97, 1.0), flash * 0.82);
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 19) {
+`,
+  19: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Mode 19: Silky Double-Exposure Ghost Bleed + Soft Optical Defocus + Smooth Push-In
     vec2 c = uv - 0.5;
     float peak = sin(p * 3.14159265);
@@ -412,9 +538,9 @@ void main() {
     vec3 toCol = vec3(0.0);
     for (int i = 0; i < 8; i++) {
       float ang = float(i) * 0.785398;
-      vec2 off = vec2(cos(ang), sin(ang)) * blurR * vec2(0.5625, 1.0);
-      fromCol += texture(u_fromTex, mirrorUV(uvA + off)).rgb;
-      toCol += texture(u_toTex, mirrorUV(uvB + off)).rgb;
+      vec2 off = vec2(cos(ang), sin(ang)) * blurR * vec2(1.0 / u_aspect, 1.0);
+      fromCol += sampleFrom(mirrorUV(uvA + off)).rgb;
+      toCol += sampleTo(mirrorUV(uvB + off)).rgb;
     }
     fromCol /= 8.0;
     toCol /= 8.0;
@@ -422,9 +548,9 @@ void main() {
     vec3 mixed = mix(mix(fromCol, toCol, p), screenBlend, peak * 0.52);
     fragColor = vec4(clamp(mixed, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 20) {
+`,
+  20: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Mode 20: script 35mm Physical Film-Strip Vertical Scroll Transition
     float scroll = p * 1.14;
     float y = uv.y + scroll;
@@ -438,8 +564,8 @@ void main() {
     if (sideMargin > 0.5 && fuv.y >= 0.0 && fuv.y <= 1.0 && divider < 0.5) {
       vec3 acc = vec3(0.0);
       for (int i = -2; i <= 2; i++) {
-        vec2 buv = vec2(fuv.x, clamp(fuv.y + float(i) * peak * 0.018, 0.0, 1.0));
-        acc += (y < 1.0 ? texture(u_fromTex, buv).rgb : texture(u_toTex, buv).rgb);
+        vec2 buv = vec2(fuv.x, fuv.y + float(i) * peak * 0.018);
+        acc += (y < 1.0 ? sampleFrom(buv).rgb : sampleTo(buv).rgb);
       }
       sampleCol = acc / 5.0;
     } else if (sprock > 0.5) {
@@ -447,9 +573,9 @@ void main() {
     }
     fragColor = vec4(sampleCol, 1.0);
     return;
-  }
-
-  if (u_mode == 21) {
+`,
+  21: `
+    float p = smoothstep(0.0, 1.0, u_progress);
     // Mode 21: rztrc Smooth Zoom-Out + Optical Bokeh Defocus + Vertical Cobalt-White Light-Leak Pillar (T7)
     float peak = sin(p * 3.14159265);
     vec2 c = uv - 0.5;
@@ -462,9 +588,9 @@ void main() {
     for (int i = 0; i < 12; i++) {
       float a = float(i) * 0.523598;
       float ring = i < 6 ? 0.55 : 1.0;
-      vec2 off = vec2(cos(a), sin(a)) * blurR * ring * vec2(0.5625, 1.0);
-      fromAcc += texture(u_fromTex, mirrorUV(fuv + off)).rgb;
-      toAcc += texture(u_toTex, mirrorUV(tuv + off)).rgb;
+      vec2 off = vec2(cos(a), sin(a)) * blurR * ring * vec2(1.0 / u_aspect, 1.0);
+      fromAcc += sampleFrom(mirrorUV(fuv + off)).rgb;
+      toAcc += sampleTo(mirrorUV(tuv + off)).rgb;
     }
     vec3 base = mix(fromAcc / 12.0, toAcc / 12.0, smoothstep(0.22, 0.78, p));
     // Vertical cobalt-white luminous bokeh light-leak sweeping smoothly across right half
@@ -476,9 +602,8 @@ void main() {
     vec3 added = base + leakCol * (pillar * 0.42 + orb * 0.36) * peak;
     fragColor = vec4(added / (1.0 + max(vec3(0.0), added - 0.88) * 1.45), 1.0);
     return;
-  }
-
-  if (u_mode == 22) {
+`,
+  22: `
     // Mode 22: Zyper Pinch-Stretch Non-Linear Lens Warp + RGB Split
     vec2 c = uv - 0.5;
     float peak = sin(u_progress * 3.14159265);
@@ -489,22 +614,21 @@ void main() {
     vec3 col;
     if (u_progress < 0.5) {
       col = vec3(
-        texture(u_fromTex, mirrorUV(wuv + vec2(ca, 0.0))).r,
-        texture(u_fromTex, wuv).g,
-        texture(u_fromTex, mirrorUV(wuv - vec2(ca, 0.0))).b
+        sampleFrom(mirrorUV(wuv + vec2(ca, 0.0))).r,
+        sampleFrom(wuv).g,
+        sampleFrom(mirrorUV(wuv - vec2(ca, 0.0))).b
       );
     } else {
       col = vec3(
-        texture(u_toTex, mirrorUV(wuv + vec2(ca, 0.0))).r,
-        texture(u_toTex, wuv).g,
-        texture(u_toTex, mirrorUV(wuv - vec2(ca, 0.0))).b
+        sampleTo(mirrorUV(wuv + vec2(ca, 0.0))).r,
+        sampleTo(wuv).g,
+        sampleTo(mirrorUV(wuv - vec2(ca, 0.0))).b
       );
     }
     fragColor = vec4(clamp(col + vec3(0.15, 0.35, 0.45) * pow(peak, 2.0) * 0.4, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 23) {
+`,
+  23: `
     // Mode 23: rztrc Starburst Hyperspace Tunnel Zoom-Through (radial dome ignition -> 3D warp needles -> soft feathered oval face reveal)
     vec2 c = uv - 0.5;
     float r = length(c);
@@ -523,7 +647,7 @@ void main() {
       for (int i = 0; i < 10; i++) {
         float fi = float(i) / 9.0;
         vec2 fuv = mirrorUV(0.5 + c * (1.0 - t * 0.52 * (0.4 + 0.6 * fi)));
-        radAcc += texture(u_fromTex, fuv).rgb;
+        radAcc += sampleFrom(fuv).rgb;
       }
       vec3 col = mix(radAcc / 10.0, tunnelBg, pow(t, 1.1));
       fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -536,22 +660,20 @@ void main() {
       float blur = (1.0 - expo) * 0.075;
       for (int i = 0; i < 8; i++) {
         float fi = float(i) / 7.0;
-        acc += texture(u_toTex, clamp(mix(tuv, 0.5 + c, fi * blur), 0.0, 1.0)).rgb;
+        acc += sampleTo(mix(tuv, 0.5 + c, fi * blur)).rgb;
       }
       acc /= 8.0;
       // Tightly feathered oval alpha vignette dissolving face smoothly into pitch-black center void (zero hard square edge!)
       vec2 oval = (tuv - 0.5) * vec2(1.15, 1.0);
       float ovalMask = mix(smoothstep(0.46, 0.18, length(oval)), 1.0, smoothstep(0.62, 0.96, t));
-      float rectIn = step(0.0, tuv.x) * step(tuv.x, 1.0) * step(0.0, tuv.y) * step(tuv.y, 1.0);
-      float mask = rectIn * ovalMask * smoothstep(0.0, 0.14, t);
+      float mask = ovalMask * smoothstep(0.0, 0.14, t);
       vec3 col = mix(tunnelBg, acc, mask);
       col += (vec3(0.24, 0.96, 0.86) * needle1 + vec3(0.92, 1.0, 0.98) * needle2) * (1.0 - expo) * 0.82;
       fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }
     return;
-  }
-
-  if (u_mode == 24) {
+`,
+  24: `
     // Mode 24: rztrc Centered Optical Camera Bokeh Defocus + Deep Cobalt Color Bridge (T6 into "retro" 3D Card!)
     // First half (0.0 -> 0.5, BEFORE cut): outgoing courtyard blurs into creamy circular bokeh + dips dark midnight cobalt!
     // Exact cut (0.5): swaps cleanly to incoming 3D card courtyard -> racks back to razor sharpness (0.5 -> 1.0)!
@@ -566,27 +688,26 @@ void main() {
       for (int i = 0; i < 16; i++) {
         float ang = float(i) * 0.392699 + (i >= 8 ? 0.1963 : 0.0);
         float ring = i < 8 ? 0.52 : 1.0;
-        vec2 off = vec2(cos(ang), sin(ang)) * blurR * ring * vec2(0.5625, 1.0);
-        accA += texture(u_fromTex, mirrorUV(uvA + off)).rgb;
+        vec2 off = vec2(cos(ang), sin(ang)) * blurR * ring * vec2(1.0 / u_aspect, 1.0);
+        accA += sampleFrom(mirrorUV(uvA + off)).rgb;
       }
       col = mix(accA / 16.0, vec3(0.025, 0.09, 0.28), pow(t, 1.5) * 0.68);
     } else {
       float t = smoothstep(0.0, 1.0, (u_progress - 0.5) * 2.0);
-      vec2 uvB = applyRigUV(0.5 + c * (1.05 - t * 0.05));
+      vec2 uvB = 0.5 + c * (1.05 - t * 0.05);
       vec3 accB = vec3(0.0);
       for (int i = 0; i < 16; i++) {
         float ang = float(i) * 0.392699 + (i >= 8 ? 0.1963 : 0.0);
         float ring = i < 8 ? 0.52 : 1.0;
-        vec2 off = vec2(cos(ang), sin(ang)) * blurR * ring * vec2(0.5625, 1.0);
-        accB += texture(u_toTex, mirrorUV(uvB + off)).rgb;
+        vec2 off = vec2(cos(ang), sin(ang)) * blurR * ring * vec2(1.0 / u_aspect, 1.0);
+        accB += sampleTo(mirrorUV(uvB + off)).rgb;
       }
       col = mix(accB / 16.0, vec3(0.025, 0.09, 0.28), pow(1.0 - t, 1.8) * 0.52);
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 25) {
+`,
+  25: `
     // Mode 25: rztrc Crisp Horizontal Anime Light-Streak Whip (T3/T4/T5 — centered on cut!)
     // Outgoing whips briskly into crisp white/cyan horizontal anime light streaks (0..0.5),
     // exact beat cut at 0.5 swaps cleanly to incoming shot settling razor-sharp fast (0.5..1.0)!
@@ -599,18 +720,18 @@ void main() {
       vec3 acc = vec3(0.0);
       for (int i = 0; i < 12; i++) {
         float fi = (float(i) / 11.0) - 0.5;
-        acc += texture(u_fromTex, mirrorUV(baseUv + vec2(fi * blurSpan, 0.0))).rgb;
+        acc += sampleFrom(mirrorUV(baseUv + vec2(fi * blurSpan, 0.0))).rgb;
       }
       col = acc / 12.0;
     } else {
       float t = 1.0 - pow(1.0 - (u_progress - 0.5) * 2.0, 3.2);
       float rem = 1.0 - t;
-      vec2 baseUv = applyRigUV(vec2(uv.x - rem * 0.28, uv.y));
+      vec2 baseUv = vec2(uv.x - rem * 0.28, uv.y);
       float blurSpan = rem * 0.06;
       vec3 acc = vec3(0.0);
       for (int i = 0; i < 12; i++) {
         float fi = (float(i) / 11.0) - 0.5;
-        acc += texture(u_toTex, mirrorUV(baseUv + vec2(fi * blurSpan, 0.0))).rgb;
+        acc += sampleTo(mirrorUV(baseUv + vec2(fi * blurSpan, 0.0))).rgb;
       }
       col = acc / 12.0;
     }
@@ -624,9 +745,8 @@ void main() {
     outCol = outCol / (1.0 + max(vec3(0.0), outCol - 0.92) * 1.35);
     fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_mode == 26) {
+`,
+  26: `
     // Mode 26: Lynt Edits Dual-Null Zoom + Fisheye Suction Bridge (available in Library & Inspector)
     vec2 fc = uv - u_anchor;
     float r2 = dot(fc, fc);
@@ -640,7 +760,7 @@ void main() {
       float blur = easeIn * 0.14;
       for (int i = 0; i < 10; i++) {
         float fi = float(i) / 9.0 - 0.5;
-        acc += texture(u_fromTex, mirrorUV(warped + fc * fi * blur)).rgb;
+        acc += sampleFrom(mirrorUV(warped + fc * fi * blur)).rgb;
       }
       fragColor = vec4(clamp(acc / 10.0, 0.0, 1.0), 1.0);
     } else {
@@ -648,18 +768,18 @@ void main() {
       float easeOut = 1.0 - pow(1.0 - t, 3.8);
       float inScale = mix(2.55, 1.0, easeOut);
       float bend = (1.0 - easeOut) * 1.35;
-      vec2 warped = applyRigUV(u_anchor + (fc / inScale) * (1.0 - bend * r2 * 0.65));
+      vec2 warped = u_anchor + (fc / inScale) * (1.0 - bend * r2 * 0.65);
       vec3 acc = vec3(0.0);
       float blur = (1.0 - easeOut) * 0.14;
       for (int i = 0; i < 10; i++) {
         float fi = float(i) / 9.0 - 0.5;
-        acc += texture(u_toTex, mirrorUV(warped + fc * fi * blur)).rgb;
+        acc += sampleTo(mirrorUV(warped + fc * fi * blur)).rgb;
       }
       fragColor = vec4(clamp(acc / 10.0, 0.0, 1.0), 1.0);
     }
     return;
-  }
-
+`,
+  27: `
   // Mode 27: rztrc Smooth Emerald-White Radial Bloom Whip (T1 Hands -> Bust & T2 Bust -> Jinshi!)
   // Outgoing glides cleanly down-left into a soft glowing white-mint radial bloom peaking RIGHT at cut (0.5),
   // incoming glides smoothly up-in from crisp natural scale (zero bunny-ear fisheye pinch, zero muddy smear)!
@@ -673,18 +793,18 @@ void main() {
     vec3 acc = vec3(0.0);
     for (int i = 0; i < 10; i++) {
       float fi = (float(i) / 9.0) - 0.5;
-      acc += texture(u_fromTex, mirrorUV(baseUv + vec2(fi * blur, -fi * blur * 0.75))).rgb;
+      acc += sampleFrom(mirrorUV(baseUv + vec2(fi * blur, -fi * blur * 0.75))).rgb;
     }
     col = acc / 10.0;
   } else {
     float t = 1.0 - pow(1.0 - (u_progress - 0.5) * 2.0, 3.4);
     float rem = 1.0 - t;
-    vec2 baseUv = applyRigUV(0.5 + c * (1.0 + rem * 0.10) + vec2(-rem * 0.12, rem * 0.10));
+    vec2 baseUv = 0.5 + c * (1.0 + rem * 0.10) + vec2(-rem * 0.12, rem * 0.10);
     float blur = rem * 0.036;
     vec3 acc = vec3(0.0);
     for (int i = 0; i < 10; i++) {
       float fi = (float(i) / 9.0) - 0.5;
-      acc += texture(u_toTex, mirrorUV(baseUv + vec2(fi * blur, -fi * blur * 0.75))).rgb;
+      acc += sampleTo(mirrorUV(baseUv + vec2(fi * blur, -fi * blur * 0.75))).rgb;
     }
     col = acc / 10.0;
   }
@@ -694,8 +814,410 @@ void main() {
   vec3 outCol = col + bloom;
   outCol = outCol / (1.0 + max(vec3(0.0), outCol - 0.93) * 1.35);
   fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+`,
+  28: `
+    // Mode 28: rztrc V2 Full-Frame -10.5 deg (\\) Down-Right Diagonal Anime Speed-Line Plasma Whip (3.56s & 17.16s)
+    // In TRANSITION_FRAG, uv.y=0 is top and uv.y=1 is bottom, so yFan = uv.y - (uv.x - 0.5) * 0.188 slopes \\ down-right!
+    float slope = 0.188;
+    vec2 dir = normalize(vec2(1.0, slope));
+    float env = smoothstep(0.0, 0.34, u_progress) * (1.0 - smoothstep(0.66, 1.0, u_progress));
+    float peak = sin(u_progress * 3.14159265);
+    vec3 col;
+    if (u_progress < 0.5) {
+      float t = pow(u_progress * 2.0, 1.8);
+      vec2 baseUv = uv + dir * (t * 0.42);
+      float blur = 0.04 + t * 0.16;
+      vec3 acc = vec3(0.0);
+      for (int i = 0; i < 12; i++) {
+        float fi = (float(i) / 11.0) - 0.5;
+        acc += sampleFrom(mirrorUV(baseUv + dir * (fi * blur))).rgb;
+      }
+      col = acc / 12.0;
+    } else {
+      float t = 1.0 - pow(1.0 - (u_progress - 0.5) * 2.0, 2.4);
+      float rem = 1.0 - t;
+      vec2 baseUv = uv - dir * (rem * 0.42);
+      float blur = 0.04 + rem * 0.15;
+      vec3 acc = vec3(0.0);
+      for (int i = 0; i < 12; i++) {
+        float fi = (float(i) / 11.0) - 0.5;
+        acc += sampleTo(mirrorUV(baseUv + dir * (fi * blur))).rgb;
+      }
+      col = acc / 12.0;
+    }
+    float yFan = uv.y - (uv.x - 0.5) * slope;
+    // Rich emerald-teal plasma wash obliterating underlying character across the whip peak (ORIG 03.52s & 17.12s)
+    vec3 plasmaWash = mix(vec3(0.09, 0.38, 0.36), vec3(0.26, 0.80, 0.72), clamp(uv.x * 0.65 + (1.0 - uv.y) * 0.35, 0.0, 1.0));
+    float b1 = exp(-abs(yFan - 0.10) * 34.0);
+    float b2 = exp(-abs(yFan - 0.22) * 44.0);
+    float b3 = exp(-abs(yFan - 0.52) * 30.0);
+    float b4 = exp(-abs(yFan - 0.66) * 52.0);
+    float b5 = exp(-abs(yFan - 0.83) * 38.0);
+    float b6 = exp(-abs(yFan - 0.94) * 46.0);
+    float beams = b1 * 0.95 + b2 * 1.15 + b3 * 1.25 + b4 * 0.75 + b5 * 1.05 + b6 * 0.85;
+    vec3 plasmaFull = plasmaWash + vec3(0.86, 1.0, 0.98) * beams * 0.88;
+    float cover = clamp(pow(peak, 0.72) * 0.96 + env * 0.18, 0.0, 0.985);
+    vec3 outCol = mix(col, plasmaFull, cover);
+    fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+    return;
+`,
+  29: `
+    // Mode 29: rztrc V2 Horizontal White + Peach-Amber + Mint Razor Laser Streak Whip (5.00s & 18.60s, ORIG 04.94s -> 05.02s)
+    float peak = sin(u_progress * 3.14159265);
+    vec2 dir = normalize(vec2(1.0, 0.03));
+    vec3 fromBlur = vec3(0.0);
+    vec3 toBlur = vec3(0.0);
+    float span = 0.05 + pow(peak, 0.85) * 0.16;
+    for (int i = 0; i < 12; i++) {
+      float fi = (float(i) / 11.0) - 0.5;
+      fromBlur += sampleFrom(mirrorUV(uv + dir * (fi * span + pow(u_progress, 1.6) * 0.22))).rgb;
+      toBlur += sampleTo(mirrorUV(uv + dir * (fi * span * 0.8 - pow(1.0 - u_progress, 1.8) * 0.18))).rgb;
+    }
+    fromBlur /= 12.0;
+    toBlur /= 12.0;
+    // Pre-cut crushes ambient background dark while glowing incoming Maomao green silhouette through center
+    float cutMix = smoothstep(0.24, 0.58, u_progress);
+    float preCrush = 1.0 - 0.58 * (1.0 - smoothstep(0.48, 0.78, u_progress)) * smoothstep(0.0, 0.22, u_progress);
+    vec3 base = mix(fromBlur * preCrush, toBlur, cutMix);
+
+    // 9 full-width razor horizontal anime laser streaks (white + warm peach-coral + emerald-mint)
+    float yf = uv.y - (uv.x - 0.5) * 0.032;
+    float w1 = exp(-abs(yf - 0.14) * 58.0) + exp(-abs(yf - 0.23) * 44.0);
+    float w2 = exp(-abs(yf - 0.44) * 62.0) + exp(-abs(yf - 0.53) * 74.0);
+    float w3 = exp(-abs(yf - 0.73) * 52.0) + exp(-abs(yf - 0.88) * 48.0);
+    float warm1 = exp(-abs(yf - 0.34) * 28.0) + exp(-abs(yf - 0.63) * 26.0);
+    float mint1 = exp(-abs(yf - 0.49) * 22.0) + exp(-abs(yf - 0.79) * 30.0);
+    float laserEnv = pow(peak, 0.68);
+    vec3 lasers =
+      vec3(1.0, 0.99, 0.98) * (w1 + w2 + w3) * 0.88 +
+      vec3(1.0, 0.54, 0.42) * warm1 * 0.46 +
+      vec3(0.32, 0.98, 0.84) * mint1 * 0.48;
+    vec3 outCol = base + lasers * laserEnv;
+    outCol = outCol / (1.0 + max(vec3(0.0), outCol - 0.90) * 1.25);
+    fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+    return;
+`,
+  30: `
+    // Mode 30: rztrc V2 Organic 3D Starburst Particle Streaks -> Volumetric Emerald God-Ray Face Emergence (11.63s & 25.23s)
+    vec2 center = vec2(0.5, 0.45);
+    vec2 c = uv - center;
+    vec2 ca = vec2(c.x * u_aspect, c.y);
+    float r = length(ca);
+    float ang = atan(ca.y, ca.x);
+
+    // Organic segmented 3D radial particle streaks flying outward toward camera (zero solid black vector cone!)
+    float spokes = 46.0;
+    float spokeIdx = floor((ang + 3.14159265) / 6.2831853 * spokes);
+    float spokeLocal = fract((ang + 3.14159265) / 6.2831853 * spokes) - 0.5;
+    float seed = hash11(spokeIdx * 17.31 + 3.7);
+    float seed2 = hash11(spokeIdx * 41.9 + 9.1);
+    float widthSharp = exp(-abs(spokeLocal) * (14.0 + seed2 * 16.0));
+    // Radial dash packet flying outward along r as u_progress advances
+    float packetPos = fract(seed + u_progress * (1.35 + seed2 * 0.85));
+    float packet = exp(-pow((r - packetPos * 0.95) / (0.11 + seed * 0.10), 2.0)) * smoothstep(0.04, 0.18, r);
+    // Secondary finer particle layer
+    float spokeIdxB = floor((ang + 3.14159265) / 6.2831853 * 78.0);
+    float spokeLocalB = fract((ang + 3.14159265) / 6.2831853 * 78.0) - 0.5;
+    float seedB = hash11(spokeIdxB * 29.7 + 1.3);
+    float packetB = exp(-pow((r - fract(seedB + u_progress * 1.7) * 1.05) / 0.09, 2.0)) * exp(-abs(spokeLocalB) * 20.0) * smoothstep(0.06, 0.22, r);
+
+    vec3 streakCol =
+      mix(vec3(0.28, 0.96, 0.86), vec3(0.95, 1.0, 1.0), seed2) * (widthSharp * packet * 1.35) +
+      vec3(0.56, 0.95, 1.0) * (packetB * 0.95);
+
+    if (u_progress < 0.50) {
+      // Pre-cut (ORIG 11.65s): outgoing starry blue dome stays visible underneath flying 3D particle streaks!
+      float t = smoothstep(0.0, 1.0, u_progress / 0.50);
+      vec3 radAcc = vec3(0.0);
+      for (int i = 0; i < 8; i++) {
+        float fi = float(i) / 7.0;
+        vec2 fuv = mirrorUV(center + c * (1.0 - t * 0.22 * (0.5 + 0.5 * fi)));
+        radAcc += sampleFrom(fuv).rgb;
+      }
+      vec3 dome = (radAcc / 8.0) * mix(1.0, 0.72, t);
+      vec3 emeraldMist = vec3(0.06, 0.34, 0.36) * smoothstep(0.55, 0.05, r) * pow(t, 1.4) * 0.55;
+      vec3 outCol = dome + emeraldMist + streakCol * smoothstep(0.05, 0.75, t);
+      fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+      return;
+    } else {
+      // Post-cut (ORIG 25.60s -> 12.10s): Maomao face emerges smoothly (scale 0.42 -> 1.0) inside intense emerald radial god-rays!
+      float t = (u_progress - 0.50) / 0.50;
+      float ease = smoothstep(0.0, 1.0, t);
+      float faceScale = mix(0.42, 1.0, pow(ease, 0.85));
+      vec2 tuv = center + c / faceScale;
+      vec3 faceCol = sampleTo(tuv).rgb;
+
+      // Soft feathered portrait vignette expanding to full-frame by t=1.0
+      vec2 oval = (tuv - vec2(0.5, 0.46)) * vec2(1.25, 1.05);
+      float portraitMask = mix(smoothstep(0.48, 0.18, length(oval)), 1.0, smoothstep(0.45, 0.98, t));
+
+      // Volumetric emerald-mint god-ray backdrop behind emerging portrait
+      float rayWave = 0.55 + 0.45 * sin(ang * 16.0 - u_progress * 6.0) * cos(ang * 9.0 + 1.4);
+      vec3 emeraldBg =
+        vec3(0.02, 0.09, 0.10) +
+        vec3(0.16, 0.76, 0.68) * exp(-r * 2.1) * (0.75 + 0.45 * rayWave) +
+        vec3(0.62, 1.0, 0.94) * exp(-r * 4.5) * 0.55;
+
+      vec3 comp = mix(emeraldBg, faceCol, portraitMask * smoothstep(0.0, 0.16, t));
+      float rayFade = 1.0 - smoothstep(0.55, 1.0, t) * 0.78;
+      comp += streakCol * rayFade * 1.15;
+      comp += vec3(0.28, 0.92, 0.82) * rayWave * exp(-r * 2.4) * (1.0 - ease) * 0.42;
+      fragColor = vec4(clamp(comp, 0.0, 1.0), 1.0);
+      return;
+    }
+`,
+  31: `
+    // Mode 31: rztrc V2 Deep Midnight-Black + Royal-Cobalt Bokeh Defocus Dip (6.03s & 19.63s, ORIG 05.98s)
+    float peak = sin(u_progress * 3.14159265);
+    float blurR = pow(peak, 1.15) * 0.028;
+    vec2 c = uv - 0.5;
+    if (u_progress < 0.5) {
+      float t = smoothstep(0.0, 1.0, u_progress * 2.0);
+      vec3 accA = vec3(0.0);
+      for (int i = 0; i < 16; i++) {
+        float ang = float(i) * 0.392699;
+        float ring = i < 8 ? 0.52 : 1.0;
+        vec2 off = vec2(cos(ang), sin(ang)) * blurR * ring * vec2(1.0 / u_aspect, 1.0);
+        accA += sampleFrom(mirrorUV(uv + off)).rgb;
+      }
+      vec3 blurred = accA / 16.0;
+      float luma = dot(blurred, vec3(0.2126, 0.7152, 0.0722));
+      float crush = smoothstep(0.08, 0.68, t);
+      vec3 cobaltBokeh = vec3(0.002, 0.004, 0.014) + vec3(0.04, 0.14, 0.62) * smoothstep(0.24, 0.72, luma) * smoothstep(0.20, 0.96, uv.y);
+      vec3 col = mix(blurred * (1.0 - crush * 0.92), cobaltBokeh, crush);
+      fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      return;
+    } else {
+      float t = smoothstep(0.0, 1.0, (u_progress - 0.5) * 2.0);
+      vec3 accB = vec3(0.0);
+      float postBlur = blurR * (1.0 - t);
+      for (int i = 0; i < 12; i++) {
+        float ang = float(i) * 0.523598;
+        vec2 off = vec2(cos(ang), sin(ang)) * postBlur * vec2(1.0 / u_aspect, 1.0);
+        accB += sampleTo(mirrorUV(uv + off)).rgb;
+      }
+      vec3 col = (accB / 12.0) * mix(0.35, 1.0, smoothstep(0.0, 0.65, t));
+      fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      return;
+    }
+`,
+  32: `
+    float e = smoothstep(0.0, 1.0, u_progress);
+    float env = sin(u_progress * 3.14159265);
+    vec2 asp = vec2(u_aspect, 1.0);
+    float f = 0.004 + u_feather * 0.075;
+    float off = u_prism * 0.022;
+    vec2 dir = vec2(cos(u_angle), sin(u_angle));
+    vec2 duv = dir / asp;
+    vec2 q0 = (uv - 0.5) * asp;
+    float ext = 0.5 * (u_aspect * abs(dir.x) + abs(dir.y));
+    float rmax = length(max(u_center, 1.0 - u_center) * asp);
+    vec3 col;
+
+    // Iris dive: camera dives into the focal point while the next shot opens from it
+    float r = mix(-f - off - 0.004, rmax + f + off + 0.004, e);
+    float d = length((uv - u_center) * asp) - r;
+    vec3 a = radialFrom(u_center + (uv - u_center) / (1.0 + 1.3 * e), u_center, 0.2 * env);
+    vec3 b = radialTo(u_center + (uv - u_center) * mix(0.68, 1.0, e), u_center, 0.2 * (1.0 - e));
+    a *= 1.0 - 0.35 * exp(-max(d, 0.0) * 9.0) * env;
+    col = prismMatte(a, b, d, f, off, env);
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+`,
+  33: `
+    float e = smoothstep(0.0, 1.0, u_progress);
+    float env = sin(u_progress * 3.14159265);
+    vec2 asp = vec2(u_aspect, 1.0);
+    float f = 0.004 + u_feather * 0.075;
+    float off = u_prism * 0.022;
+    vec2 dir = vec2(cos(u_angle), sin(u_angle));
+    vec2 duv = dir / asp;
+    vec2 q0 = (uv - 0.5) * asp;
+    float ext = 0.5 * (u_aspect * abs(dir.x) + abs(dir.y));
+    float rmax = length(max(u_center, 1.0 - u_center) * asp);
+    vec3 col;
+
+    // Slash wipe: angled blade, both shots travelling with it
+    float pos = mix(-ext - f - off - 0.01, ext + f + off + 0.01, e);
+    float d = dot(q0, dir) - pos;
+    vec3 a = dirFrom(uv - duv * (0.16 * e), duv * (0.085 * env));
+    vec3 b = dirTo(0.5 + (uv - 0.5) * mix(0.86, 1.0, e) + duv * (0.2 * (1.0 - e)), duv * (0.085 * env));
+    a *= 1.0 - 0.45 * exp(-max(d, 0.0) * 12.0) * env;
+    col = prismMatte(a, b, d, f * 0.5, off, env);
+    float blade = exp(-abs(d) * 240.0) + 0.5 * exp(-abs(d - 0.055) * 420.0);
+    col = 1.0 - (1.0 - col) * (1.0 - vec3(0.92, 0.97, 1.0) * blade * env * 0.85);
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+`,
+  34: `
+    float e = smoothstep(0.0, 1.0, u_progress);
+    float env = sin(u_progress * 3.14159265);
+    vec2 asp = vec2(u_aspect, 1.0);
+    float f = 0.004 + u_feather * 0.075;
+    float off = u_prism * 0.022;
+    vec2 dir = vec2(cos(u_angle), sin(u_angle));
+    vec2 duv = dir / asp;
+    vec2 q0 = (uv - 0.5) * asp;
+    float ext = 0.5 * (u_aspect * abs(dir.x) + abs(dir.y));
+    float rmax = length(max(u_center, 1.0 - u_center) * asp);
+    vec3 col;
+
+    // Bezier path reveal: the shape grows and unwinds
+    float sc = max(0.001, u_pathScale * pow(e, 1.5));
+    float th = (1.0 - e) * -0.5;
+    vec2 q = uv * asp - u_pathCenter;
+    q = vec2(q.x * cos(th) + q.y * sin(th), -q.x * sin(th) + q.y * cos(th));
+    float d = sdPath(q / sc) * sc;
+    vec2 c = u_pathCenter / asp;
+    vec3 a = radialFrom(c + (uv - c) / (1.0 + 0.22 * e), c, 0.1 * env);
+    vec3 b = radialTo(c + (uv - c) * mix(0.74, 1.0, e), c, 0.16 * (1.0 - e));
+    a *= 1.0 - 0.45 * exp(-max(d, 0.0) * 14.0) * env;
+    col = prismMatte(a, b, d, f, off, env);
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+`,
+  35: `
+    // Luma matte: outgoing highlights ignite, glow and clear to the next shot
+    float e = smoothstep(0.0, 1.0, u_progress);
+    vec2 asp = vec2(u_aspect, 1.0);
+    float rmax = length(max(u_center, 1.0 - u_center) * asp);
+    const vec3 W = vec3(0.2126, 0.7152, 0.0722);
+
+    // Frame statistics from a coarse grid: luma range to normalise the threshold, highlight tint for the glow
+    float lumaLo = 1.0;
+    float lumaHi = 0.0;
+    vec3 hiSum = vec3(0.0);
+    float hiWeight = 1e-4;
+    for (int i = 0; i < 24; i++) {
+      vec2 g = (vec2(float(i - (i / 6) * 6), float(i / 6)) + 0.5) / vec2(6.0, 4.0);
+      vec3 c = sampleFrom(g).rgb;
+      float l = dot(c, W);
+      lumaLo = min(lumaLo, l);
+      lumaHi = max(lumaHi, l);
+      float w = l * l * l * l;
+      hiSum += c * w;
+      hiWeight += w;
+    }
+    vec3 hiTint = hiSum / hiWeight;
+    hiTint /= max(max(hiTint.r, max(hiTint.g, hiTint.b)), 1e-3);
+
+    vec2 fuv = u_center + (uv - u_center) / (1.0 + 0.22 * e);
+    vec3 soft = sampleFrom(fuv).rgb;
+    for (int i = 0; i < 16; i++) {
+      float an = float(i) * 0.785398;
+      soft += sampleFrom(fuv + vec2(cos(an), sin(an)) / asp * (i < 8 ? 0.016 : 0.036)).rgb;
+    }
+    soft /= 17.0;
+    float level = clamp((dot(soft, W) - lumaLo) / max(lumaHi - lumaLo, 0.12), 0.0, 1.0);
+    float key = mix(level, 1.0 - length((uv - u_center) * asp) / rmax, 0.3);
+
+    float fl = 0.08 + u_feather * 0.2;
+    float lo = u_prism * 0.018;
+    float th = mix(1.0 + fl + lo, -fl - lo, smoothstep(0.14, 0.62, u_progress));
+    vec3 m = smoothstep(vec3(th - fl), vec3(th + fl), key + vec3(lo, 0.0, -lo));
+    m = max(m, vec3(smoothstep(0.48, 0.62, u_progress))); // whatever is left clears evenly
+
+    float glow = smoothstep(0.04, 0.3, u_progress) * (1.0 - smoothstep(0.46, 0.66, u_progress));
+    vec3 a = radialFrom(fuv, u_center, 0.12 * glow);
+    a = 1.0 - (1.0 - a) * (1.0 - a * smoothstep(0.45, 1.0, level) * glow * 0.7);
+    vec3 b = dirTo(u_center + (uv - u_center) * mix(0.86, 1.0, e), vec2(cos(u_angle), sin(u_angle)) / asp * (0.08 * (1.0 - e)));
+    vec3 col = mix(a, b, m);
+
+    // Edge glow tinted by the outgoing highlights (local colour where it is bright enough)
+    vec3 local = soft / max(max(soft.r, max(soft.g, soft.b)), 1e-3);
+    vec3 tint = mix(hiTint, local, smoothstep(0.35, 0.8, dot(soft, W)));
+    float burn = exp(-pow((key - th) / (fl * 0.8), 2.0));
+    // flat shadows carry no light of their own, so they get no wash
+    float emit = smoothstep(0.12, 0.7, level) * smoothstep(0.04, 0.3, dot(soft, W));
+    vec3 light = mix(tint, vec3(1.0), 0.25) * emit * (burn * 0.85 + 0.15 * smoothstep(0.5, 1.0, level)) * glow;
+    col = 1.0 - (1.0 - col) * (1.0 - clamp(light, 0.0, 1.0));
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+`,
+  36: `
+    // Foreground wipe: one large, close, out-of-focus object crosses the lens and hides the cut
+    float e = mix(u_progress, smoothstep(0.0, 1.0, u_progress), 0.4);
+    float env = sin(u_progress * 3.14159265);
+    vec2 asp = vec2(u_aspect, 1.0);
+    vec2 dir = vec2(cos(u_angle), sin(u_angle));
+    vec2 nrm = vec2(-dir.y, dir.x);
+    vec2 duv = dir / asp;
+    vec2 q0 = (uv - 0.5) * asp;
+    float s = dot(q0, dir);
+    float tc = dot(q0, nrm);
+    float ext = 0.5 * (u_aspect * abs(dir.x) + abs(dir.y));
+    float pext = 0.5 * (u_aspect * abs(dir.y) + abs(dir.x));
+
+    // Silhouette: a rounded mass big enough to cover the frame, plus a bulge on its leading side
+    vec2 radii = vec2(ext * 1.2 + 0.1, pext * 2.3);
+    float travel = ext + radii.x * 1.12 + 0.2;
+    float x0 = mix(-travel, travel, e);
+    vec2 q = vec2(s - x0, tc);
+    float f = 0.025 + u_feather * 0.11;
+    float off = u_prism * 0.014;
+    float smear = 0.15 * env;
+    vec3 cov = vec3(0.0);
+    for (int i = 0; i < TAPS; i++) {
+      vec2 k = q + vec2(smear * (float(i) / float(TAPS - 1) - 0.5), 0.0);
+      vec2 n = k / radii;
+      float th = atan(n.y, n.x);
+      float wob = 1.0 + 0.05 * sin(2.0 * th + 1.0) + 0.035 * sin(3.0 * th + 4.0) + 0.016 * sin(7.0 * th + 2.0);
+      float body = (length(n) / wob - 1.0) * min(radii.x, radii.y);
+      float head = length(k - vec2(radii.x * 0.86, -pext * 0.42)) - pext * 0.55;
+      float h = clamp(0.5 + 0.5 * (body - head) / 0.22, 0.0, 1.0);
+      float d = mix(body, head, h) - 0.22 * h * (1.0 - h);
+      cov += 1.0 - smoothstep(vec3(-f), vec3(f), vec3(d - off, d, d + off));
+    }
+    cov /= float(TAPS);
+
+    // The clip drifts the same way far more slowly than the object: parallax
+    vec3 a = dirFrom(uv - duv * (0.09 * e), duv * (0.05 * env));
+    vec3 b = dirTo(0.5 + (uv - 0.5) * mix(0.9, 1.0, e) + duv * (0.09 * (1.0 - e)), duv * (0.05 * env));
+    vec3 behind = mix(a, b, smoothstep(0.04, -0.04, q.x));
+
+    // Defocused surface: scene colour bled into a deep tone, soft form light and motion streaks
+    vec3 ambient = vec3(0.0);
+    for (int i = 0; i < 6; i++) {
+      vec2 g = vec2(0.17 + 0.33 * float(i - (i / 3) * 3), 0.3 + 0.4 * float(i / 3));
+      ambient += u_progress < 0.5 ? sampleFrom(g).rgb : sampleTo(g).rgb;
+    }
+    ambient /= 6.0;
+    vec2 n = q / radii;
+    vec2 k1 = n - vec2(0.3, -0.18);
+    vec2 k2 = n - vec2(-0.5, 0.22);
+    float sheen = exp(-dot(k1 * vec2(2.4, 3.2), k1 * vec2(2.4, 3.2))) + 0.7 * exp(-dot(k2 * vec2(3.0, 4.0), k2 * vec2(3.0, 4.0)));
+    float streak = sin(tc * 17.0 + 2.0 * sin(n.x * 4.0 + tc * 5.0)) * 0.6 + sin(tc * 41.0 + n.x * 3.0) * 0.4;
+    vec3 surface = vec3(0.035, 0.042, 0.064) + ambient * 0.16
+      + (ambient * 0.55 + vec3(0.12, 0.145, 0.21)) * sheen
+      + (ambient * 0.045 + vec3(0.011)) * streak;
+    vec3 col = mix(behind, max(surface, vec3(0.0)), cov);
+
+    // Faint rim light wrapping the edge keeps the shape readable over dark shots
+    float rim = cov.g * (1.0 - cov.g) * 4.0;
+    vec3 rimColor = mix(vec3(0.55, 0.68, 0.9), vec3(1.0), 0.25) * (0.2 + 0.12 * sin(tc * 3.0 + 1.0));
+    col = 1.0 - (1.0 - col) * (1.0 - rimColor * rim * min(1.0, env * 1.6));
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+`,
+};
+
+export function transitionFragSource(mode: number): string {
+  const body = TRANSITION_MODES[mode];
+  if (body === undefined) throw new Error(`No transition shader for mode ${mode}`);
+  const used: string[] = [];
+  let code = body;
+  // walk dependants first so a helper pulls in what it calls
+  for (let i = TRANSITION_HELPERS.length - 1; i >= 0; i--) {
+    const [name, source] = TRANSITION_HELPERS[i];
+    if (new RegExp(`\\b${name}\\(`).test(code)) {
+      used.unshift(source);
+      code += source;
+    }
+  }
+  return `${TRANSITION_HEADER}
+${used.join("\n\n")}
+
+void main() {
+  vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
+${body}
 }
 `;
+}
 
 export const COLOR_GRADE_MEGA_FRAG = `#version 300 es
 precision highp float;
@@ -802,7 +1324,7 @@ float hashNoise(vec2 uv, float seed) {
 }
 
 void main() {
-  vec4 orig = texture(u_inputTex, v_uv);
+  vec4 orig = textureLod(u_inputTex, v_uv, 0.0);
 
   if (u_compareSplitX >= 0.0 && v_uv.x < u_compareSplitX) {
     fragColor = orig;
@@ -858,8 +1380,9 @@ void main() {
   }
 
   if (u_lutIntensity > 0.001) {
-    vec3 lutCoord = (col * 16.0 + 0.5) / 17.0;
-    col = mix(col, texture(u_lutTex, lutCoord).rgb, u_lutIntensity);
+    float lutN = float(textureSize(u_lutTex, 0).x);
+    vec3 lutCoord = (col * (lutN - 1.0) + 0.5) / lutN;
+    col = mix(col, textureLod(u_lutTex, lutCoord, 0.0).rgb, u_lutIntensity);
   }
 
   if (u_fade > 0.001) {
@@ -873,7 +1396,9 @@ void main() {
 
   if (u_grain > 0.001) {
     float n = hashNoise(v_uv, u_time);
-    float midWeight = 1.0 - abs(dot(col, LUMA_W) - 0.5) * 1.1;
+    float gl = dot(col, LUMA_W);
+    // fades out at the floor so grain never lifts true black
+    float midWeight = (1.0 - abs(gl - 0.5) * 1.1) * smoothstep(0.0, 0.08, gl);
     col = clamp(col + n * u_grain * 0.24 * midWeight, 0.0, 1.0);
   }
 
@@ -892,41 +1417,36 @@ void main() {
 }
 `;
 
-/** 18 Real-Time CapCut-Class Modular Ping-Pong Visual Effect Shaders */
-export const EFFECT_PASS_FRAG = `#version 300 es
+const EFFECT_HEADER = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 out vec4 fragColor;
 
 uniform sampler2D u_inputTex;
-// 0=crt-scan, 1=vhs-tape, 2=beat-zoom, 3=halation-bloom, 4=camera-shake, 5=glitch-shift,
-// 6=rgb-prism, 7=lens-blur, 8=pixel-mosaic, 9=flash-strobe, 10=neon-edge, 11=mirror-split,
-// 12=fisheye-lens, 13=old-film, 14=thermal-vision, 15=comic-halftone, 16=water-ripple, 17=radial-blur,
-// 18=deep-glow, 19=optics-warp, 20=s-shake
-uniform int u_effectKind;
 uniform float u_intensity;
 uniform float u_speed;
 uniform float u_time;
 uniform float u_beatPulse;
+uniform int u_beatReactive;
+uniform float u_fxPhase; // 0..1 through the effect instance
 uniform vec2 u_resolution;
+`;
 
-float hash12(vec2 p) {
+const EFFECT_HELPERS: [string, string][] = [
+  ["hash12", `float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
-}
-
-vec2 mirrorUVFx(vec2 uv) {
+}`],
+  ["mirrorUVFx", `vec2 mirrorUVFx(vec2 uv) {
   vec2 m = mod(uv, 2.0);
   return mix(m, 2.0 - m, step(1.0, m));
-}
+}`],
+];
 
-void main() {
-  float amt = clamp(u_intensity * (1.0 + u_beatPulse * 0.85), 0.0, 1.85);
-  vec2 uv = v_uv;
-  vec2 px = 1.0 / max(u_resolution, vec2(1.0));
-
-  if (u_effectKind == 0) {
+/** Modular ping-pong visual effects, keyed by the compositor's EFFECT_CODE table */
+const EFFECT_BODIES: Record<number, string> = {
+  0: `
     // 0: CRT TV Scan
     vec2 cc = uv - 0.5;
     vec2 warped = 0.5 + cc * (1.0 + dot(cc, cc) * 0.18 * amt);
@@ -936,18 +1456,17 @@ void main() {
     }
     float ca = 0.0045 * amt;
     vec3 col = vec3(
-      texture(u_inputTex, clamp(warped + vec2(ca, 0.0), 0.0, 1.0)).r,
-      texture(u_inputTex, warped).g,
-      texture(u_inputTex, clamp(warped - vec2(ca, 0.0), 0.0, 1.0)).b
+      textureLod(u_inputTex, clamp(warped + vec2(ca, 0.0), 0.0, 1.0), 0.0).r,
+      textureLod(u_inputTex, warped, 0.0).g,
+      textureLod(u_inputTex, clamp(warped - vec2(ca, 0.0), 0.0, 1.0), 0.0).b
     );
     float scan = 0.5 + 0.5 * sin(warped.y * u_resolution.y * 1.1 + u_time * u_speed * 8.0);
     col *= 1.0 - (0.22 * amt * scan);
     float bar = smoothstep(0.06, 0.0, abs(fract(warped.y - u_time * 0.22 * u_speed) - 0.5));
     fragColor = vec4(clamp(col + bar * 0.08 * amt, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 1) {
+`,
+  1: `
     // 1: 90s VHS Camcorder Tape
     float t = u_time * u_speed;
     float jitter = (hash12(vec2(floor(uv.y * 120.0), floor(t * 24.0))) - 0.5) * 0.008 * amt;
@@ -955,47 +1474,44 @@ void main() {
     float tear = trackBand * (hash12(vec2(uv.y * 60.0, t)) - 0.5) * 0.06 * amt;
     vec2 vuv = vec2(clamp(uv.x + jitter + tear, 0.0, 1.0), uv.y);
     float bleed = 0.007 * amt;
-    float r = texture(u_inputTex, clamp(vuv + vec2(bleed, 0.0), 0.0, 1.0)).r;
-    float g = texture(u_inputTex, vuv).g;
-    float b = texture(u_inputTex, clamp(vuv - vec2(bleed, 0.0), 0.0, 1.0)).b;
+    float r = textureLod(u_inputTex, clamp(vuv + vec2(bleed, 0.0), 0.0, 1.0), 0.0).r;
+    float g = textureLod(u_inputTex, vuv, 0.0).g;
+    float b = textureLod(u_inputTex, clamp(vuv - vec2(bleed, 0.0), 0.0, 1.0), 0.0).b;
     vec3 col = vec3(r, g, b);
     float staticSnow = (hash12(uv * 500.0 + t * 17.0) - 0.5) * (0.14 + 0.35 * trackBand) * amt;
     col = mix(col, vec3(dot(col, vec3(0.299, 0.587, 0.114))), 0.18 * amt);
     fragColor = vec4(clamp(col + staticSnow, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 2) {
+`,
+  2: `
     // 2: Beat Zoom Punch
     float zoom = 1.0 + (0.04 + 0.18 * u_beatPulse) * amt;
     vec2 c = (uv - 0.5) / zoom;
     vec2 zuv = 0.5 + c;
     float split = (0.002 + 0.015 * u_beatPulse) * amt;
     fragColor = vec4(
-      texture(u_inputTex, clamp(zuv + c * split * 3.0, 0.0, 1.0)).r,
-      texture(u_inputTex, clamp(zuv, 0.0, 1.0)).g,
-      texture(u_inputTex, clamp(zuv - c * split * 3.0, 0.0, 1.0)).b,
+      textureLod(u_inputTex, clamp(zuv + c * split * 3.0, 0.0, 1.0), 0.0).r,
+      textureLod(u_inputTex, clamp(zuv, 0.0, 1.0), 0.0).g,
+      textureLod(u_inputTex, clamp(zuv - c * split * 3.0, 0.0, 1.0), 0.0).b,
       1.0
     );
     return;
-  }
-
-  if (u_effectKind == 3) {
+`,
+  3: `
     // 3: 35mm Halation Bloom
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     vec3 glow = vec3(0.0);
     vec2 stepPx = px * (3.5 + 4.5 * amt);
     for (int x = -1; x <= 1; x++) {
       for (int y = -1; y <= 1; y++) {
-        vec3 s = texture(u_inputTex, clamp(uv + vec2(float(x), float(y)) * stepPx, 0.0, 1.0)).rgb;
+        vec3 s = textureLod(u_inputTex, clamp(uv + vec2(float(x), float(y)) * stepPx, 0.0, 1.0), 0.0).rgb;
         glow += s * smoothstep(0.56, 0.96, dot(s, vec3(0.299, 0.587, 0.114)));
       }
     }
     fragColor = vec4(clamp(base + (glow / 9.0) * vec3(1.18, 0.84, 0.72) * 0.95 * amt, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 4) {
+`,
+  4: `
     // 4: Handheld Camera Shake
     float t = u_time * (6.0 + u_speed * 8.0);
     float dx = (sin(t * 1.7) + 0.5 * cos(t * 3.1)) * 0.014 * amt;
@@ -1003,11 +1519,10 @@ void main() {
     float ang = sin(t * 1.1) * 0.028 * amt;
     mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
     vec2 suv = 0.5 + rot * ((uv - 0.5) * (1.0 - 0.06 * amt)) + vec2(dx, dy);
-    fragColor = texture(u_inputTex, clamp(suv, 0.0, 1.0));
+    fragColor = textureLod(u_inputTex, clamp(suv, 0.0, 1.0), 0.0);
     return;
-  }
-
-  if (u_effectKind == 5) {
+`,
+  5: `
     // 5: Glitch Slice Shift
     float stepT = floor(u_time * (8.0 + u_speed * 14.0));
     float row = floor(uv.y * 18.0);
@@ -1015,28 +1530,26 @@ void main() {
     float offset = (hash12(vec2(row + 7.1, stepT)) - 0.5) * 0.16 * amt * trigger;
     vec2 guv = vec2(fract(uv.x + offset), uv.y);
     fragColor = vec4(
-      texture(u_inputTex, vec2(fract(guv.x + 0.014 * amt * trigger), guv.y)).r,
-      texture(u_inputTex, guv).g,
-      texture(u_inputTex, vec2(fract(guv.x - 0.014 * amt * trigger), guv.y)).b,
+      textureLod(u_inputTex, vec2(fract(guv.x + 0.014 * amt * trigger), guv.y), 0.0).r,
+      textureLod(u_inputTex, guv, 0.0).g,
+      textureLod(u_inputTex, vec2(fract(guv.x - 0.014 * amt * trigger), guv.y), 0.0).b,
       1.0
     );
     return;
-  }
-
-  if (u_effectKind == 6) {
+`,
+  6: `
     // 6: RGB Lens Prism
     vec2 d = uv - 0.5;
     vec2 off = d * length(d) * 0.095 * amt;
     fragColor = vec4(
-      texture(u_inputTex, clamp(uv + off, 0.0, 1.0)).r,
-      texture(u_inputTex, uv).g,
-      texture(u_inputTex, clamp(uv - off, 0.0, 1.0)).b,
+      textureLod(u_inputTex, clamp(uv + off, 0.0, 1.0), 0.0).r,
+      textureLod(u_inputTex, uv, 0.0).g,
+      textureLod(u_inputTex, clamp(uv - off, 0.0, 1.0), 0.0).b,
       1.0
     );
     return;
-  }
-
-  if (u_effectKind == 7) {
+`,
+  7: `
     // 7: Soft Lens Blur (CapCut Diamond/Halo Blur)
     float radius = 2.0 + 10.0 * amt;
     vec3 acc = vec3(0.0);
@@ -1044,72 +1557,66 @@ void main() {
     for (int x = -2; x <= 2; x++) {
       for (int y = -2; y <= 2; y++) {
         float w = exp(-float(x * x + y * y) * 0.22);
-        acc += texture(u_inputTex, clamp(uv + vec2(float(x), float(y)) * px * radius, 0.0, 1.0)).rgb * w;
+        acc += textureLod(u_inputTex, clamp(uv + vec2(float(x), float(y)) * px * radius, 0.0, 1.0), 0.0).rgb * w;
         wSum += w;
       }
     }
     fragColor = vec4(acc / wSum, 1.0);
     return;
-  }
-
-  if (u_effectKind == 8) {
+`,
+  8: `
     // 8: Retro Pixel Mosaic
     float cells = mix(220.0, 26.0, clamp(amt * 0.8, 0.0, 1.0));
     vec2 aspect = vec2(cells, cells * (u_resolution.y / max(1.0, u_resolution.x)));
     vec2 puv = (floor(uv * aspect) + 0.5) / aspect;
-    fragColor = texture(u_inputTex, clamp(puv, 0.0, 1.0));
+    fragColor = textureLod(u_inputTex, clamp(puv, 0.0, 1.0), 0.0);
     return;
-  }
-
-  if (u_effectKind == 9) {
+`,
+  9: `
     // 9: Nightclub Strobe Flash
-    vec3 col = texture(u_inputTex, uv).rgb;
+    vec3 col = textureLod(u_inputTex, uv, 0.0).rgb;
     float pulse = max(u_beatPulse, pow(0.5 + 0.5 * sin(u_time * (6.0 + u_speed * 10.0)), 6.0));
     col = col * (1.0 + pulse * 0.9 * amt) + vec3(0.25, 0.23, 0.28) * pulse * amt;
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 10) {
+`,
+  10: `
     // 10: Neon Outline / Sobel Edge Glow
     vec2 s = px * 1.8;
-    float tl = dot(texture(u_inputTex, clamp(uv + vec2(-s.x, -s.y), 0.0, 1.0)).rgb, vec3(0.299, 0.587, 0.114));
-    float tr = dot(texture(u_inputTex, clamp(uv + vec2( s.x, -s.y), 0.0, 1.0)).rgb, vec3(0.299, 0.587, 0.114));
-    float bl = dot(texture(u_inputTex, clamp(uv + vec2(-s.x,  s.y), 0.0, 1.0)).rgb, vec3(0.299, 0.587, 0.114));
-    float br = dot(texture(u_inputTex, clamp(uv + vec2( s.x,  s.y), 0.0, 1.0)).rgb, vec3(0.299, 0.587, 0.114));
+    float tl = dot(textureLod(u_inputTex, clamp(uv + vec2(-s.x, -s.y), 0.0, 1.0), 0.0).rgb, vec3(0.299, 0.587, 0.114));
+    float tr = dot(textureLod(u_inputTex, clamp(uv + vec2( s.x, -s.y), 0.0, 1.0), 0.0).rgb, vec3(0.299, 0.587, 0.114));
+    float bl = dot(textureLod(u_inputTex, clamp(uv + vec2(-s.x,  s.y), 0.0, 1.0), 0.0).rgb, vec3(0.299, 0.587, 0.114));
+    float br = dot(textureLod(u_inputTex, clamp(uv + vec2( s.x,  s.y), 0.0, 1.0), 0.0).rgb, vec3(0.299, 0.587, 0.114));
     float gx = -tl + tr - bl + br;
     float gy = -tl - tr + bl + br;
     float edge = clamp(length(vec2(gx, gy)) * 3.2, 0.0, 1.0);
     vec3 neon = mix(vec3(1.0, 0.12, 0.22), vec3(0.15, 0.92, 1.0), 0.5 + 0.5 * sin(u_time * u_speed * 2.5 + uv.x * 4.0));
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     fragColor = vec4(clamp(mix(base, base * 0.25 + neon * edge * 1.6, clamp(amt, 0.0, 1.0)), 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 11) {
+`,
+  11: `
     // 11: Mirror Split (4-Way Kaleidoscope)
     vec2 muv = abs(uv * 2.0 - 1.0);
     vec2 blended = mix(uv, muv, clamp(amt, 0.0, 1.0));
-    fragColor = texture(u_inputTex, clamp(blended, 0.0, 1.0));
+    fragColor = textureLod(u_inputTex, clamp(blended, 0.0, 1.0), 0.0);
     return;
-  }
-
-  if (u_effectKind == 12) {
+`,
+  12: `
     // 12: Fisheye Wide Angle
     vec2 d = uv - 0.5;
     float r = length(d);
     float power = 1.0 + 1.35 * amt;
     float nr = pow(min(1.0, r * 1.414), power) / 1.414;
     vec2 fuv = r > 1e-4 ? 0.5 + (d / r) * nr : uv;
-    fragColor = texture(u_inputTex, clamp(fuv, 0.0, 1.0));
+    fragColor = textureLod(u_inputTex, clamp(fuv, 0.0, 1.0), 0.0);
     return;
-  }
-
-  if (u_effectKind == 13) {
+`,
+  13: `
     // 13: Old Film Projector (sepia gate + flicker + vertical scratches)
     float t = u_time * u_speed;
     float flicker = 1.0 + (hash12(vec2(floor(t * 16.0), 3.1)) - 0.5) * 0.22 * amt;
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     float lum = dot(base, vec3(0.299, 0.587, 0.114));
     vec3 sepia = vec3(lum * 1.12, lum * 0.96, lum * 0.72);
     vec3 col = mix(base, sepia, clamp(amt * 0.85, 0.0, 1.0)) * flicker;
@@ -1120,11 +1627,10 @@ void main() {
     float vig = smoothstep(0.95, 0.35, length(uv - 0.5));
     fragColor = vec4(clamp(col * mix(1.0, vig, 0.55 * amt), 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 14) {
+`,
+  14: `
     // 14: Thermal Infrared Vision
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     float l = dot(base, vec3(0.299, 0.587, 0.114));
     vec3 therm =
       l < 0.33
@@ -1134,11 +1640,10 @@ void main() {
           : mix(vec3(1.0, 0.55, 0.05), vec3(1.0, 0.98, 0.82), (l - 0.66) * 3.0);
     fragColor = vec4(mix(base, therm, clamp(amt, 0.0, 1.0)), 1.0);
     return;
-  }
-
-  if (u_effectKind == 15) {
+`,
+  15: `
     // 15: Comic Halftone Dot Screen
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     float lum = dot(base, vec3(0.299, 0.587, 0.114));
     vec2 grid = uv * u_resolution / (5.0 + 6.0 * amt);
     vec2 cell = fract(grid) - 0.5;
@@ -1147,65 +1652,64 @@ void main() {
     vec3 comic = mix(poster * 0.25, poster * 1.15, dotMask);
     fragColor = vec4(clamp(mix(base, comic, clamp(amt, 0.0, 1.0)), 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 16) {
+`,
+  16: `
     // 16: Dreamy Water Ripple
     float t = u_time * (2.5 + u_speed * 3.5);
     vec2 ruv = uv + vec2(
       sin(uv.y * 24.0 + t) * 0.012 * amt,
       cos(uv.x * 18.0 + t * 0.85) * 0.012 * amt
     );
-    fragColor = texture(u_inputTex, clamp(ruv, 0.0, 1.0));
+    fragColor = textureLod(u_inputTex, clamp(ruv, 0.0, 1.0), 0.0);
     return;
-  }
-
-  if (u_effectKind == 17) {
+`,
+  17: `
     // 17: Radial Action Zoom Blur
     vec2 dir = (uv - 0.5) * 0.025 * amt;
     vec3 acc = vec3(0.0);
     for (int i = 0; i < 8; i++) {
       float f = float(i) / 7.0;
-      acc += texture(u_inputTex, clamp(uv - dir * f, 0.0, 1.0)).rgb;
+      acc += textureLod(u_inputTex, clamp(uv - dir * f, 0.0, 1.0), 0.0).rgb;
     }
     fragColor = vec4(acc / 8.0, 1.0);
     return;
-  }
-
-  if (u_effectKind == 18) {
-    // 18: Xenoz Deep Glow + Crisp Anime Ink Sharpen (Unsharp Mask + 2-Stage High-Threshold Exponential Bloom)
-    vec3 c0 = texture(u_inputTex, uv).rgb;
-    vec3 n1 = texture(u_inputTex, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb;
-    vec3 n2 = texture(u_inputTex, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb;
-    vec3 n3 = texture(u_inputTex, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb;
-    vec3 n4 = texture(u_inputTex, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb;
+`,
+  18: `
+    // 18: Deep Glow + anime ink sharpen (soft-knee highlight bloom on a jittered spiral disc)
+    vec3 c0 = textureLod(u_inputTex, uv, 0.0).rgb;
+    vec3 n1 = textureLod(u_inputTex, mirrorUVFx(uv + vec2(px.x, 0.0)), 0.0).rgb;
+    vec3 n2 = textureLod(u_inputTex, mirrorUVFx(uv - vec2(px.x, 0.0)), 0.0).rgb;
+    vec3 n3 = textureLod(u_inputTex, mirrorUVFx(uv + vec2(0.0, px.y)), 0.0).rgb;
+    vec3 n4 = textureLod(u_inputTex, mirrorUVFx(uv - vec2(0.0, px.y)), 0.0).rgb;
     vec3 sharp = clamp(c0 * 1.42 - (n1 + n2 + n3 + n4) * 0.105, 0.0, 1.0);
     vec3 base = mix(c0, sharp, clamp(0.45 * amt, 0.0, 0.85));
 
-    // Tight hot core bloom (radius ~8px) + wide atmospheric spill (radius ~36px) strictly above threshold 0.80 so porcelain skin never clips
-    vec3 tightGlow = vec3(0.0);
-    vec3 wideGlow = vec3(0.0);
-    vec2 rTight = px * (4.5 + 3.5 * amt);
-    vec2 rWide = px * (16.0 + 16.0 * amt);
-    for (int x = -1; x <= 1; x++) {
-      for (int y = -1; y <= 1; y++) {
-        vec2 off = vec2(float(x), float(y));
-        vec3 sT = texture(u_inputTex, clamp(uv + off * rTight, 0.0, 1.0)).rgb;
-        vec3 sW = texture(u_inputTex, clamp(uv + off * rWide, 0.0, 1.0)).rgb;
-        float wT = smoothstep(0.80, 0.98, dot(sT, vec3(0.2126, 0.7152, 0.0722)));
-        float wW = smoothstep(0.78, 0.98, dot(sW, vec3(0.2126, 0.7152, 0.0722)));
-        tightGlow += sT * wT;
-        wideGlow += sW * wW;
-      }
+    const int N = 64;
+    const float THRESH = 0.82;
+    const float KNEE = 0.1;
+    float radius = u_resolution.y * (0.032 + 0.028 * amt);
+    // per-pixel rotation turns ghost copies of small highlights into fine dither
+    float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec3 glow = vec3(0.0);
+    float wSum = 0.0;
+    for (int i = 0; i < N; i++) {
+      float k = (float(i) + jit) / float(N);
+      float an = float(i) * 2.399963 + jit * 6.2831853;
+      vec2 off = vec2(cos(an), sin(an)) * sqrt(k) * radius * px;
+      vec3 s = textureLod(u_inputTex, mirrorUVFx(uv + off), 0.0).rgb;
+      float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
+      float soft = clamp(l - THRESH + KNEE, 0.0, 2.0 * KNEE);
+      float contrib = max(soft * soft / (4.0 * KNEE), l - THRESH) / max(l, 1e-4);
+      float w = exp(-k * 2.2);
+      glow += s * contrib * w * mix(vec3(1.0), vec3(0.78, 0.98, 1.16), k);
+      wSum += w;
     }
-    vec3 glowCol = (tightGlow / 9.0) * 0.48 + (wideGlow / 9.0) * vec3(0.75, 0.98, 1.18) * 0.36;
-    vec3 outCol = base + glowCol * amt * (0.65 + 0.40 * u_beatPulse);
-    outCol = outCol / (1.0 + max(vec3(0.0), outCol - 0.88) * 1.45);
-    fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+    glow = clamp(glow / wSum * amt * (3.6 + 2.0 * u_beatPulse), 0.0, 1.0);
+    // screen blend: whites stay white, nothing clips past 1
+    fragColor = vec4(1.0 - (1.0 - base) * (1.0 - glow), 1.0);
     return;
-  }
-
-  if (u_effectKind == 19) {
+`,
+  19: `
     // 19: Xenoz Optics Compensation Warp + Edge Chromatic Aberration (Mirrored Motion Tile)
     vec2 c = uv - 0.5;
     float r2 = dot(c, c);
@@ -1213,34 +1717,39 @@ void main() {
     vec2 warped = 0.5 + c * (1.0 + k * r2) / (1.0 + k * 0.25);
     float ca = (0.004 + 0.018 * u_beatPulse) * amt;
     vec3 col = vec3(
-      texture(u_inputTex, mirrorUVFx(warped + c * ca)).r,
-      texture(u_inputTex, mirrorUVFx(warped)).g,
-      texture(u_inputTex, mirrorUVFx(warped - c * ca)).b
+      textureLod(u_inputTex, mirrorUVFx(warped + c * ca), 0.0).r,
+      textureLod(u_inputTex, mirrorUVFx(warped), 0.0).g,
+      textureLod(u_inputTex, mirrorUVFx(warped - c * ca), 0.0).b
     );
     fragColor = vec4(col, 1.0);
     return;
-  }
-
-  if (u_effectKind == 20) {
-    // 20: Xenoz S_Shake (Continuous Smooth Camera Drift + Punchy Beat Impulse with Mirrored Edges)
-    float t = u_time * (1.4 + u_speed * 1.1);
-    float driftX = sin(t * 1.3) * 0.007 * amt;
-    float driftY = cos(t * 0.95) * 0.006 * amt;
-    float driftAng = sin(t * 0.8) * 0.011 * amt;
-    float hitX = sin(u_time * 38.0) * 0.022 * u_beatPulse * amt;
-    float hitY = cos(u_time * 31.0) * 0.018 * u_beatPulse * amt;
-    float hitAng = sin(u_time * 24.0) * 0.032 * u_beatPulse * amt;
+`,
+  20: `
+    // 20: Xenoz S_Shake (smooth camera drift + damped beat punch, mirrored edges)
+    float k = clamp(u_intensity, 0.0, 1.85);
+    float t = u_time * min(1.4 + u_speed * 1.1, 8.0);
+    // Envelope of the decaying beat pulse: eases in (~70ms), then damps to rest
+    float bp = max(0.0, (u_beatPulse - 0.015) / 0.985);
+    float hit = 2.3 * pow(bp, 0.6) * (1.0 - pow(bp, 1.5));
+    float driftX = sin(t * 1.3) * 0.007 * k;
+    float driftY = cos(t * 0.95) * 0.006 * k;
+    float driftAng = sin(t * 0.8) * 0.011 * k;
+    // all components stay under 2.2 Hz (13.8 rad/s)
+    float hitX = sin(u_time * 13.2) * 0.02 * hit * k;
+    float hitY = cos(u_time * 11.0) * 0.016 * hit * k;
+    float hitAng = sin(u_time * 8.8) * 0.026 * hit * k;
     float ang = driftAng + hitAng;
     mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
-    float microZoom = 1.03 + 0.04 * sin(t * 0.5) + 0.06 * u_beatPulse * amt;
-    vec2 suv = 0.5 + rot * ((uv - 0.5) / microZoom) + vec2(driftX + hitX, driftY + hitY);
-    fragColor = texture(u_inputTex, mirrorUVFx(suv));
+    float aspect = u_resolution.x / max(1.0, u_resolution.y);
+    float microZoom = 1.03 + 0.02 * sin(t * 0.5) + 0.05 * hit * k;
+    vec2 c = (uv - 0.5) / microZoom * vec2(aspect, 1.0);
+    vec2 suv = 0.5 + rot * c / vec2(aspect, 1.0) + vec2(driftX + hitX, driftY + hitY);
+    fragColor = textureLod(u_inputTex, mirrorUVFx(suv), 0.0);
     return;
-  }
-
-  if (u_effectKind == 21) {
+`,
+  21: `
     // 21: Molob / Neptun Selective Emissive Glow (darkens ambient, makes high-chroma eyes & energy blaze)
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     float maxC = max(base.r, max(base.g, base.b));
     float minC = min(base.r, min(base.g, base.b));
     float sat = maxC > 0.001 ? (maxC - minC) / maxC : 0.0;
@@ -1250,7 +1759,7 @@ void main() {
     vec2 stepPx = px * (8.0 + 10.0 * amt);
     for (int x = -1; x <= 1; x++) {
       for (int y = -1; y <= 1; y++) {
-        vec3 s = texture(u_inputTex, clamp(uv + vec2(float(x), float(y)) * stepPx, 0.0, 1.0)).rgb;
+        vec3 s = textureLod(u_inputTex, clamp(uv + vec2(float(x), float(y)) * stepPx, 0.0, 1.0), 0.0).rgb;
         float sMax = max(s.r, max(s.g, s.b));
         float sSat = sMax > 0.001 ? (sMax - min(s.r, min(s.g, s.b))) / sMax : 0.0;
         float sw = smoothstep(0.38, 0.75, sSat) * smoothstep(0.28, 0.75, sMax);
@@ -1262,44 +1771,41 @@ void main() {
     darkened *= mix(1.0, vig, 0.45 * clamp(amt, 0.0, 1.0));
     fragColor = vec4(clamp(darkened + (glow / 9.0) * 1.35 * amt, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 22) {
+`,
+  22: `
     // 22: Xenoz Montagem / Molob Scale-Echo Ghost Trail
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     float sc = 1.12 + 0.14 * amt + 0.12 * u_beatPulse;
     vec2 c = uv - 0.5;
     vec2 g1 = mirrorUVFx(0.5 + c / sc + vec2(0.03 * amt, -0.015 * amt));
     vec2 g2 = mirrorUVFx(0.5 + c / (sc * 1.12) - vec2(0.03 * amt, 0.015 * amt));
-    vec3 echo1 = texture(u_inputTex, g1).rgb * vec3(0.45, 0.88, 1.25);
-    vec3 echo2 = texture(u_inputTex, g2).rgb * vec3(1.15, 0.35, 0.75);
+    vec3 echo1 = textureLod(u_inputTex, g1, 0.0).rgb * vec3(0.45, 0.88, 1.25);
+    vec3 echo2 = textureLod(u_inputTex, g2, 0.0).rgb * vec3(1.15, 0.35, 0.75);
     float alpha = clamp(0.28 * amt + 0.22 * u_beatPulse, 0.0, 0.55);
     vec3 blended = 1.0 - (1.0 - base) * (1.0 - (echo1 + echo2) * 0.5 * alpha);
     fragColor = vec4(clamp(blended, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 23) {
+`,
+  23: `
     // 23: Molob / Blubz Volumetric Radial God-Rays
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     vec2 delta = (uv - vec2(0.5, 0.48)) * (0.045 * amt);
     vec2 cur = uv;
     vec3 rays = vec3(0.0);
     float decay = 1.0;
     for (int i = 0; i < 12; i++) {
       cur -= delta;
-      vec3 s = texture(u_inputTex, clamp(cur, 0.0, 1.0)).rgb;
+      vec3 s = textureLod(u_inputTex, clamp(cur, 0.0, 1.0), 0.0).rgb;
       float w = smoothstep(0.58, 0.95, dot(s, vec3(0.2126, 0.7152, 0.0722)));
       rays += s * w * decay;
       decay *= 0.88;
     }
     fragColor = vec4(clamp(base + (rays / 8.0) * 0.95 * amt, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 24) {
+`,
+  24: `
     // 24: Neptun Saber Plasma Neon Top/Bottom Energy Border
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     float t = u_time * (2.5 + u_speed * 2.5);
     float waveTop = 0.025 + 0.014 * sin(uv.x * 22.0 + t * 1.8) + 0.008 * cos(uv.x * 47.0 - t * 2.9);
     float waveBot = 0.975 - 0.014 * sin(uv.x * 20.0 - t * 1.6) - 0.008 * cos(uv.x * 41.0 + t * 2.4);
@@ -1311,9 +1817,8 @@ void main() {
     vec3 plasma = vec3(0.85, 0.98, 1.0) * core * 1.6 + vec3(0.16, 0.56, 1.0) * halo * 1.1;
     fragColor = vec4(clamp(base + plasma * amt * (0.8 + 0.4 * u_beatPulse), 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 25) {
+`,
+  25: `
     // 25: Xenoz Montagem Mosaic Bass-Kick Glitch Blur
     float kick = clamp(0.25 * amt + 0.95 * u_beatPulse * amt, 0.0, 1.0);
     float cells = mix(360.0, 34.0, kick);
@@ -1322,15 +1827,14 @@ void main() {
     vec2 buv = mix(uv, muv, kick * 0.85);
     float smear = kick * 0.018;
     vec3 col = vec3(
-      texture(u_inputTex, mirrorUVFx(buv + vec2(smear, 0.0))).r,
-      texture(u_inputTex, mirrorUVFx(buv)).g,
-      texture(u_inputTex, mirrorUVFx(buv - vec2(smear, 0.0))).b
+      textureLod(u_inputTex, mirrorUVFx(buv + vec2(smear, 0.0)), 0.0).r,
+      textureLod(u_inputTex, mirrorUVFx(buv), 0.0).g,
+      textureLod(u_inputTex, mirrorUVFx(buv - vec2(smear, 0.0)), 0.0).b
     );
     fragColor = vec4(col, 1.0);
     return;
-  }
-
-  if (u_effectKind == 26) {
+`,
+  26: `
     // 26: script Shattered Glass Spiderweb Refraction (procedural Voronoi-like radial shards + specular seams)
     vec2 c = uv - 0.5;
     float ang = atan(c.y, c.x);
@@ -1345,39 +1849,37 @@ void main() {
     vec2 ruv = mirrorUVFx(uv + shardOffset * smoothstep(0.04, 0.25, rad));
     float ca = 0.008 * amt;
     vec3 col = vec3(
-      texture(u_inputTex, mirrorUVFx(ruv + vec2(ca, 0.0))).r,
-      texture(u_inputTex, ruv).g,
-      texture(u_inputTex, mirrorUVFx(ruv - vec2(ca, 0.0))).b
+      textureLod(u_inputTex, mirrorUVFx(ruv + vec2(ca, 0.0)), 0.0).r,
+      textureLod(u_inputTex, ruv, 0.0).g,
+      textureLod(u_inputTex, mirrorUVFx(ruv - vec2(ca, 0.0)), 0.0).b
     );
     // Dark fracture core + crisp white glass glint
     col = mix(col, vec3(0.04, 0.06, 0.09), crack * 0.72 * clamp(amt, 0.0, 1.0));
     col += vec3(0.82, 0.96, 1.0) * pow(crack, 3.0) * 0.75 * amt;
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 27) {
+`,
+  27: `
     // 27: script / Zyper Dynamic Curved Barrel-Arc Cinema Letterbox Matte
     vec2 c = uv - 0.5;
     float curve = 0.075 * amt * (c.x * c.x * 4.0);
     float barH = 0.095 * clamp(amt, 0.0, 1.35) + curve;
     float inside = smoothstep(barH, barH + 0.006, uv.y) * smoothstep(barH, barH + 0.006, 1.0 - uv.y);
     vec2 bUv = 0.5 + c * (1.0 + 0.08 * amt * dot(c, c));
-    vec3 col = texture(u_inputTex, clamp(bUv, 0.0, 1.0)).rgb;
+    vec3 col = textureLod(u_inputTex, clamp(bUv, 0.0, 1.0), 0.0).rgb;
     float vig = smoothstep(0.95, 0.35, length(c));
     col *= mix(1.0, vig, 0.25 * clamp(amt, 0.0, 1.0));
     fragColor = vec4(col * inside, 1.0);
     return;
-  }
-
-  if (u_effectKind == 28) {
+`,
+  28: `
     // 28: rztrc Pop-Editorial Luminance-Masked Halftone Glow (strict 0.78+ specular threshold to preserve skin tone)
-    vec3 base = texture(u_inputTex, uv).rgb;
+    vec3 base = textureLod(u_inputTex, uv, 0.0).rgb;
     vec3 glow = vec3(0.0);
     vec2 stepPx = px * (8.0 + 8.0 * amt);
     for (int x = -1; x <= 1; x++) {
       for (int y = -1; y <= 1; y++) {
-        vec3 s = texture(u_inputTex, clamp(uv + vec2(float(x), float(y)) * stepPx, 0.0, 1.0)).rgb;
+        vec3 s = textureLod(u_inputTex, clamp(uv + vec2(float(x), float(y)) * stepPx, 0.0, 1.0), 0.0).rgb;
         glow += s * smoothstep(0.78, 0.98, dot(s, vec3(0.2126, 0.7152, 0.0722)));
       }
     }
@@ -1390,9 +1892,8 @@ void main() {
     outCol = outCol / (1.0 + max(vec3(0.0), outCol - 0.90) * 1.35);
     fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 29) {
+`,
+  29: `
     // 29: rztrc 3D Floating Starfield Cards (u_intensity < 0.78 = 1 crisp panoramic card below "Retro"; >= 0.78 = 2 full-height dual-source stacked cards)
     float t = u_time * (0.75 + u_speed * 0.45);
     vec3 bg = mix(vec3(0.012, 0.028, 0.095), vec3(0.032, 0.075, 0.19), 1.0 - length(uv - 0.5));
@@ -1422,9 +1923,9 @@ void main() {
         vec2 sampleUv = vec2(boxUv.x, 0.14 + boxUv.y * 0.72);
         float ca = 0.002 + 0.003 * u_beatPulse;
         vec3 cardCol = vec3(
-          texture(u_inputTex, clamp(sampleUv + vec2(ca, 0.0), 0.0, 1.0)).r,
-          texture(u_inputTex, clamp(sampleUv, 0.0, 1.0)).g,
-          texture(u_inputTex, clamp(sampleUv - vec2(ca, 0.0), 0.0, 1.0)).b
+          textureLod(u_inputTex, clamp(sampleUv + vec2(ca, 0.0), 0.0, 1.0), 0.0).r,
+          textureLod(u_inputTex, clamp(sampleUv, 0.0, 1.0), 0.0).g,
+          textureLod(u_inputTex, clamp(sampleUv - vec2(ca, 0.0), 0.0, 1.0), 0.0).b
         );
         float border = smoothstep(-0.012, 0.0, dEdge);
         vec3 borderCol = mix(vec3(0.86, 0.98, 1.0), vec3(0.42, 0.96, 0.92), boxUv.x);
@@ -1447,9 +1948,9 @@ void main() {
             : vec2(boxUv.x, 0.005 + boxUv.y * 0.49);
           float ca = 0.002 + 0.004 * u_beatPulse;
           vec3 cardCol = vec3(
-            texture(u_inputTex, clamp(sampleUv + vec2(ca, 0.0), 0.0, 1.0)).r,
-            texture(u_inputTex, clamp(sampleUv, 0.0, 1.0)).g,
-            texture(u_inputTex, clamp(sampleUv - vec2(ca, 0.0), 0.0, 1.0)).b
+            textureLod(u_inputTex, clamp(sampleUv + vec2(ca, 0.0), 0.0, 1.0), 0.0).r,
+            textureLod(u_inputTex, clamp(sampleUv, 0.0, 1.0), 0.0).g,
+            textureLod(u_inputTex, clamp(sampleUv - vec2(ca, 0.0), 0.0, 1.0), 0.0).b
           );
           float border = smoothstep(-0.014, 0.0, dEdge);
           vec3 borderGlow = mix(vec3(0.82, 0.98, 1.0), vec3(1.0, 0.52, 0.82), boxUv.x);
@@ -1463,9 +1964,8 @@ void main() {
     }
     fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
     return;
-  }
-
-  if (u_effectKind == 30) {
+`,
+  30: `
     // 30: Gio AMV Alternating Warp Bend Shake (+15 -> -5 -> +5 -> -3 eased on troughs) + 110% Edge-Crop Transform
     float t = u_time * (2.6 + u_speed * 2.4);
     float rawWave = sin(t * 3.14159);
@@ -1476,11 +1976,10 @@ void main() {
     vec2 c = (uv - 0.5) * 0.909;
     float bendOffset = bend * (1.0 - 4.0 * c.y * c.y) * c.x + bend * 0.45 * (c.x * c.x - 0.25);
     vec2 wuv = mirrorUVFx(0.5 + c + vec2(bendOffset, bend * 0.35 * c.x * c.y));
-    fragColor = vec4(texture(u_inputTex, wuv).rgb, 1.0);
+    fragColor = vec4(textureLod(u_inputTex, wuv, 0.0).rgb, 1.0);
     return;
-  }
-
-  if (u_effectKind == 31) {
+`,
+  31: `
     // 31: Koki S_WarpPuddle Shake (Frequency = 1.0, decaying Amplitude -> 0 on beats, randomized Phase Start)
     float phaseSeed = floor(u_time * 1.5) * 2.17;
     float amp = (0.012 + 0.036 * u_beatPulse) * amt;
@@ -1490,10 +1989,10 @@ void main() {
     float wave = sin(r * 6.28318 - u_time * (3.5 + u_speed * 2.5) + phaseSeed);
     vec2 dir = r > 1e-4 ? c / r : vec2(1.0, 0.0);
     vec2 puv = mirrorUVFx(uv + dir * wave * amp * smoothstep(0.0, 0.35, r));
-    fragColor = vec4(texture(u_inputTex, puv).rgb, 1.0);
+    fragColor = vec4(textureLod(u_inputTex, puv, 0.0).rgb, 1.0);
     return;
-  }
-
+`,
+  32: `
   // 32: Gio AMV / Wizzy AE / Ryzen DFM 2D Adjustment-Layer Circular X/Y Shake + Damped Swing + Secondary Scale + Velocity Blur
   // Strictly 2D space (never 3D on shake adjustment layers!) with mirrored Motion Tile edges
   float omega = (2.1 + u_speed * 1.9) * 3.14159;
@@ -1515,8 +2014,122 @@ void main() {
   vec3 acc = vec3(0.0);
   for (int i = 0; i < 6; i++) {
     float f = (float(i) / 5.0) - 0.5;
-    acc += texture(u_inputTex, mirrorUVFx(baseUv + vel * f)).rgb;
+    acc += textureLod(u_inputTex, mirrorUVFx(baseUv + vel * f), 0.0).rgb;
   }
   fragColor = vec4(acc / 6.0, 1.0);
+`,
+  33: `
+    // 33: rztrc V2 Pitch-Dark Starfield Bokeh Void + True 3D Trapezoid Single Card (< 0.78) & Hinged Zooming Dual Split-Cards (>= 0.78)
+    // Note: in EFFECT_PASS_FRAG, uv.y = 0 is BOTTOM of screen and uv.y = 1 is TOP of screen!
+    vec3 bg = mix(vec3(0.010, 0.014, 0.026), vec3(0.020, 0.028, 0.048), smoothstep(0.0, 0.9, 1.0 - length(uv - 0.5)));
+
+    // Multi-scale soft circular out-of-focus bokeh stars matching ORIG 06.40s & 07.15s
+    for (int layer = 0; layer < 2; layer++) {
+      vec2 grid = layer == 0 ? vec2(30.0, 17.0) : vec2(58.0, 33.0);
+      vec2 cell = floor(uv * grid);
+      vec2 local = fract(uv * grid) - 0.5;
+      float seed = hash12(cell + float(layer) * 37.0);
+      float thresh = layer == 0 ? 0.90 : 0.945;
+      if (seed > thresh) {
+        vec2 jit = (vec2(hash12(cell + 4.1), hash12(cell + 9.7)) - 0.5) * 0.52;
+        float d = length(local - jit);
+        float rad = layer == 0 ? (0.14 + 0.10 * fract(seed * 31.0)) : 0.11;
+        float twk = 0.55 + 0.45 * sin(u_time * 3.2 + seed * 80.0);
+        bg += vec3(0.82, 0.90, 1.0) * smoothstep(rad, rad * 0.12, d) * twk * (layer == 0 ? 0.52 : 0.72);
+      }
+    }
+
+    vec3 outCol = bg;
+    if (u_intensity < 0.78) {
+      // Single panoramic 3D card below "Retro" (ORIG 06.40s & 20.05s):
+      // Backward-tilted trapezoid: bottom (uv.y=0.12) wider (halfW=0.415), top (uv.y=0.485) narrower (halfW=0.352)
+      float yMin = 0.12;
+      float yMax = 0.485;
+      float boxY = (uv.y - yMin) / (yMax - yMin);
+      float halfW = mix(0.415, 0.352, clamp(boxY, -0.2, 1.2));
+      float boxX = (uv.x - 0.5) / (halfW * 2.0) + 0.5;
+      float dEdge = max(max(-boxX, boxX - 1.0), max(-boxY, boxY - 1.0));
+      if (dEdge <= 0.0) {
+        vec2 sampleUv = vec2(boxX, 0.13 + boxY * 0.74);
+        vec3 cardCol = textureLod(u_inputTex, clamp(sampleUv, 0.0, 1.0), 0.0).rgb;
+        float border = max(
+          smoothstep(0.013, 0.0, min(boxX, 1.0 - boxX)),
+          smoothstep(0.022, 0.0, min(boxY, 1.0 - boxY))
+        );
+        vec3 borderCol = vec3(0.92, 0.99, 1.0);
+        outCol = mix(cardCol, borderCol, border * 0.95);
+      } else if (dEdge < 0.032) {
+        float halo = exp(-dEdge * 95.0);
+        outCol += vec3(0.52, 0.88, 1.0) * halo * 0.48;
+      }
+    } else {
+      // Dual split-cards (ORIG 07.15s -> 07.52s & 20.80s):
+      // Deterministic smooth zoom across [6.90s..7.62s] in both Pass 1 & Pass 2 + subtle -1.5 deg tilt + inward-hinged 3D trapezoid!
+      float passTime = mod(u_time, 13.6);
+      float cardProg = clamp((passTime - 6.90) / 0.72, 0.0, 1.0);
+      float zoomGrow = mix(0.94, 1.08, smoothstep(0.0, 1.0, cardProg));
+      vec2 c = (uv - 0.5) / zoomGrow;
+      float ang = -0.024; // subtle -1.4 deg tilt matching ORIG 07.15s
+      float ca = cos(ang);
+      float sa = sin(ang);
+      vec2 rc = vec2(c.x * 1.7778 * ca - c.y * sa, c.x * 1.7778 * sa + c.y * ca);
+      rc.x /= 1.7778;
+      vec2 puv = 0.5 + rc;
+
+      for (int panel = 0; panel < 2; panel++) {
+        // panel 0 = bottom card (courtyard), panel 1 = top card (Maomao singing lips)
+        float yMin = panel == 0 ? 0.065 : 0.505;
+        float yMax = panel == 0 ? 0.462 : 0.945;
+        float boxY = (puv.y - yMin) / (yMax - yMin);
+        // Top card tapers inward toward seam (top 0.395 -> bottom 0.362); bottom card flares outward from seam (bottom 0.388 <- top 0.362)
+        float halfW = panel == 1
+          ? mix(0.362, 0.395, clamp(boxY, -0.2, 1.2))
+          : mix(0.388, 0.362, clamp(boxY, -0.2, 1.2));
+        float boxX = (puv.x - 0.5) / (halfW * 2.0) + 0.5;
+        float dEdge = max(max(-boxX, boxX - 1.0), max(-boxY, boxY - 1.0));
+        if (dEdge <= 0.0) {
+          vec2 sampleUv = panel == 1
+            ? vec2(boxX, 0.505 + boxY * 0.49)
+            : vec2(boxX, 0.005 + boxY * 0.49);
+          vec3 cardCol = textureLod(u_inputTex, clamp(sampleUv, 0.0, 1.0), 0.0).rgb;
+          float border = max(
+            smoothstep(0.015, 0.0, min(boxX, 1.0 - boxX)),
+            smoothstep(0.024, 0.0, min(boxY, 1.0 - boxY))
+          );
+          vec3 borderGlow = mix(vec3(0.86, 1.0, 0.96), vec3(0.96, 1.0, 1.0), boxY);
+          outCol = mix(cardCol, borderGlow, border * 0.96);
+        } else if (dEdge < 0.032) {
+          float halo = exp(-dEdge * 90.0);
+          outCol += vec3(0.45, 0.96, 0.88) * halo * 0.46;
+        }
+      }
+    }
+    fragColor = vec4(clamp(outCol, 0.0, 1.0), 1.0);
+    return;
+`,
+  34: `
+    // 34: Beat Dip (rhythmic drop to true black, or one smooth dip across the effect)
+    float dip = u_beatReactive == 1
+      ? smoothstep(0.12, 0.5, u_beatPulse)
+      : smoothstep(0.0, 0.45, u_fxPhase) * (1.0 - smoothstep(0.55, 1.0, u_fxPhase));
+    float keep = 1.0 - dip * clamp(u_intensity * 1.25, 0.0, 1.0);
+    fragColor = vec4(textureLod(u_inputTex, uv, 0.0).rgb * keep, 1.0);
+    return;
+`,
+};
+
+export function effectFragSource(code: number): string {
+  const body = EFFECT_BODIES[code];
+  if (body === undefined) throw new Error(`No effect shader for code ${code}`);
+  const helpers = EFFECT_HELPERS.filter(([name]) => body.includes(`${name}(`)).map(([, source]) => source);
+  return `${EFFECT_HEADER}
+${helpers.join("\n\n")}
+
+void main() {
+  float amt = clamp(u_intensity * (1.0 + u_beatPulse * 0.85), 0.0, 1.85);
+  vec2 uv = v_uv;
+  vec2 px = 1.0 / max(u_resolution, vec2(1.0));
+${body}
 }
 `;
+}

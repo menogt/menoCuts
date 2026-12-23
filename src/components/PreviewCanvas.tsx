@@ -1,21 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { computeBeatPulse } from "@/engine/audioEngine";
-import { renderKineticCaptions, getDisplayFontFamily } from "@/engine/captions";
+import { getDisplayFontFamily } from "@/engine/captions";
 import { PingPongCompositor } from "@/engine/compositor";
-import { renderDemoScene } from "@/engine/demoFootage";
-import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop } from "@/engine/masking";
-import { evaluateMotionRig } from "@/engine/motionRig";
-import { evaluateSegmentTransform, evaluateSpeedCurve, renderStickers } from "@/engine/overlays";
-import {
-  formatTimecode,
-  US_PER_SEC,
-  type AspectRatio,
-  type DraftDocument,
-  type VideoSegment,
-} from "@/engine/types";
+import { formatTimecode, US_PER_SEC, type AspectRatio } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
+import {
+  composeFrame,
+  createScratchCanvases,
+  drawTopOverlay,
+  driveAsync,
+  driveSync,
+  planFrame,
+  primeUpcoming,
+  type FrameSettings,
+  type ScratchCanvases,
+} from "./frameRenderer";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
 
@@ -29,12 +29,7 @@ export function PreviewCanvas() {
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const exportCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const scratchToRef = useRef<HTMLCanvasElement | null>(null);
-  const scratchFromRef = useRef<HTMLCanvasElement | null>(null);
-  const captionScratchRef = useRef<HTMLCanvasElement | null>(null);
-  const matteScratchRef = useRef<HTMLCanvasElement | null>(null);
-  const cutoutScratchRef = useRef<HTMLCanvasElement | null>(null);
-  const alphaScratchRef = useRef<HTMLCanvasElement | null>(null);
+  const scratchRef = useRef<ScratchCanvases | null>(null);
   const compositorRef = useRef<PingPongCompositor | null>(null);
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
 
@@ -102,12 +97,7 @@ export function PreviewCanvas() {
       setWebglError(err instanceof Error ? err.message : "Failed to initialize WebGL2 compositor.");
     }
 
-    scratchToRef.current = document.createElement("canvas");
-    scratchFromRef.current = document.createElement("canvas");
-    captionScratchRef.current = document.createElement("canvas");
-    matteScratchRef.current = document.createElement("canvas");
-    cutoutScratchRef.current = document.createElement("canvas");
-    alphaScratchRef.current = document.createElement("canvas");
+    scratchRef.current = createScratchCanvases();
     exportCanvasRef.current = document.createElement("canvas");
     mediaRuntime.setCompositeCanvas(exportCanvasRef.current);
 
@@ -125,6 +115,14 @@ export function PreviewCanvas() {
     if (!comp) return;
     for (const lut of luts) comp.registerLut(lut);
   }, [luts]);
+
+  // Compile the draft's transition and effect shaders ahead of the playhead
+  useEffect(() => {
+    compositorRef.current?.prewarm(
+      draft.videoSegments.map((s) => s.transitionIn.kind),
+      draft.effects.map((fx) => fx.kind)
+    );
+  }, [draft.videoSegments, draft.effects]);
 
   useEffect(() => {
     const state = useEditorStore.getState();
@@ -144,325 +142,6 @@ export function PreviewCanvas() {
   useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
-
-    const drawCroppedImage = drawCroppedToContext;
-
-    const renderBackdropAndTuckedStickers = (
-      ctx: CanvasRenderingContext2D,
-      activeDraft: DraftDocument,
-      seg: VideoSegment,
-      playheadUs: number,
-      rgbSrc: { source: CanvasImageSource; width: number; height: number } | null,
-      w: number,
-      h: number
-    ) => {
-      const mask = seg.mask;
-      if (!mask || mask.kind === "none") return;
-      const globalTimeSec = playheadUs / US_PER_SEC;
-      const localSec = Math.max(0, (playheadUs - seg.targetRange.startUs) / US_PER_SEC);
-      const tr = evaluateSegmentTransform(seg, playheadUs);
-
-      // Smoothly reveal original background when revealOriginalAtSec is crossed (e.g. cursor thumbs-up click!)
-      const revealAlpha =
-        mask.revealOriginalAtSec !== undefined
-          ? Math.max(0, Math.min(1, (localSec - mask.revealOriginalAtSec) / 0.14))
-          : 0;
-
-      if (mask.bgMode === "dim-bg" || mask.bgMode === "original") {
-        if (rgbSrc) {
-          ctx.save();
-          ctx.translate(w * (0.5 + tr.xOffset), h * (0.5 + tr.yOffset));
-          ctx.rotate((tr.rotationDeg * Math.PI) / 180);
-          ctx.scale(tr.scale * (seg.flipH ? -1 : 1), tr.scale * (seg.flipV ? -1 : 1));
-          ctx.translate(-w * 0.5, -h * 0.5);
-          if (mask.bgMode === "dim-bg") ctx.filter = "brightness(0.76) saturate(0.92)";
-          drawCroppedImage(ctx, rgbSrc.source, rgbSrc.width, rgbSrc.height, w, h, seg);
-          ctx.restore();
-        }
-      } else {
-        drawMaskBackdrop(ctx, mask.bgMode, globalTimeSec, w, h);
-        if (revealAlpha > 0.01 && rgbSrc) {
-          ctx.save();
-          ctx.globalAlpha = revealAlpha;
-          ctx.translate(w * (0.5 + tr.xOffset), h * (0.5 + tr.yOffset));
-          ctx.rotate((tr.rotationDeg * Math.PI) / 180);
-          ctx.scale(tr.scale * (seg.flipH ? -1 : 1), tr.scale * (seg.flipV ? -1 : 1));
-          ctx.translate(-w * 0.5, -h * 0.5);
-          drawCroppedImage(ctx, rgbSrc.source, rgbSrc.width, rgbSrc.height, w, h, seg);
-          ctx.restore();
-        }
-      }
-
-      // Render tucked interactive stickers (e.g. thumbs-up badge) BEHIND the rotoscoped subject foreground!
-      if (mask.stickersBehindSubject && !activeDraft.trackControls.stickers.hidden) {
-        const tucked = activeDraft.stickers.filter(
-          (st) => st.kind === "cursor-like" && playheadUs >= st.startUs && playheadUs <= st.startUs + st.durationUs
-        );
-        if (tucked.length > 0) {
-          renderStickers(ctx, tucked, playheadUs, activeDraft.fps, w, h);
-        }
-      }
-    };
-
-    const drawSegmentOntoContext = (
-      ctx: CanvasRenderingContext2D,
-      activeDraft: DraftDocument,
-      seg: VideoSegment,
-      playheadUs: number,
-      playing: boolean,
-      trackMuted: boolean,
-      w: number,
-      h: number
-    ) => {
-      const mat = activeDraft.materials.videos.find((m) => m.id === seg.materialId);
-      const { sourceSec, instantaneousRate } = evaluateSpeedCurve(seg, playheadUs);
-      const tr = evaluateSegmentTransform(seg, playheadUs);
-      const mask = seg.mask && seg.mask.kind !== "none" ? seg.mask : null;
-
-      if (mask && (mat?.kind === "video" || mat?.kind === "image") && cutoutScratchRef.current && alphaScratchRef.current) {
-        const synced =
-          mat.kind === "video"
-            ? mediaRuntime.syncVideoFrame(
-                mat.id,
-                sourceSec,
-                playing,
-                instantaneousRate,
-                seg.volume ?? 1,
-                trackMuted || (seg.muted ?? false)
-              )
-            : (() => {
-                const img = mediaRuntime.getImageElement(mat.id);
-                return img
-                  ? { source: img, width: img.naturalWidth || w, height: img.naturalHeight || h }
-                  : null;
-              })();
-        if (synced) {
-          const matteSynced =
-            mask.kind === "ai-matte" && mask.matteMaterialId
-              ? mediaRuntime.getGeneratedMatteFrame(mask.matteMaterialId, sourceSec) ??
-                mediaRuntime.syncVideoFrame(mask.matteMaterialId, sourceSec, playing, instantaneousRate, 0, true, true)
-              : null;
-          renderBackdropAndTuckedStickers(ctx, activeDraft, seg, playheadUs, synced, w, h);
-          compositeMaskedSubject(
-            ctx,
-            cutoutScratchRef.current,
-            alphaScratchRef.current,
-            synced.source,
-            synced.width,
-            synced.height,
-            matteSynced,
-            seg,
-            tr,
-            mask,
-            w,
-            h
-          );
-          return;
-        }
-      }
-
-      ctx.save();
-      ctx.globalAlpha = tr.opacity;
-      ctx.translate(w * (0.5 + tr.xOffset), h * (0.5 + tr.yOffset));
-      ctx.rotate((tr.rotationDeg * Math.PI) / 180);
-      ctx.scale(tr.scale * (seg.flipH ? -1 : 1), tr.scale * (seg.flipV ? -1 : 1));
-      ctx.translate(-w * 0.5, -h * 0.5);
-
-      if (mat?.kind === "video") {
-        const synced = mediaRuntime.syncVideoFrame(
-          mat.id,
-          sourceSec,
-          playing,
-          instantaneousRate,
-          seg.volume ?? 1,
-          trackMuted || (seg.muted ?? false),
-          seg.trackIndex === 1
-        );
-        if (synced) drawCroppedImage(ctx, synced.source, synced.width, synced.height, w, h, seg);
-      } else if (mat?.kind === "image") {
-        const img = mediaRuntime.getImageElement(mat.id);
-        if (img) drawCroppedImage(ctx, img, img.naturalWidth || w, img.naturalHeight || h, w, h, seg);
-      } else {
-        const crop = seg.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
-        if (crop.top + crop.right + crop.bottom + crop.left > 0.001) {
-          ctx.beginPath();
-          ctx.rect(
-            w * crop.left,
-            h * crop.top,
-            w * (1 - crop.left - crop.right),
-            h * (1 - crop.top - crop.bottom)
-          );
-          ctx.clip();
-        }
-        renderDemoScene(ctx, mat?.demoSceneIndex ?? 0, sourceSec, w, h);
-      }
-      ctx.restore();
-    };
-
-    const resolveCompositeFrame = (
-      activeDraft: DraftDocument,
-      mainSeg: VideoSegment | null,
-      overlaySeg: VideoSegment | null,
-      playheadUs: number,
-      playing: boolean,
-      scratchCanvas: HTMLCanvasElement,
-      w: number,
-      h: number
-    ): TexImageSource => {
-      if (scratchCanvas.width !== w || scratchCanvas.height !== h) {
-        scratchCanvas.width = w;
-        scratchCanvas.height = h;
-      }
-      const ctx = scratchCanvas.getContext("2d");
-      if (!ctx) return scratchCanvas;
-
-      ctx.fillStyle = "#07080c";
-      ctx.fillRect(0, 0, w, h);
-
-      if (mainSeg && !activeDraft.trackControls.v1.hidden) {
-        drawSegmentOntoContext(
-          ctx,
-          activeDraft,
-          mainSeg,
-          playheadUs,
-          playing,
-          activeDraft.trackControls.v1.muted,
-          w,
-          h
-        );
-      }
-      if (overlaySeg && !activeDraft.trackControls.v2.hidden) {
-        drawSegmentOntoContext(
-          ctx,
-          activeDraft,
-          overlaySeg,
-          playheadUs,
-          playing,
-          activeDraft.trackControls.v2.muted,
-          w,
-          h
-        );
-      }
-      return scratchCanvas;
-    };
-
-    const applyDarkSubjectOcclusion = (
-      captionCanvas: HTMLCanvasElement,
-      videoCanvas: HTMLCanvasElement,
-      w: number,
-      h: number
-    ) => {
-      const matte = matteScratchRef.current;
-      if (!matte) return;
-      // Downsampled 320x180 dark-silhouette foreground extractor (occludes text behind dark character coat/body)
-      const mw = 320;
-      const mh = Math.max(90, Math.round((h / Math.max(1, w)) * mw));
-      if (matte.width !== mw || matte.height !== mh) {
-        matte.width = mw;
-        matte.height = mh;
-      }
-      const mctx = matte.getContext("2d", { willReadFrequently: true });
-      if (!mctx) return;
-      mctx.drawImage(videoCanvas, 0, 0, mw, mh);
-      const img = mctx.getImageData(0, 0, mw, mh);
-      const d = img.data;
-      const xMin = Math.floor(mw * 0.24);
-      const xMax = Math.ceil(mw * 0.76);
-      const yMin = Math.floor(mh * 0.35);
-      for (let y = 0; y < mh; y++) {
-        for (let x = 0; x < mw; x++) {
-          const i = (y * mw + x) * 4;
-          if (y < yMin || x < xMin || x > xMax) {
-            d[i + 3] = 0;
-            continue;
-          }
-          const luma = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
-          // Soft alpha for crisp dark silhouette ink (luma < 44) while letting bright explosion/glow show behind text
-          if (luma < 32) {
-            d[i + 3] = 245;
-          } else if (luma < 52) {
-            d[i + 3] = Math.round(((52 - luma) / 20) * 245);
-          } else {
-            d[i + 3] = 0;
-          }
-        }
-      }
-      mctx.putImageData(img, 0, 0);
-      const cctx = captionCanvas.getContext("2d");
-      if (cctx) {
-        cctx.save();
-        cctx.globalCompositeOperation = "destination-out";
-        cctx.drawImage(matte, 0, 0, w, h);
-        cctx.restore();
-      }
-    };
-
-    const drawSegmentOntoContextExact = async (
-      ctx: CanvasRenderingContext2D,
-      activeDraft: DraftDocument,
-      seg: VideoSegment,
-      playheadUs: number,
-      w: number,
-      h: number
-    ) => {
-      const mat = activeDraft.materials.videos.find((m) => m.id === seg.materialId);
-      const { sourceSec } = evaluateSpeedCurve(seg, playheadUs);
-      const tr = evaluateSegmentTransform(seg, playheadUs);
-      const mask = seg.mask && seg.mask.kind !== "none" ? seg.mask : null;
-
-      if (mask && (mat?.kind === "video" || mat?.kind === "image") && cutoutScratchRef.current && alphaScratchRef.current) {
-        const synced =
-          mat.kind === "video"
-            ? await mediaRuntime.seekVideoExact(mat.id, sourceSec)
-            : (() => {
-                const img = mediaRuntime.getImageElement(mat.id);
-                return img
-                  ? { source: img, width: img.naturalWidth || w, height: img.naturalHeight || h }
-                  : null;
-              })();
-        if (synced) {
-          const matteSynced =
-            mask.kind === "ai-matte" && mask.matteMaterialId
-              ? mediaRuntime.getGeneratedMatteFrame(mask.matteMaterialId, sourceSec) ??
-                (await mediaRuntime.seekVideoExact(mask.matteMaterialId, sourceSec))
-              : null;
-          renderBackdropAndTuckedStickers(ctx, activeDraft, seg, playheadUs, synced, w, h);
-          compositeMaskedSubject(
-            ctx,
-            cutoutScratchRef.current,
-            alphaScratchRef.current,
-            synced.source,
-            synced.width,
-            synced.height,
-            matteSynced,
-            seg,
-            tr,
-            mask,
-            w,
-            h
-          );
-          return;
-        }
-      }
-
-      ctx.save();
-      ctx.globalAlpha = tr.opacity;
-      ctx.translate(w * (0.5 + tr.xOffset), h * (0.5 + tr.yOffset));
-      ctx.rotate((tr.rotationDeg * Math.PI) / 180);
-      ctx.scale(tr.scale * (seg.flipH ? -1 : 1), tr.scale * (seg.flipV ? -1 : 1));
-      ctx.translate(-w * 0.5, -h * 0.5);
-
-      if (mat?.kind === "video") {
-        const synced = await mediaRuntime.seekVideoExact(mat.id, sourceSec);
-        if (synced) drawCroppedImage(ctx, synced.source, synced.width, synced.height, w, h, seg);
-      } else if (mat?.kind === "image") {
-        const img = mediaRuntime.getImageElement(mat.id);
-        if (img) drawCroppedImage(ctx, img, img.naturalWidth || w, img.naturalHeight || h, w, h, seg);
-      } else {
-        renderDemoScene(ctx, mat?.demoSceneIndex ?? 0, sourceSec, w, h);
-      }
-      ctx.restore();
-    };
 
     const drawChoperisStackedCompare = (
       targetCtx: CanvasRenderingContext2D,
@@ -523,6 +202,13 @@ export function PreviewCanvas() {
       targetCtx.restore();
     };
 
+    const sizeCanvas = (c: HTMLCanvasElement | null, w: number, h: number) => {
+      if (c && (c.width !== w || c.height !== h)) {
+        c.width = w;
+        c.height = h;
+      }
+    };
+
     // Register deterministic frame-by-frame offline renderer (zero dropped frames for MP4 master export)
     mediaRuntime.setOfflineFrameRenderer(async (playUs, width, height) => {
       const state = useEditorStore.getState();
@@ -530,172 +216,36 @@ export function PreviewCanvas() {
       const comp = compositorRef.current;
       const glCanvas = glCanvasRef.current;
       const ovCanvas = overlayCanvasRef.current;
-      const scratchTo = scratchToRef.current;
-      const scratchFrom = scratchFromRef.current;
+      const scratch = scratchRef.current;
       const expCanvas = exportCanvasRef.current;
-      if (!comp || !glCanvas || !scratchTo || !scratchFrom || !expCanvas) return null;
+      if (!comp || !glCanvas || !scratch || !expCanvas) return null;
 
-      if (glCanvas.width !== width || glCanvas.height !== height) {
-        glCanvas.width = width;
-        glCanvas.height = height;
-      }
-      if (ovCanvas && (ovCanvas.width !== width || ovCanvas.height !== height)) {
-        ovCanvas.width = width;
-        ovCanvas.height = height;
-      }
-      if (scratchTo.width !== width || scratchTo.height !== height) {
-        scratchTo.width = width;
-        scratchTo.height = height;
-      }
-      if (scratchFrom.width !== width || scratchFrom.height !== height) {
-        scratchFrom.width = width;
-        scratchFrom.height = height;
-      }
+      sizeCanvas(glCanvas, width, height);
+      sizeCanvas(ovCanvas, width, height);
+      sizeCanvas(expCanvas, width, height);
 
-      const v1Segs = active.videoSegments.filter((s) => s.trackIndex === 0);
-      const v2Segs = active.videoSegments.filter((s) => s.trackIndex === 1);
-      const segIdx = v1Segs.findIndex(
-        (s) => playUs >= s.targetRange.startUs && playUs < s.targetRange.startUs + s.targetRange.durationUs
+      const settings: FrameSettings = {
+        width,
+        height,
+        captionsEnabled: state.captionsEnabled,
+        motionBlur: motionBlurEnabledRef.current,
+      };
+      const plan = planFrame(active, playUs);
+      const input = await driveAsync(composeFrame(active, plan, playUs, settings, scratch), (r) =>
+        mediaRuntime.seekVideoExact(r.materialId, r.sec)
       );
-      const mainSeg = segIdx >= 0 ? v1Segs[segIdx] : null;
-      const overlaySeg =
-        v2Segs.find(
-          (s) => playUs >= s.targetRange.startUs && playUs < s.targetRange.startUs + s.targetRange.durationUs
-        ) ?? null;
-
-      const ctxTo = scratchTo.getContext("2d");
-      if (ctxTo) {
-        ctxTo.fillStyle = "#07080c";
-        ctxTo.fillRect(0, 0, width, height);
-        if (mainSeg && !active.trackControls.v1.hidden) {
-          await drawSegmentOntoContextExact(ctxTo, active, mainSeg, playUs, width, height);
-        }
-        if (overlaySeg && !active.trackControls.v2.hidden) {
-          await drawSegmentOntoContextExact(ctxTo, active, overlaySeg, playUs, width, height);
-        }
+      // Block on shader compiles: an export must never contain a fallback frame
+      if (!comp.render(input, { waitForPrograms: true })) {
+        throw new Error("The WebGL compositor could not render this frame.");
       }
 
-      let fromSource: TexImageSource | null = null;
-      let toSourceOut: TexImageSource = scratchTo;
-      let transitionProgress = 1;
-      let transitionKind = mainSeg?.transitionIn.kind ?? "none";
+      const ovCtx = ovCanvas?.getContext("2d");
+      if (ovCtx) drawTopOverlay(ovCtx, active, plan, playUs, settings, scratch.text);
 
-      // TRUE AFTER EFFECTS CENTERED TRANSITIONS: straddle symmetrically across every cut [cut - half, cut + half]
-      // First half [cut - half, cut): LIVE outgoing clip plays into cut (progress 0.0 -> 0.5)
-      // Second half [cut, cut + half]: LIVE incoming clip settles out of cut (progress 0.5 -> 1.0)
-      const nextSeg = segIdx >= 0 && segIdx + 1 < v1Segs.length ? v1Segs[segIdx + 1] : null;
-      const nextDur = nextSeg && nextSeg.transitionIn.kind !== "none" ? nextSeg.transitionIn.durationUs : 0;
-      const nextHalf = Math.round(nextDur * 0.5);
-      const timeToNextCut = nextSeg ? nextSeg.targetRange.startUs - playUs : Infinity;
-
-      const curDur = mainSeg && segIdx > 0 && transitionKind !== "none" ? mainSeg.transitionIn.durationUs : 0;
-      const curHalf = Math.round(curDur * 0.5);
-      const intoCurUs = mainSeg ? playUs - mainSeg.targetRange.startUs : Infinity;
-
-      if (mainSeg && nextSeg && nextDur > 0 && timeToNextCut > 0 && timeToNextCut <= nextHalf) {
-        // Pre-cut half (0.0 -> 0.5): current live clip is `fromSource`, upcoming clip start is `toSource`!
-        transitionKind = nextSeg.transitionIn.kind;
-        transitionProgress = (nextHalf - timeToNextCut) / Math.max(1, nextDur);
-        fromSource = scratchTo; // live outgoing clip already drawn in scratchTo!
-        const ctxNext = scratchFrom.getContext("2d");
-        if (ctxNext) {
-          ctxNext.fillStyle = "#07080c";
-          ctxNext.fillRect(0, 0, width, height);
-          await drawSegmentOntoContextExact(ctxNext, active, nextSeg, nextSeg.targetRange.startUs, width, height);
-          toSourceOut = scratchFrom;
-        }
-      } else if (mainSeg && segIdx > 0 && curDur > 0 && intoCurUs >= 0 && intoCurUs < curHalf) {
-        // Post-cut half (0.5 -> 1.0): previous clip tail is `fromSource`, current live clip is `toSource`!
-        const prevSeg = v1Segs[segIdx - 1];
-        transitionProgress = 0.5 + intoCurUs / Math.max(1, curDur);
-        const ctxFrom = scratchFrom.getContext("2d");
-        if (ctxFrom) {
-          ctxFrom.fillStyle = "#07080c";
-          ctxFrom.fillRect(0, 0, width, height);
-          await drawSegmentOntoContextExact(
-            ctxFrom,
-            active,
-            prevSeg,
-            prevSeg.targetRange.startUs + prevSeg.targetRange.durationUs - 16_000,
-            width,
-            height
-          );
-          fromSource = scratchFrom;
-        }
-      }
-
-      const activeAudio = active.materials.audios.find((a) => a.id === active.activeAudioId);
-      const beatPulse = computeBeatPulse(playUs, activeAudio?.beatMap ?? null);
-      const activeEffects = active.trackControls.effects.hidden
-        ? []
-        : active.effects.filter((fx) => playUs >= fx.startUs && playUs <= fx.startUs + fx.durationUs);
-
-      const effectiveGrade =
-        mainSeg?.lutOverride
-          ? { ...active.colorGrade, lutId: mainSeg.lutOverride }
-          : active.colorGrade;
-      const rig = mainSeg ? evaluateMotionRig(mainSeg, playUs) : null;
-      const mbOn = motionBlurEnabledRef.current;
-
-      comp.render({
-        toSource: toSourceOut,
-        fromSource,
-        transitionKind,
-        transitionProgress,
-        timeSec: playUs / US_PER_SEC,
-        beatPulse,
-        colorGrade: effectiveGrade,
-        colorWheels: active.colorWheels,
-        hsl: active.hsl,
-        chromaKey: active.chromaKey,
-        activeEffects,
-        compareSplitX: -1,
-        rigTransform: rig ? [rig.dx, rig.dy, rig.scaleMul, (rig.rotDeg * Math.PI) / 180] : [0, 0, 1, 0],
-        rigAnchor: rig ? [rig.anchorX, rig.anchorY] : [0.5, 0.5],
-        motionVel: rig && mbOn ? [rig.vx, rig.vy, rig.vScale, rig.vRot] : [0, 0, 0, 0],
-      });
-
-      if (ovCanvas) {
-        const ovCtx = ovCanvas.getContext("2d");
-        if (ovCtx) {
-          ovCtx.clearRect(0, 0, width, height);
-          if (!active.trackControls.stickers.hidden && active.stickers.length > 0) {
-            const topStickers = mainSeg?.mask?.stickersBehindSubject
-              ? active.stickers.filter((st) => st.kind !== "cursor-like")
-              : active.stickers;
-            renderStickers(ovCtx, topStickers, playUs, active.fps, width, height);
-          }
-          if (state.captionsEnabled && !active.trackControls.text.hidden && active.captions.length > 0) {
-            const tmp = captionScratchRef.current;
-            if (tmp) {
-              if (tmp.width !== width || tmp.height !== height) {
-                tmp.width = width;
-                tmp.height = height;
-              }
-              const tctx = tmp.getContext("2d");
-              if (tctx) {
-                renderKineticCaptions(tctx, active.captions, playUs, width, height);
-                const needsOcclude = active.captions.some(
-                  (c) => c.behindSubject && playUs >= c.startUs && playUs <= c.startUs + c.durationUs
-                );
-                if (needsOcclude) {
-                  applyDarkSubjectOcclusion(tmp, scratchTo, width, height);
-                }
-                ovCtx.drawImage(tmp, 0, 0);
-              }
-            }
-          }
-        }
-      }
-
-      if (expCanvas.width !== width || expCanvas.height !== height) {
-        expCanvas.width = width;
-        expCanvas.height = height;
-      }
       const ectx = expCanvas.getContext("2d");
       if (ectx) {
         if (choperisCompareRef.current) {
-          drawChoperisStackedCompare(ectx, scratchTo, glCanvas, ovCanvas, width, height);
+          drawChoperisStackedCompare(ectx, scratch.to, glCanvas, ovCanvas, width, height);
         } else {
           ectx.drawImage(glCanvas, 0, 0);
           if (ovCanvas) ectx.drawImage(ovCanvas, 0, 0);
@@ -713,6 +263,8 @@ export function PreviewCanvas() {
       await mediaRuntime.renderExactOfflineFrame(playUs, w, h);
       return { playUs, w, h };
     };
+    // Lets a recording script on this machine drive the project shown on screen
+    if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)) wGlobal.__menoCutsStore = useEditorStore;
     wGlobal.__menoCutsReleaseStep = () => {
       mediaRuntime.setOfflineExportActive(false);
     };
@@ -751,165 +303,42 @@ export function PreviewCanvas() {
       const comp = compositorRef.current;
       const glCanvas = glCanvasRef.current;
       const ovCanvas = overlayCanvasRef.current;
-      const scratchTo = scratchToRef.current;
-      const scratchFrom = scratchFromRef.current;
+      const scratch = scratchRef.current;
 
-      if (comp && glCanvas && scratchTo && scratchFrom) {
+      if (comp && glCanvas && scratch) {
         const { width, height } = getDimensionsForAspect(active.aspectRatio);
-        if (glCanvas.width !== width || glCanvas.height !== height) {
-          glCanvas.width = width;
-          glCanvas.height = height;
-        }
-        if (ovCanvas && (ovCanvas.width !== width || ovCanvas.height !== height)) {
-          ovCanvas.width = width;
-          ovCanvas.height = height;
-        }
+        sizeCanvas(glCanvas, width, height);
+        sizeCanvas(ovCanvas, width, height);
 
-        const v1Segs = active.videoSegments.filter((s) => s.trackIndex === 0);
-        const v2Segs = active.videoSegments.filter((s) => s.trackIndex === 1);
-
-        const segIdx = v1Segs.findIndex(
-          (s) => playUs >= s.targetRange.startUs && playUs < s.targetRange.startUs + s.targetRange.durationUs
-        );
-        const mainSeg = segIdx >= 0 ? v1Segs[segIdx] : null;
-        const overlaySeg =
-          v2Segs.find(
-            (s) => playUs >= s.targetRange.startUs && playUs < s.targetRange.startUs + s.targetRange.durationUs
-          ) ?? null;
-
-        if (!mainSeg && !overlaySeg && state.isPlaying) {
-          mediaRuntime.pauseAllVideos();
-        }
-
-        const liveCurrent = resolveCompositeFrame(
-          active,
-          mainSeg,
-          overlaySeg,
-          playUs,
-          state.isPlaying,
-          scratchTo,
+        const settings: FrameSettings = {
           width,
-          height
+          height,
+          captionsEnabled: state.captionsEnabled,
+          motionBlur: motionBlurEnabledRef.current,
+        };
+        const plan = planFrame(active, playUs);
+
+        mediaRuntime.beginLiveFrame();
+        const input = driveSync(composeFrame(active, plan, playUs, settings, scratch), (r) =>
+          mediaRuntime.syncVideoFrame(r.materialId, r.sec, state.isPlaying, r.rate, r.volume, r.muted, r.owner, r.range)
         );
+        if (state.isPlaying) primeUpcoming(active, plan, playUs);
+        mediaRuntime.endLiveFrame();
 
-        let toSource: TexImageSource = liveCurrent;
-        let fromSource: TexImageSource | null = null;
-        let transitionProgress = 1;
-        let transitionKind = mainSeg?.transitionIn.kind ?? "none";
-
-        const nextSeg = segIdx >= 0 && segIdx + 1 < v1Segs.length ? v1Segs[segIdx + 1] : null;
-        const nextDur = nextSeg && nextSeg.transitionIn.kind !== "none" ? nextSeg.transitionIn.durationUs : 0;
-        const nextHalf = Math.round(nextDur * 0.5);
-        const timeToNextCut = nextSeg ? nextSeg.targetRange.startUs - playUs : Infinity;
-
-        const curDur = mainSeg && segIdx > 0 && transitionKind !== "none" ? mainSeg.transitionIn.durationUs : 0;
-        const curHalf = Math.round(curDur * 0.5);
-        const intoCurUs = mainSeg ? playUs - mainSeg.targetRange.startUs : Infinity;
-
-        if (mainSeg && nextSeg && nextDur > 0 && timeToNextCut > 0 && timeToNextCut <= nextHalf) {
-          transitionKind = nextSeg.transitionIn.kind;
-          transitionProgress = (nextHalf - timeToNextCut) / Math.max(1, nextDur);
-          fromSource = liveCurrent;
-          toSource = resolveCompositeFrame(
-            active,
-            nextSeg,
-            overlaySeg,
-            nextSeg.targetRange.startUs,
-            false,
-            scratchFrom,
-            width,
-            height
-          );
-        } else if (mainSeg && segIdx > 0 && curDur > 0 && intoCurUs >= 0 && intoCurUs < curHalf) {
-          const prevSeg = v1Segs[segIdx - 1];
-          transitionProgress = 0.5 + intoCurUs / Math.max(1, curDur);
-          fromSource = resolveCompositeFrame(
-            active,
-            prevSeg,
-            overlaySeg,
-            prevSeg.targetRange.startUs + prevSeg.targetRange.durationUs - 16_000,
-            false,
-            scratchFrom,
-            width,
-            height
-          );
-        }
-
-        const activeAudio = active.materials.audios.find((a) => a.id === active.activeAudioId);
-        const beatPulse = computeBeatPulse(playUs, activeAudio?.beatMap ?? null);
-        const activeEffects = active.trackControls.effects.hidden
-          ? []
-          : active.effects.filter((fx) => playUs >= fx.startUs && playUs <= fx.startUs + fx.durationUs);
-
-        const effectiveGrade =
-          mainSeg?.lutOverride
-            ? { ...active.colorGrade, lutId: mainSeg.lutOverride }
-            : active.colorGrade;
-        const rig = mainSeg ? evaluateMotionRig(mainSeg, playUs) : null;
-        const mbOn = motionBlurEnabledRef.current;
-
-        comp.render({
-          toSource,
-          fromSource,
-          transitionKind,
-          transitionProgress,
-          timeSec: playUs / US_PER_SEC,
-          beatPulse,
-          colorGrade: effectiveGrade,
-          colorWheels: active.colorWheels,
-          hsl: active.hsl,
-          chromaKey: active.chromaKey,
-          activeEffects,
-          compareSplitX: state.compareSplitEnabled ? state.compareSplitX : -1,
-          rigTransform: rig ? [rig.dx, rig.dy, rig.scaleMul, (rig.rotDeg * Math.PI) / 180] : [0, 0, 1, 0],
-          rigAnchor: rig ? [rig.anchorX, rig.anchorY] : [0.5, 0.5],
-          motionVel: rig && mbOn ? [rig.vx, rig.vy, rig.vScale, rig.vRot] : [0, 0, 0, 0],
-        });
+        comp.render({ ...input, compareSplitX: state.compareSplitEnabled ? state.compareSplitX : -1 });
 
         // Overlay Canvas: Motion Stickers + Kinetic Captions
-        if (ovCanvas) {
-          const ovCtx = ovCanvas.getContext("2d");
-          if (ovCtx) {
-            ovCtx.clearRect(0, 0, width, height);
-            if (!active.trackControls.stickers.hidden && active.stickers.length > 0) {
-              renderStickers(ovCtx, active.stickers, playUs, active.fps, width, height);
-            }
-            if (state.captionsEnabled && !active.trackControls.text.hidden && active.captions.length > 0) {
-              // Render captions on reusable scratch canvas so stickers beneath stay intact
-              const tmp = captionScratchRef.current;
-              if (tmp) {
-                if (tmp.width !== width || tmp.height !== height) {
-                  tmp.width = width;
-                  tmp.height = height;
-                }
-                const tctx = tmp.getContext("2d");
-                if (tctx) {
-                  renderKineticCaptions(tctx, active.captions, playUs, width, height);
-                  const needsOcclude = active.captions.some(
-                    (c) => c.behindSubject && playUs >= c.startUs && playUs <= c.startUs + c.durationUs
-                  );
-                  if (needsOcclude) {
-                    applyDarkSubjectOcclusion(tmp, scratchTo, width, height);
-                  }
-                  ovCtx.drawImage(tmp, 0, 0);
-                }
-              }
-            }
-          }
-        }
+        const ovCtx = ovCanvas?.getContext("2d");
+        if (ovCtx) drawTopOverlay(ovCtx, active, plan, playUs, settings, scratch.text);
 
         const expCanvas = exportCanvasRef.current;
         if (expCanvas) {
-          if (expCanvas.width !== width || expCanvas.height !== height) {
-            expCanvas.width = width;
-            expCanvas.height = height;
-          }
+          sizeCanvas(expCanvas, width, height);
           const ectx = expCanvas.getContext("2d");
           if (ectx) {
             if (choperisCompareRef.current) {
-              drawChoperisStackedCompare(ectx, scratchTo, glCanvas, ovCanvas, width, height);
-              // Mirror onto visible overlay canvas so user sees the live stacked comparison in the Player
-              const ovCtx = ovCanvas?.getContext("2d");
+              drawChoperisStackedCompare(ectx, scratch.to, glCanvas, ovCanvas, width, height);
+              // Mirror onto the visible overlay canvas so the Player shows the stacked comparison
               if (ovCtx) {
                 ovCtx.clearRect(0, 0, width, height);
                 ovCtx.drawImage(expCanvas, 0, 0);
@@ -931,6 +360,7 @@ export function PreviewCanvas() {
       const wg = window as unknown as Record<string, unknown>;
       delete wg.__menoCutsStepFrame;
       delete wg.__menoCutsReleaseStep;
+      delete wg.__menoCutsStore;
     };
   }, []);
 

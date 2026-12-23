@@ -4,6 +4,7 @@ import { useState } from "react";
 import { VOICE_EFFECT_OPTIONS } from "@/engine/audioEngine";
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
 import { SPEED_CURVE_LABELS } from "@/engine/overlays";
+import { resolveSpeedGraph, SPEED_GRAPH_PRESETS } from "@/engine/speedCurves";
 import {
   createDefaultCrop,
   formatTimecode,
@@ -13,9 +14,15 @@ import {
   type ClipAnimInKind,
   type ClipAnimOutKind,
   type HslChannelId,
-  type TransitionKind,
 } from "@/engine/types";
 import { useEditorStore, type VideoInspectorTabId } from "@/store/useEditorStore";
+import { BeatDipControls, BeatDipPanel } from "./inspector/BeatDipControls";
+import { SliderRow, undoable } from "./inspector/controls";
+import { BehindTextField, defaultPathMask, PathMaskControls } from "./inspector/RotoControls";
+import { SpeedGraphEditor } from "./inspector/SpeedGraphEditor";
+import { StickerControls } from "./inspector/StickerControls";
+import { TransitionControls } from "./inspector/TransitionControls";
+import { TwixtorBakeButton } from "./inspector/TwixtorBakeButton";
 import { mediaRuntime } from "./mediaRuntime";
 
 const HSL_CHANNELS: Array<{ id: HslChannelId; label: string; swatch: string }> = [
@@ -27,37 +34,6 @@ const HSL_CHANNELS: Array<{ id: HslChannelId; label: string; swatch: string }> =
   { id: "blue", label: "Blue", swatch: "#1e88e5" },
   { id: "purple", label: "Purple", swatch: "#8e24aa" },
   { id: "magenta", label: "Magenta", swatch: "#d81b60" },
-];
-
-const TRANSITION_OPTIONS: Array<{ id: TransitionKind; label: string }> = [
-  { id: "none", label: "Hard Cut" },
-  { id: "tile-zoom-warp", label: "Tile Zoom Warp (AMV)" },
-  { id: "eye-zoom-punch", label: "Eye Zoom Punch (AMV)" },
-  { id: "whip-whiteout", label: "Whip Whiteout (AMV)" },
-  { id: "bleach-impact", label: "Bleach Impact (AMV)" },
-  { id: "beat-blackout", label: "Blackout Drop (AMV)" },
-  { id: "anamorphic-streak", label: "Anamorphic Streak (AMV)" },
-  { id: "film-burn", label: "Warm Film Burn (AMV)" },
-  { id: "pip-box-zoom", label: "PiP Box Zoom (AMV)" },
-  { id: "tunnel-warp", label: "3D Tunnel Warp (AMV)" },
-  { id: "double-ghost", label: "Double Ghost (AMV)" },
-  { id: "film-strip-scroll", label: "35mm Film Scroll (AMV)" },
-  { id: "bokeh-wipe", label: "Bokeh Orb Wipe (AMV)" },
-  { id: "pinch-warp", label: "Pinch Lens Warp (AMV)" },
-  { id: "starburst-tunnel", label: "Starburst Tunnel (AMV)" },
-  { id: "bokeh-defocus", label: "Bokeh Defocus (AMV)" },
-  { id: "silky-whip", label: "Silky Whip Pan (AMV)" },
-  { id: "fisheye-suction", label: "Fisheye Suction (Lynt)" },
-  { id: "bloom-whip", label: "Emerald Bloom Whip (rztrc)" },
-  { id: "cross-dissolve", label: "Mix Dissolve" },
-  { id: "dip-black", label: "Black Fade" },
-  { id: "whip-pan", label: "Whip Pan" },
-  { id: "zoom-burst", label: "Pull In Zoom" },
-  { id: "spin-blur", label: "Spin Swirl" },
-  { id: "slide-up", label: "Slide Up" },
-  { id: "iris-circle", label: "Iris Circle" },
-  { id: "glitch-wipe", label: "Glitch Wipe" },
-  { id: "flash-cut", label: "White Flash" },
 ];
 
 const ANIM_IN_LIST: Array<{ id: ClipAnimInKind; label: string }> = [
@@ -79,49 +55,6 @@ const ANIM_OUT_LIST: Array<{ id: ClipAnimOutKind; label: string }> = [
   { id: "slide-down", label: "Slide Down" },
   { id: "slide-right", label: "Slide Right" },
 ];
-
-function SliderRow({
-  id,
-  label,
-  value,
-  min,
-  max,
-  step = 0.01,
-  display,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  display?: string;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-xs">
-        <label htmlFor={id} className="text-muted">
-          {label}
-        </label>
-        <span className="font-mono text-[11px] text-ink tabular-nums">
-          {display ?? value.toFixed(2)}
-        </span>
-      </div>
-      <input
-        id={id}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="w-full studio-range"
-      />
-    </div>
-  );
-}
 
 export function InspectorPanel() {
   const [activeHsl, setActiveHsl] = useState<HslChannelId>("red");
@@ -148,7 +81,6 @@ export function InspectorPanel() {
   const duplicateSegment = useEditorStore((s) => s.duplicateSegment);
   const moveSegmentOrder = useEditorStore((s) => s.moveSegmentOrder);
   const deleteSegment = useEditorStore((s) => s.deleteSegment);
-  const setSegmentTransition = useEditorStore((s) => s.setSegmentTransition);
 
   const updateColorGrade = useEditorStore((s) => s.updateColorGrade);
   const updateColorWheels = useEditorStore((s) => s.updateColorWheels);
@@ -210,6 +142,16 @@ export function InspectorPanel() {
     updateColorWheels({ [wheel]: next });
   };
 
+  // The store rebuilds words from text, so carry accents over by position
+  const editCaptionText = (text: string) => {
+    if (!selectedCaption) return;
+    const accents = selectedCaption.words.map((w) => w.accent);
+    updateCaptionText(selectedCaption.id, text);
+    if (!accents.some(Boolean)) return;
+    const next = useEditorStore.getState().draft.captions.find((c) => c.id === selectedCaption.id);
+    if (next) updateCaptionProps(next.id, { words: next.words.map((w, i) => ({ ...w, accent: accents[i] })) });
+  };
+
   // CASE 1: No selection -> Project Details
   if (!selectedVideo && !selectedEffect && !selectedSticker && !selectedCaption && !selectedAudioSeg) {
     const activeAudio = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
@@ -241,6 +183,7 @@ export function InspectorPanel() {
             <div className="flex items-center justify-between"><dt className="text-muted">GPU Effects</dt><dd className="font-mono text-ink">{draft.effects.length}</dd></div>
             <div className="flex items-center justify-between"><dt className="text-muted">Markers</dt><dd className="font-mono text-ink">{draft.markers.length}</dd></div>
           </dl>
+          <BeatDipPanel draft={draft} />
           <p className="text-[11px] text-muted pt-3 border-t border-hairline leading-relaxed">
             Click any clip, overlay, sticker, effect, caption, or audio track on the timeline to edit its properties here.
           </p>
@@ -264,10 +207,9 @@ export function InspectorPanel() {
             <label htmlFor="st-lbl" className="text-xs text-muted">Label Text</label>
             <input id="st-lbl" type="text" value={selectedSticker.labelText} onChange={(e) => updateSticker(selectedSticker.id, { labelText: e.target.value })} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink" />
           </div>
-          <SliderRow id="st-x" label="Position X" value={selectedSticker.xPercent} min={5} max={95} step={1} display={`${selectedSticker.xPercent}%`} onChange={(xPercent) => updateSticker(selectedSticker.id, { xPercent })} />
-          <SliderRow id="st-y" label="Position Y" value={selectedSticker.yPercent} min={5} max={95} step={1} display={`${selectedSticker.yPercent}%`} onChange={(yPercent) => updateSticker(selectedSticker.id, { yPercent })} />
-          <SliderRow id="st-sc" label="Scale" value={selectedSticker.scale} min={0.3} max={2.4} display={`${Math.round(selectedSticker.scale * 100)}%`} onChange={(scale) => updateSticker(selectedSticker.id, { scale })} />
-          <SliderRow id="st-op" label="Opacity" value={selectedSticker.opacity} min={0} max={1} display={`${Math.round(selectedSticker.opacity * 100)}%`} onChange={(opacity) => updateSticker(selectedSticker.id, { opacity })} />
+          <StickerControls st={selectedSticker} draft={draft} />
+          <SliderRow id="st-sc" recordUndo label="Scale" value={selectedSticker.scale} min={0.3} max={2.4} display={`${Math.round(selectedSticker.scale * 100)}%`} onChange={(scale) => updateSticker(selectedSticker.id, { scale })} />
+          <SliderRow id="st-op" recordUndo label="Opacity" value={selectedSticker.opacity} min={0} max={1} display={`${Math.round(selectedSticker.opacity * 100)}%`} onChange={(opacity) => updateSticker(selectedSticker.id, { opacity })} />
         </div>
       </aside>
     );
@@ -290,12 +232,13 @@ export function InspectorPanel() {
             <span className="text-ink">Effect Enabled</span>
             <input type="checkbox" checked={selectedEffect.enabled} onChange={(e) => updateEffect(selectedEffect.id, { enabled: e.target.checked })} />
           </label>
-          <SliderRow id="sel-fx-int" label="Intensity" value={selectedEffect.intensity} min={0} max={1} onChange={(intensity) => updateEffect(selectedEffect.id, { intensity })} />
-          <SliderRow id="sel-fx-spd" label="Speed" value={selectedEffect.speed} min={0.1} max={2} onChange={(speed) => updateEffect(selectedEffect.id, { speed })} />
+          <SliderRow id="sel-fx-int" recordUndo label="Intensity" value={selectedEffect.intensity} min={0} max={1} onChange={(intensity) => updateEffect(selectedEffect.id, { intensity })} />
+          <SliderRow id="sel-fx-spd" recordUndo label="Speed" value={selectedEffect.speed} min={0.1} max={2} onChange={(speed) => updateEffect(selectedEffect.id, { speed })} />
           <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
             <span className="text-muted">Sync Strength to Song Beats</span>
             <input type="checkbox" checked={selectedEffect.beatReactive} onChange={(e) => updateEffect(selectedEffect.id, { beatReactive: e.target.checked })} />
           </label>
+          {selectedEffect.kind === "beat-dip" && <BeatDipControls fx={selectedEffect} draft={draft} />}
           <div className="flex gap-2 pt-2 border-t border-hairline">
             <button type="button" disabled={idx <= 0} onClick={() => reorderEffect(selectedEffect.id, -1)} className="flex-1 py-1.5 rounded border border-hairline bg-void text-xs text-ink disabled:opacity-35">Move Earlier</button>
             <button type="button" disabled={idx >= sorted.length - 1} onClick={() => reorderEffect(selectedEffect.id, 1)} className="flex-1 py-1.5 rounded border border-hairline bg-void text-xs text-ink disabled:opacity-35">Move Later</button>
@@ -318,11 +261,37 @@ export function InspectorPanel() {
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="sel-cap-txt" className="text-xs text-muted">Caption Words</label>
-            <input id="sel-cap-txt" type="text" value={selectedCaption.words.map((w) => w.text).join(" ")} onChange={(e) => updateCaptionText(selectedCaption.id, e.target.value)} className="w-full px-2.5 py-2 rounded bg-void border border-hairline text-xs text-ink" />
+            <input id="sel-cap-txt" type="text" value={selectedCaption.words.map((w) => w.text).join(" ")} onChange={(e) => editCaptionText(e.target.value)} className="w-full px-2.5 py-2 rounded bg-void border border-hairline text-xs text-ink" />
           </div>
+          {selectedCaption.words.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs text-muted">Accent Words</p>
+              <div className="flex flex-wrap gap-1">
+                {selectedCaption.words.map((w, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    aria-pressed={Boolean(w.accent)}
+                    onClick={() =>
+                      undoable(() =>
+                        updateCaptionProps(selectedCaption.id, {
+                          words: selectedCaption.words.map((x, n) => (n === i ? { ...x, accent: !x.accent } : x)),
+                        })
+                      )
+                    }
+                    className={`px-2 py-1 rounded border text-[11px] ${w.accent ? "border-red-brand bg-red-cta text-white" : "border-hairline bg-void text-muted hover:text-ink"}`}
+                  >
+                    {w.text}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="space-y-1.5">
             <label htmlFor="sel-cap-style" className="text-xs text-muted">Animation Preset</label>
             <select id="sel-cap-style" value={selectedCaption.style} onChange={(e) => updateCaptionProps(selectedCaption.id, { style: e.target.value as CaptionStylePreset })} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink">
+              <option value="zyper-cinematic">Zyper Cinematic</option>
+              <option value="impact-condensed">Impact Condensed</option>
               <option value="xenoz-stretch">Xenoz Stretch Slam</option>
               <option value="xenoz-sweep">Xenoz L-&gt;R Target Sweep</option>
               <option value="xenoz-marquee">Xenoz Cyan Light-Sweep</option>
@@ -363,9 +332,9 @@ export function InspectorPanel() {
               ))}
             </div>
           </div>
-          <SliderRow id="sel-cap-size" label="Font Size" value={selectedCaption.fontSizePx} min={24} max={96} step={1} display={`${selectedCaption.fontSizePx}px`} onChange={(fontSizePx) => updateCaptionProps(selectedCaption.id, { fontSizePx })} />
-          <SliderRow id="sel-cap-x" label="Horizontal Position" value={selectedCaption.xPercent ?? 50} min={5} max={95} step={1} display={`${selectedCaption.xPercent ?? 50}%`} onChange={(xPercent) => updateCaptionProps(selectedCaption.id, { xPercent })} />
-          <SliderRow id="sel-cap-y" label="Vertical Position" value={selectedCaption.yPercent} min={12} max={92} step={1} display={`${selectedCaption.yPercent}%`} onChange={(yPercent) => updateCaptionProps(selectedCaption.id, { yPercent })} />
+          <SliderRow id="sel-cap-size" recordUndo label="Font Size" value={selectedCaption.fontSizePx} min={24} max={96} step={1} display={`${selectedCaption.fontSizePx}px`} onChange={(fontSizePx) => updateCaptionProps(selectedCaption.id, { fontSizePx })} />
+          <SliderRow id="sel-cap-x" recordUndo label="Horizontal Position" value={selectedCaption.xPercent ?? 50} min={5} max={95} step={1} display={`${selectedCaption.xPercent ?? 50}%`} onChange={(xPercent) => updateCaptionProps(selectedCaption.id, { xPercent })} />
+          <SliderRow id="sel-cap-y" recordUndo label="Vertical Position" value={selectedCaption.yPercent} min={12} max={92} step={1} display={`${selectedCaption.yPercent}%`} onChange={(yPercent) => updateCaptionProps(selectedCaption.id, { yPercent })} />
           <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
             <span className="text-ink">Place Text Behind Dark Subject</span>
             <input
@@ -739,21 +708,14 @@ export function InspectorPanel() {
                 <p className="font-mono text-[10px] uppercase text-muted">Transform</p>
                 <button type="button" onClick={() => updateSegment(selectedVideo.id, { scale: 1, xOffset: 0, yOffset: 0, rotationDeg: 0, opacity: 1, flipH: false, flipV: false })} className="text-[10px] font-mono text-muted hover:text-ink underline">Reset</button>
               </div>
-              <SliderRow id="clip-scale" label="Scale" value={selectedVideo.scale} min={0.2} max={2.5} display={`${Math.round(selectedVideo.scale * 100)}%`} onChange={(scale) => updateSegment(selectedVideo.id, { scale })} />
-              <SliderRow id="clip-x" label="Position X" value={selectedVideo.xOffset} min={-0.5} max={0.5} display={`${Math.round(selectedVideo.xOffset * 100)}%`} onChange={(xOffset) => updateSegment(selectedVideo.id, { xOffset })} />
-              <SliderRow id="clip-y" label="Position Y" value={selectedVideo.yOffset} min={-0.5} max={0.5} display={`${Math.round(selectedVideo.yOffset * 100)}%`} onChange={(yOffset) => updateSegment(selectedVideo.id, { yOffset })} />
-              <SliderRow id="clip-rot" label="Rotation" value={selectedVideo.rotationDeg} min={-180} max={180} step={1} display={`${selectedVideo.rotationDeg} deg`} onChange={(rotationDeg) => updateSegment(selectedVideo.id, { rotationDeg })} />
-              <SliderRow id="clip-op" label="Opacity" value={selectedVideo.opacity} min={0} max={1} display={`${Math.round(selectedVideo.opacity * 100)}%`} onChange={(opacity) => updateSegment(selectedVideo.id, { opacity })} />
+              <SliderRow id="clip-scale" recordUndo label="Scale" value={selectedVideo.scale} min={0.2} max={2.5} display={`${Math.round(selectedVideo.scale * 100)}%`} onChange={(scale) => updateSegment(selectedVideo.id, { scale })} />
+              <SliderRow id="clip-x" recordUndo label="Position X" value={selectedVideo.xOffset} min={-0.5} max={0.5} display={`${Math.round(selectedVideo.xOffset * 100)}%`} onChange={(xOffset) => updateSegment(selectedVideo.id, { xOffset })} />
+              <SliderRow id="clip-y" recordUndo label="Position Y" value={selectedVideo.yOffset} min={-0.5} max={0.5} display={`${Math.round(selectedVideo.yOffset * 100)}%`} onChange={(yOffset) => updateSegment(selectedVideo.id, { yOffset })} />
+              <SliderRow id="clip-rot" recordUndo label="Rotation" value={selectedVideo.rotationDeg} min={-180} max={180} step={1} display={`${selectedVideo.rotationDeg} deg`} onChange={(rotationDeg) => updateSegment(selectedVideo.id, { rotationDeg })} />
+              <SliderRow id="clip-op" recordUndo label="Opacity" value={selectedVideo.opacity} min={0} max={1} display={`${Math.round(selectedVideo.opacity * 100)}%`} onChange={(opacity) => updateSegment(selectedVideo.id, { opacity })} />
             </div>
 
-            {selectedVideo.trackIndex === 0 && selectedVideoIdx > 0 && (
-              <div className="pt-3 border-t border-hairline space-y-2">
-                <label htmlFor="clip-trans-sel" className="block font-mono text-[10px] uppercase text-muted">Transition In</label>
-                <select id="clip-trans-sel" value={selectedVideo.transitionIn.kind} onChange={(e) => setSegmentTransition(selectedVideo.id, e.target.value as TransitionKind)} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink">
-                  {TRANSITION_OPTIONS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-                </select>
-              </div>
-            )}
+            {selectedVideo.trackIndex === 0 && selectedVideoIdx > 0 && <TransitionControls seg={selectedVideo} />}
 
             <div className="pt-2 border-t border-hairline font-mono text-[11px] text-muted">
               Start: {(selectedVideo.targetRange.startUs / US_PER_SEC).toFixed(2)}s | Dur: {(selectedVideo.targetRange.durationUs / US_PER_SEC).toFixed(2)}s
@@ -780,7 +742,7 @@ export function InspectorPanel() {
                   </button>
                 ))}
               </div>
-              <SliderRow id="anim-in-dur" label="In Duration" value={selectedVideo.animInUs / US_PER_SEC} min={0.15} max={2} step={0.05} display={`${(selectedVideo.animInUs / US_PER_SEC).toFixed(2)}s`} onChange={(s) => updateSegment(selectedVideo.id, { animInUs: Math.round(s * US_PER_SEC) })} />
+              <SliderRow id="anim-in-dur" recordUndo label="In Duration" value={selectedVideo.animInUs / US_PER_SEC} min={0.15} max={2} step={0.05} display={`${(selectedVideo.animInUs / US_PER_SEC).toFixed(2)}s`} onChange={(s) => updateSegment(selectedVideo.id, { animInUs: Math.round(s * US_PER_SEC) })} />
             </div>
 
             <div className="pt-3 border-t border-hairline space-y-2">
@@ -800,7 +762,7 @@ export function InspectorPanel() {
                   </button>
                 ))}
               </div>
-              <SliderRow id="anim-out-dur" label="Out Duration" value={selectedVideo.animOutUs / US_PER_SEC} min={0.15} max={2} step={0.05} display={`${(selectedVideo.animOutUs / US_PER_SEC).toFixed(2)}s`} onChange={(s) => updateSegment(selectedVideo.id, { animOutUs: Math.round(s * US_PER_SEC) })} />
+              <SliderRow id="anim-out-dur" recordUndo label="Out Duration" value={selectedVideo.animOutUs / US_PER_SEC} min={0.15} max={2} step={0.05} display={`${(selectedVideo.animOutUs / US_PER_SEC).toFixed(2)}s`} onChange={(s) => updateSegment(selectedVideo.id, { animOutUs: Math.round(s * US_PER_SEC) })} />
             </div>
 
             {/* Dual-Null AMV Motion Rig + Circular X/Y Shake + Flow-Matched Swing + Velocity Blur */}
@@ -870,6 +832,7 @@ export function InspectorPanel() {
               </div>
               <SliderRow
                 id="rig-circ"
+recordUndo
                 label="Circular X/Y Shake"
                 value={selectedVideo.motionRig?.circularShake ?? 0}
                 min={0}
@@ -887,6 +850,7 @@ export function InspectorPanel() {
               />
               <SliderRow
                 id="rig-swing"
+recordUndo
                 label="Flow Swing (deg)"
                 value={selectedVideo.motionRig?.swingDeg ?? 0}
                 min={0}
@@ -906,6 +870,7 @@ export function InspectorPanel() {
               />
               <SliderRow
                 id="rig-vblur"
+recordUndo
                 label="Velocity Blur"
                 value={selectedVideo.motionRig?.velocityBlur ?? 1}
                 min={0}
@@ -931,7 +896,12 @@ export function InspectorPanel() {
           <div className="space-y-4">
             <div className="space-y-2">
               <p className="font-mono text-[10px] uppercase text-muted">Normal Speed</p>
-              <SliderRow id="clip-spd" label="Playback Rate" value={selectedVideo.speed} min={0.25} max={4} step={0.05} display={`${selectedVideo.speed.toFixed(2)}x`} onChange={(speed) => updateSegment(selectedVideo.id, { speed })} />
+              <SliderRow id="clip-spd" recordUndo label="Playback Rate" value={selectedVideo.speed} min={0.25} max={4} step={0.05} display={`${selectedVideo.speed.toFixed(2)}x`} onChange={(speed) => updateSegment(selectedVideo.id, { speed })} />
+            </div>
+
+            <div className="pt-3 border-t border-hairline space-y-2">
+              <p className="font-mono text-[10px] uppercase text-muted">Speed Graph</p>
+              <SpeedGraphEditor key={selectedVideo.id} seg={selectedVideo} />
             </div>
 
             <div className="pt-3 border-t border-hairline space-y-2">
@@ -942,7 +912,17 @@ export function InspectorPanel() {
                     key={c.id}
                     type="button"
                     aria-pressed={selectedVideo.speedCurve === c.id}
-                    onClick={() => updateSegment(selectedVideo.id, { speedCurve: c.id })}
+                    onClick={() =>
+                      undoable(() =>
+                        updateSegment(selectedVideo.id, {
+                          speedCurve: c.id,
+                          // "custom" starts from whatever curve is playing now
+                          ...(c.id === "custom" && {
+                            speedGraph: selectedVideo.speedGraph ?? resolveSpeedGraph(selectedVideo) ?? SPEED_GRAPH_PRESETS.none,
+                          }),
+                        })
+                      )
+                    }
                     className={`p-2 rounded border text-left ${
                       selectedVideo.speedCurve === c.id ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"
                     }`}
@@ -953,6 +933,7 @@ export function InspectorPanel() {
                 ))}
               </div>
             </div>
+            {selectedVideoMat?.kind === "video" && <TwixtorBakeButton segmentId={selectedVideo.id} />}
           </div>
         )}
 
@@ -969,17 +950,17 @@ export function InspectorPanel() {
                 </button>
               ))}
             </div>
-            <SliderRow id="crop-top" label="Crop Top" value={selectedVideo.crop.top} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.top * 100)}%`} onChange={(top) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, top } })} />
-            <SliderRow id="crop-bot" label="Crop Bottom" value={selectedVideo.crop.bottom} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.bottom * 100)}%`} onChange={(bottom) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, bottom } })} />
-            <SliderRow id="crop-left" label="Crop Left" value={selectedVideo.crop.left} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.left * 100)}%`} onChange={(left) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, left } })} />
-            <SliderRow id="crop-right" label="Crop Right" value={selectedVideo.crop.right} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.right * 100)}%`} onChange={(right) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, right } })} />
+            <SliderRow id="crop-top" recordUndo label="Crop Top" value={selectedVideo.crop.top} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.top * 100)}%`} onChange={(top) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, top } })} />
+            <SliderRow id="crop-bot" recordUndo label="Crop Bottom" value={selectedVideo.crop.bottom} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.bottom * 100)}%`} onChange={(bottom) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, bottom } })} />
+            <SliderRow id="crop-left" recordUndo label="Crop Left" value={selectedVideo.crop.left} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.left * 100)}%`} onChange={(left) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, left } })} />
+            <SliderRow id="crop-right" recordUndo label="Crop Right" value={selectedVideo.crop.right} min={0} max={0.45} display={`${Math.round(selectedVideo.crop.right * 100)}%`} onChange={(right) => updateSegment(selectedVideo.id, { crop: { ...selectedVideo.crop, right } })} />
           </div>
         )}
 
         {inspectorTab === "audio" && selectedVideo && (
           <div className="space-y-4">
             <p className="font-mono text-[10px] uppercase text-muted">Original Clip Audio</p>
-            <SliderRow id="clip-vol" label="Clip Volume" value={selectedVideo.volume} min={0} max={1} display={`${Math.round(selectedVideo.volume * 100)}%`} onChange={(volume) => updateSegment(selectedVideo.id, { volume })} />
+            <SliderRow id="clip-vol" recordUndo label="Clip Volume" value={selectedVideo.volume} min={0} max={1} display={`${Math.round(selectedVideo.volume * 100)}%`} onChange={(volume) => updateSegment(selectedVideo.id, { volume })} />
             <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
               <span className="text-ink">Mute Clip Audio</span>
               <input type="checkbox" checked={selectedVideo.muted} onChange={(e) => updateSegment(selectedVideo.id, { muted: e.target.checked })} />
@@ -1102,6 +1083,7 @@ export function InspectorPanel() {
                       { id: "dark-void-key", label: "Dark Void Key" },
                       { id: "ai-matte", label: "AI Rotoscope" },
                       { id: "ellipse", label: "Soft Oval" },
+                      { id: "path", label: "Path Shape" },
                     ] as const
                   ).map((m) => {
                     const active = (selectedVideo.mask?.kind ?? "none") === m.id;
@@ -1111,10 +1093,12 @@ export function InspectorPanel() {
                         type="button"
                         aria-pressed={active}
                         onClick={() =>
-                          updateSegment(selectedVideo.id, {
+                          undoable(() => updateSegment(selectedVideo.id, {
                             mask:
                               m.id === "none"
                                 ? undefined
+                                : m.id === "path"
+                                ? defaultPathMask(selectedVideo.mask)
                                 : {
                                     kind: m.id,
                                     matteMaterialId: selectedVideo.mask?.matteMaterialId,
@@ -1124,7 +1108,7 @@ export function InspectorPanel() {
                                     feather: selectedVideo.mask?.feather ?? 0.35,
                                     stickersBehindSubject: selectedVideo.mask?.stickersBehindSubject ?? false,
                                   },
-                          })
+                          }))
                         }
                         className={`py-1.5 px-2 rounded border text-xs ${
                           active
@@ -1243,6 +1227,7 @@ export function InspectorPanel() {
                         </div>
                       );
                     })()}
+                    {selectedVideo.mask.kind === "path" && <PathMaskControls seg={selectedVideo} />}
                     <div className="space-y-1">
                       <label htmlFor="mask-bg-sel" className="text-xs text-muted">Background Replacement</label>
                       <select
@@ -1267,6 +1252,7 @@ export function InspectorPanel() {
                     </div>
                     <SliderRow
                       id="mask-rim"
+recordUndo
                       label="Rim Aura Glow"
                       value={selectedVideo.mask.rimGlow}
                       min={0}
@@ -1279,6 +1265,7 @@ export function InspectorPanel() {
                     />
                     <SliderRow
                       id="mask-feather"
+recordUndo
                       label="Edge Feather"
                       value={selectedVideo.mask.feather}
                       min={0}
@@ -1306,6 +1293,7 @@ export function InspectorPanel() {
                     </p>
                   </div>
                 )}
+                <BehindTextField key={selectedVideo.id} seg={selectedVideo} />
               </div>
             )}
             <div className="space-y-3">

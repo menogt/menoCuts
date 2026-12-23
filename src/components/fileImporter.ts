@@ -16,6 +16,7 @@ import {
   type DraftDocument,
   type EffectInstance,
   type KineticCaptionClip,
+  type StickerOverlay,
   type TransitionKind,
   type VideoMaterial,
   type VideoSegment,
@@ -1585,6 +1586,1054 @@ export async function triggerLoadRztrcRemakeProject(): Promise<void> {
   store.loadCustomDraft(
     draft,
     `Loaded Apothecary Diaries rztrc Remake (${videoSegments.length} cuts, Dual Emerald/Indigo LUTs, 3D Starfield Cards, Cursor Click, Starburst Tunnel).`
+  );
+}
+
+/**
+ * Isolated V2 1:1 Frame-Matched Remake (`?amv=rztrc-v2`):
+ * Duplicates the rztrc project without touching V1 (`?amv=rztrc`), incorporating every
+ * forensic frame-by-frame fix from the 40-frame ORIG vs BASE audit:
+ * - Exact raw source timestamps (clean face on Shot 2, open singing lips on Shot 9, reaching hand + orb on Shot 12)
+ * - Smooth keyframed AE camera moves (Shot 2 1.14x -> 1.74x pan-left, Shot 11 1.62x upper-right, Shot 13 1.38x push-in, Shot 15 -6.5 deg CCW tilt)
+ * - Dedicated V2 shaders: -10.5 deg (\) Plasma Whip (3.56s/17.16s), Horizontal Laser Whip (5.00s/18.60s), Cobalt Dark Bokeh Dip (5.98s),
+ *   3D Trapezoid & Zooming Hinged Dual Cards (6.03-7.62s), Organic 3D Starburst Particle Rays + Emerald God-Ray Emergence (11.63s/25.23s)
+ * - Optical Feet Stage Relighting, Hollow Outlined Drifting Thumbs-Up, Iridescent Pastel Orb + Orb-Hugging Arc Text, and zero-flash-box V2 Typography
+ */
+export async function triggerLoadRztrcV2Project(): Promise<void> {
+  const store = useEditorStore.getState();
+  store.setStatusNotice("Loading Apothecary Diaries rztrc Remake V2 (1:1 Frame-Matched)...");
+
+  if (typeof document !== "undefined" && "fonts" in document) {
+    const disp = getDisplayFontFamily().split(",")[0].trim();
+    await Promise.all([
+      document.fonts.load(`500 64px ${disp}`),
+      document.fonts.load(`700 64px ${disp}`),
+      document.fonts.load(`800 64px ${disp}`),
+      document.fonts.ready,
+    ]).catch(() => {});
+  }
+
+  const vidId = "rztrc-v2-apothecary-raw";
+  const vidIdB = "rztrc-v2-apothecary-raw-b";
+  const matteId = "rztrc-v2-apothecary-matte";
+  const vidUrl = "/rztrc-assets/apothecary_raw.mp4";
+  const matteUrl = "/rztrc-assets/apothecary_matte.mp4";
+  const [vidMeta, vidMetaB, matteMeta] = await Promise.all([
+    mediaRuntime.registerVideoElement(vidId, vidUrl),
+    mediaRuntime.registerVideoElement(vidIdB, vidUrl),
+    mediaRuntime.registerVideoElement(matteId, matteUrl),
+  ]);
+
+  const videoMat: VideoMaterial = {
+    id: vidId,
+    name: "Apothecary Diaries (Raw Main V2)",
+    kind: "video",
+    objectUrl: vidUrl,
+    thumbnailUrl: vidMeta.thumbnailUrl,
+    durationUs: vidMeta.durationUs,
+    width: vidMeta.width,
+    height: vidMeta.height,
+    accentHex: "#32ff9a",
+  };
+
+  const videoMatB: VideoMaterial = {
+    id: vidIdB,
+    name: "Apothecary Diaries (Dual-Card Singing Lips V2)",
+    kind: "video",
+    objectUrl: vidUrl,
+    thumbnailUrl: vidMetaB.thumbnailUrl,
+    durationUs: vidMetaB.durationUs,
+    width: vidMetaB.width,
+    height: vidMetaB.height,
+    accentHex: "#62fce3",
+  };
+
+  const matteMat: VideoMaterial = {
+    id: matteId,
+    name: "Apothecary Diaries (AI Alpha Matte V2)",
+    kind: "video",
+    objectUrl: matteUrl,
+    thumbnailUrl: matteMeta.thumbnailUrl,
+    durationUs: matteMeta.durationUs,
+    width: matteMeta.width,
+    height: matteMeta.height,
+    accentHex: "#50fce2",
+  };
+
+  const audId = "audio-rztrc-v2-illegal";
+  const audRes = await fetch("/rztrc-assets/rztrc_audio.mp3");
+  if (!audRes.ok) throw new Error("Missing rztrc audio track (/rztrc-assets/rztrc_audio.mp3).");
+  const audBlob = await audRes.blob();
+  const audFile = new File([audBlob], "PinkPantheress - Illegal (rztrc V2).mp3", {
+    type: "audio/mpeg",
+  });
+  const { durationUs: audDurUs, beatMap } = await mediaRuntime.loadUploadedAudio(audId, audFile);
+
+  const audioMat: AudioMaterial = {
+    id: audId,
+    name: "PinkPantheress - Illegal (rztrc V2)",
+    kind: "uploaded",
+    durationUs: audDurUs,
+    beatMap: { ...beatMap, gear: 1 },
+  };
+
+  type KfPoint = {
+    atFrac: number;
+    scale: number;
+    xOffset?: number;
+    yOffset?: number;
+    rotationDeg?: number;
+  };
+
+  type RztrcV2Shot = {
+    startSec: number;
+    endSec: number;
+    srcStartSec: number;
+    srcDurSec: number;
+    lut: "rztrc-emerald" | "rztrc-indigo";
+    trans: TransitionKind;
+    transMs: number;
+    curve: VideoSegment["speedCurve"];
+    animIn: VideoSegment["animIn"];
+    scale?: number;
+    xOffset?: number;
+    yOffset?: number;
+    kfs?: KfPoint[];
+    mask?: VideoSegment["mask"];
+    motionRig?: VideoSegment["motionRig"];
+  };
+
+  const passRecipe: RztrcV2Shot[] = [
+    // 1. Crossed hands opening on luminous emerald studio + crisp cyan wrist glow arc
+    {
+      startSec: 0.0,
+      endSec: 0.77,
+      srcStartSec: 0.0,
+      srcDurSec: 0.56,
+      lut: "rztrc-emerald",
+      trans: "none",
+      transMs: 0,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.08,
+      kfs: [
+        { atFrac: 0, scale: 1.08, yOffset: 0.01 },
+        { atFrac: 1, scale: 1.15, yOffset: 0.0 },
+      ],
+      mask: { kind: "dark-void-key", bgMode: "emerald-studio", rimGlow: 0.52, rimColor: "#50fce2", feather: 0.3 },
+      motionRig: { inPreset: "none", outPreset: "none", flowDir: 1, secondaryScale: 0.03, swingDeg: 0.9, velocityBlur: 0.75 },
+    },
+    // 2. Smiling Maomao bust: clean raw 0.90..2.44s (no ribbon blur at 1.15s/14.70s!) + smooth 1.14x -> 2.04x push-in & pan-left!
+    {
+      startSec: 0.77,
+      endSec: 2.53,
+      srcStartSec: 0.90,
+      srcDurSec: 1.54,
+      lut: "rztrc-emerald",
+      trans: "bloom-whip",
+      transMs: 260,
+      curve: "none",
+      animIn: "none",
+      scale: 1.14,
+      kfs: [
+        { atFrac: 0.0, scale: 1.14, xOffset: -0.01, yOffset: 0.0 },
+        { atFrac: 0.52, scale: 1.44, xOffset: -0.16, yOffset: 0.04 },
+        { atFrac: 1.0, scale: 2.04, xOffset: -0.34, yOffset: 0.10 },
+      ],
+      mask: { kind: "dark-void-key", bgMode: "emerald-studio", rimGlow: 0.24, rimColor: "#54fce2", feather: 0.28 },
+      motionRig: { inPreset: "none", outPreset: "none", anchorX: 0.38, anchorY: 0.44, flowDir: 1, secondaryScale: 0.02, circularShake: 0.1, swingDeg: 0.9, swingFreqHz: 0.9, velocityBlur: 0.75 },
+    },
+    // 3. Jinshi CU
+    {
+      startSec: 2.53,
+      endSec: 3.07,
+      srcStartSec: 2.53,
+      srcDurSec: 0.82,
+      lut: "rztrc-emerald",
+      trans: "bloom-whip",
+      transMs: 260,
+      curve: "slam-coast",
+      animIn: "none",
+      scale: 1.08,
+      kfs: [
+        { atFrac: 0, scale: 1.08 },
+        { atFrac: 1, scale: 1.14 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", anchorX: 0.52, anchorY: 0.44, flowDir: -1, secondaryScale: 0.03, circularShake: 0.11, swingDeg: 1.0, swingFreqHz: 1.05, velocityBlur: 0.75 },
+    },
+    // 4. Maomao freckles CU (entered via clean soft double-ghost hair sweep — zero green horizontal stripes at 3.08s!)
+    {
+      startSec: 3.07,
+      endSec: 3.56,
+      srcStartSec: 3.40,
+      srcDurSec: 0.48,
+      lut: "rztrc-emerald",
+      trans: "double-ghost",
+      transMs: 240,
+      curve: "slam-coast",
+      animIn: "none",
+      scale: 1.06,
+      kfs: [
+        { atFrac: 0, scale: 1.06 },
+        { atFrac: 1, scale: 1.12 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", anchorX: 0.5, anchorY: 0.42, flowDir: 1, secondaryScale: 0.03, circularShake: 0.1, swingDeg: 0.9, swingFreqHz: 1.05, velocityBlur: 0.75 },
+    },
+    // 5. Walking courtyard feet ("you're"): entered via 420ms -10.5 deg (\) Plasma Whip + optical feet-lighting stage!
+    {
+      startSec: 3.56,
+      endSec: 4.43,
+      srcStartSec: 3.97,
+      srcDurSec: 0.72,
+      lut: "rztrc-emerald",
+      trans: "plasma-whip-v2",
+      transMs: 420,
+      curve: "slam-coast",
+      animIn: "none",
+      scale: 1.08,
+      kfs: [
+        { atFrac: 0, scale: 1.08 },
+        { atFrac: 1, scale: 1.14 },
+      ],
+      mask: { kind: "feet-lighting", bgMode: "original", rimGlow: 0, rimColor: "#54fce2", feather: 0.3 },
+      motionRig: { inPreset: "none", outPreset: "none", flowDir: -1, secondaryScale: 0.03, circularShake: 0.09, swingDeg: 0.8, swingFreqHz: 1.0, velocityBlur: 0.75 },
+    },
+    // 6. Jinshi courtyard + drifting hollow outlined Thumbs-Up click (srcStartSec 4.76 ensures 100% Jinshi at 4.43s/4.45s!)
+    {
+      startSec: 4.43,
+      endSec: 5.0,
+      srcStartSec: 4.76,
+      srcDurSec: 0.50,
+      lut: "rztrc-emerald",
+      trans: "bloom-whip",
+      transMs: 140,
+      curve: "slam-coast",
+      animIn: "none",
+      scale: 1.18,
+      xOffset: -0.05,
+      kfs: [
+        { atFrac: 0, scale: 1.18, xOffset: -0.05 },
+        { atFrac: 1, scale: 1.24, xOffset: -0.05 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", flowDir: 1, secondaryScale: 0.03, circularShake: 0.1, swingDeg: 0.9, swingFreqHz: 1.1, velocityBlur: 0.75 },
+    },
+    // 7. Maomao green robe: entered via 360ms Horizontal White/Peach/Mint Laser Whip (4.82-5.18s) + dark cursor pill
+    {
+      startSec: 5.0,
+      endSec: 6.03,
+      srcStartSec: 5.30,
+      srcDurSec: 1.02,
+      lut: "rztrc-emerald",
+      trans: "laser-whip-v2",
+      transMs: 360,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.22,
+      xOffset: 0.08,
+      kfs: [
+        { atFrac: 0, scale: 1.22, xOffset: 0.08 },
+        { atFrac: 1, scale: 1.28, xOffset: 0.08 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", anchorX: 0.58, anchorY: 0.44, flowDir: -1, secondaryScale: 0.03, circularShake: 0.09, swingDeg: 0.8, swingFreqHz: 1.0, velocityBlur: 0.7 },
+    },
+    // 8. Single 3D Trapezoid Starfield Card + wide hollow neon "Retro" (entered via 420ms pitch-dark cobalt bokeh dip at 5.98s)
+    {
+      startSec: 6.03,
+      endSec: 6.9,
+      srcStartSec: 6.40,
+      srcDurSec: 1.45,
+      lut: "rztrc-indigo",
+      trans: "indigo-defocus-v2",
+      transMs: 420,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.02,
+      kfs: [
+        { atFrac: 0, scale: 1.02 },
+        { atFrac: 1, scale: 1.05 },
+      ],
+    },
+    // 9. Dual Hinged 3D Cards held through 7.62s (with open singing lips on V2 top track!)
+    {
+      startSec: 6.9,
+      endSec: 7.62,
+      srcStartSec: 6.95,
+      srcDurSec: 0.90,
+      lut: "rztrc-indigo",
+      trans: "none",
+      transMs: 0,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.0,
+      yOffset: 0.25,
+    },
+    // 10. Starry midnight-blue dress, clasped hands
+    {
+      startSec: 7.62,
+      endSec: 8.67,
+      srcStartSec: 9.06,
+      srcDurSec: 0.86,
+      lut: "rztrc-indigo",
+      trans: "indigo-defocus-v2",
+      transMs: 220,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.18,
+      kfs: [
+        { atFrac: 0, scale: 1.18, yOffset: 0.02 },
+        { atFrac: 1, scale: 1.25, yOffset: 0.02 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", flowDir: 1, secondaryScale: 0.03, circularShake: 0.1, swingDeg: 0.9, swingFreqHz: 0.9, velocityBlur: 0.7 },
+    },
+    // 11. Starry dress zoomed 1.88x into hands/sleeve on right (yOffset -0.08 crops head above top!) + large pastel orb + curved text!
+    {
+      startSec: 8.67,
+      endSec: 9.33,
+      srcStartSec: 9.96,
+      srcDurSec: 0.58,
+      lut: "rztrc-indigo",
+      trans: "double-ghost",
+      transMs: 220,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.86,
+      xOffset: 0.24,
+      yOffset: -0.08,
+      kfs: [
+        { atFrac: 0, scale: 1.84, xOffset: 0.23, yOffset: -0.08 },
+        { atFrac: 1, scale: 1.94, xOffset: 0.25, yOffset: -0.09 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", flowDir: -1, secondaryScale: 0.02, circularShake: 0.09, swingDeg: 0.8, swingFreqHz: 0.95, velocityBlur: 0.7 },
+    },
+    // 12. Silhouetted left hand reaching right up beside floating blurry iridescent holographic orb (exact raw 10.74..11.04s!)
+    {
+      startSec: 9.33,
+      endSec: 9.97,
+      srcStartSec: 10.74,
+      srcDurSec: 0.30,
+      lut: "rztrc-indigo",
+      trans: "double-ghost",
+      transMs: 200,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.12,
+      kfs: [
+        { atFrac: 0, scale: 1.10, xOffset: 0.02, yOffset: -0.02 },
+        { atFrac: 1, scale: 1.16, xOffset: 0.02, yOffset: -0.02 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", flowDir: 1, secondaryScale: 0.03, circularShake: 0.1, swingDeg: 0.9, swingFreqHz: 1.0, velocityBlur: 0.75 },
+    },
+    // 13. Red/pink dance outfit under starry sky + smooth push-in to 1.52x + white circular C-arc + "Hey!" / "Hey"
+    {
+      startSec: 9.97,
+      endSec: 10.97,
+      srcStartSec: 11.24,
+      srcDurSec: 1.04,
+      lut: "rztrc-indigo",
+      trans: "double-ghost",
+      transMs: 220,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.08,
+      kfs: [
+        { atFrac: 0.0, scale: 1.08, xOffset: -0.02, yOffset: 0.0 },
+        { atFrac: 0.42, scale: 1.16, xOffset: -0.04, yOffset: 0.04 },
+        { atFrac: 1.0, scale: 1.54, xOffset: -0.08, yOffset: 0.15 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", anchorX: 0.46, anchorY: 0.42, flowDir: -1, secondaryScale: 0.03, circularShake: 0.11, swingDeg: 1.0, swingFreqHz: 1.0, velocityBlur: 0.75 },
+    },
+    // 14. Wide palace wall under blue firefly dome (holds until 11.88s so 11.65s shows blue dome + 3D cyan particle streaks!)
+    {
+      startSec: 10.97,
+      endSec: 11.88,
+      srcStartSec: 12.40,
+      srcDurSec: 0.58,
+      lut: "rztrc-indigo",
+      trans: "bokeh-wipe",
+      transMs: 260,
+      curve: "slam-coast",
+      animIn: "none",
+      scale: 1.05,
+      kfs: [
+        { atFrac: 0, scale: 1.05 },
+        { atFrac: 1, scale: 1.12 },
+      ],
+      motionRig: { inPreset: "none", outPreset: "none", flowDir: 1, secondaryScale: 0.03, swingDeg: 0.8, velocityBlur: 0.75 },
+    },
+    // 15. 760ms Organic 3D Starburst Particle Streaks (11.50-12.26s) -> Volumetric Emerald God-Ray Face Emergence + -6.5 deg CCW tilt!
+    {
+      startSec: 11.88,
+      endSec: 13.6,
+      srcStartSec: 13.14,
+      srcDurSec: 1.66,
+      lut: "rztrc-emerald",
+      trans: "starburst-v2",
+      transMs: 760,
+      curve: "hero",
+      animIn: "none",
+      scale: 1.06,
+      kfs: [
+        { atFrac: 0.0, scale: 1.06, xOffset: 0.0, yOffset: 0.0, rotationDeg: 0.0 },
+        { atFrac: 0.36, scale: 1.10, xOffset: 0.0, yOffset: 0.01, rotationDeg: -1.5 },
+        { atFrac: 1.0, scale: 1.18, xOffset: 0.01, yOffset: 0.02, rotationDeg: -6.5 },
+      ],
+      mask: { kind: "feet-lighting", bgMode: "emerald-studio", rimGlow: 0.18, rimColor: "#48f5d8", feather: 0.35 },
+      motionRig: { inPreset: "none", outPreset: "none", anchorX: 0.5, anchorY: 0.34, flowDir: 1, secondaryScale: 0.02, circularShake: 0.09, swingDeg: 0.7, swingFreqHz: 0.85, velocityBlur: 0.7 },
+    },
+  ];
+
+  const videoSegments: VideoSegment[] = [];
+  const buildPass = (passIdx: number, offsetSec: number) => {
+    passRecipe.forEach((c, idx) => {
+      const startSec = offsetSec + c.startSec;
+      const endSec = offsetSec + c.endSec;
+      const durUs = Math.round((endSec - startSec) * US_PER_SEC);
+      const transKind: TransitionKind =
+        passIdx === 1 && idx === 0 ? "bloom-whip" : c.trans;
+      const transMs = passIdx === 1 && idx === 0 ? 260 : c.transMs;
+      const baseScale = c.scale ?? 1;
+      const baseX = c.xOffset ?? 0;
+      const baseY = c.yOffset ?? 0;
+
+      const keyframes = (c.kfs ?? []).map((kp, ki) => ({
+        id: `rz2-kf-${passIdx}-${idx}-${ki}`,
+        offsetUs: Math.round(kp.atFrac * durUs),
+        scale: kp.scale,
+        xOffset: kp.xOffset ?? baseX,
+        yOffset: kp.yOffset ?? baseY,
+        rotationDeg: kp.rotationDeg ?? 0,
+        opacity: 1,
+      }));
+
+      const isDualStackBottom = idx === 8;
+      videoSegments.push({
+        id: `rz2-seg-p${passIdx + 1}-${idx + 1}`,
+        materialId: vidId,
+        sourceRange: {
+          startUs: Math.round(c.srcStartSec * US_PER_SEC),
+          durationUs: Math.round(c.srcDurSec * US_PER_SEC),
+        },
+        targetRange: {
+          startUs: Math.round(startSec * US_PER_SEC),
+          durationUs: durUs,
+        },
+        speed: 1,
+        transitionIn: { kind: transKind, durationUs: transMs * 1000 },
+        ...createDefaultSegmentFields(0),
+        fitMode: isDualStackBottom ? "contain" : "cover",
+        crop: isDualStackBottom
+          ? { top: 0.25, right: 0, bottom: 0.25, left: 0 }
+          : { top: 0, right: 0, bottom: 0, left: 0 },
+        muted: true,
+        scale: baseScale,
+        xOffset: baseX,
+        yOffset: baseY,
+        keyframes,
+        lutOverride: c.lut,
+        mask: c.mask ? { ...c.mask } : undefined,
+        motionRig: c.motionRig ? { ...c.motionRig } : undefined,
+        speedCurve: c.curve,
+        animIn: passIdx === 0 && idx === 0 ? "fade-in" : c.animIn,
+        animInUs: passIdx === 0 && idx === 0 ? 280_000 : 220_000,
+        animOut: "none",
+        animOutUs: 220_000,
+      });
+
+      // V2 Top-Half independent source clip: open singing lips & white-drop gold earring ECU (RAW 8.58..9.00s!)
+      if (isDualStackBottom) {
+        videoSegments.push({
+          id: `rz2-seg-p${passIdx + 1}-v2-lips`,
+          materialId: vidIdB,
+          sourceRange: {
+            startUs: Math.round(8.58 * US_PER_SEC),
+            durationUs: Math.round(0.42 * US_PER_SEC),
+          },
+          targetRange: {
+            startUs: Math.round(startSec * US_PER_SEC),
+            durationUs: durUs,
+          },
+          speed: 1,
+          transitionIn: { kind: "none", durationUs: 0 },
+          ...createDefaultSegmentFields(1),
+          fitMode: "contain",
+          crop: { top: 0.25, right: 0, bottom: 0.25, left: 0 },
+          muted: true,
+          scale: 1.0,
+          xOffset: 0,
+          yOffset: -0.25,
+          keyframes: [],
+          lutOverride: "rztrc-indigo",
+          speedCurve: "hero",
+          animIn: "none",
+          animInUs: 0,
+          animOut: "none",
+          animOutUs: 0,
+        });
+      }
+    });
+  };
+
+  buildPass(0, 0);
+  buildPass(1, 13.6);
+
+  // 16. Pure Black Outro Tail (27.20s -> 31.07s)
+  const totalSec = Math.max(31.07, Math.min(31.2, audDurUs / US_PER_SEC));
+  const totalUs = Math.round(totalSec * US_PER_SEC);
+  const outroStartUs = Math.round(27.2 * US_PER_SEC);
+  videoSegments.push({
+    id: "rz2-seg-outro",
+    materialId: vidId,
+    sourceRange: {
+      startUs: Math.round(14.92 * US_PER_SEC),
+      durationUs: Math.round(0.68 * US_PER_SEC),
+    },
+    targetRange: {
+      startUs: outroStartUs,
+      durationUs: Math.max(1_000_000, totalUs - outroStartUs),
+    },
+    speed: 0.25,
+    transitionIn: { kind: "dip-black", durationUs: 260_000 },
+    ...createDefaultSegmentFields(0),
+    fitMode: "cover",
+    muted: true,
+    opacity: 0.0,
+    lutOverride: "rztrc-emerald",
+    speedCurve: "none",
+    animIn: "none",
+    animInUs: 200_000,
+    animOut: "fade-out",
+    animOutUs: 1_000_000,
+  });
+
+  const mainAudioSeg = createDefaultAudioSegment("rz2-aud-main", audId, totalUs, 0);
+  mainAudioSeg.volume = 0.96;
+  mainAudioSeg.fadeInUs = 80_000;
+  mainAudioSeg.fadeOutUs = 850_000;
+  mainAudioSeg.bassDb = 2.0;
+  mainAudioSeg.trebleDb = 1.5;
+
+  const mkCapStaggered = (
+    id: string,
+    startSec: number,
+    endSec: number,
+    wordsWithOffsets: Array<[string, number]>,
+    style: KineticCaptionClip["style"],
+    xPercent: number,
+    yPercent: number,
+    align: "left" | "center" | "right",
+    fontSizePx: number
+  ): KineticCaptionClip => {
+    const startUs = Math.round(startSec * US_PER_SEC);
+    const endUs = Math.round(endSec * US_PER_SEC);
+    return {
+      id,
+      startUs,
+      durationUs: endUs - startUs,
+      style,
+      xPercent,
+      yPercent,
+      align,
+      fontSizePx,
+      words: wordsWithOffsets.map(([text, relSec]) => ({
+        text,
+        startUs: startUs + Math.round(relSec * US_PER_SEC),
+        endUs,
+      })),
+    };
+  };
+
+  const captions: KineticCaptionClip[] = [
+    // Pass 1 (0.00s -> 13.60s)
+    mkCapStaggered(
+      "rz2-p1-1",
+      0.86,
+      1.92,
+      [
+        ["My name is", 0.0],
+        ["PINK", 0.18],
+        ["and I'm", 0.68],
+      ],
+      "rztrc-v2-hero",
+      73,
+      49,
+      "center",
+      90
+    ),
+    mkCapStaggered(
+      "rz2-p1-2",
+      1.92,
+      2.51,
+      [
+        ["really", 0.0],
+        ["glad", 0.08],
+        ["to", 0.16],
+      ],
+      "rztrc-v2-hero",
+      71,
+      46,
+      "center",
+      116
+    ),
+    mkCapStaggered("rz2-p1-3", 3.92, 4.42, [["you're", 0.0]], "rztrc-v2-hero", 55, 65, "center", 118),
+    mkCapStaggered(
+      "rz2-p1-4",
+      5.40,
+      5.88,
+      [
+        ["by", 0.0],
+        ["some", 0.22],
+      ],
+      "rztrc-v2-pill",
+      16,
+      36,
+      "center",
+      50
+    ),
+    mkCapStaggered("rz2-p1-5", 6.03, 6.9, [["Retro", 0.0]], "rztrc-v2-retro", 50, 25, "center", 164),
+    mkCapStaggered(
+      "rz2-p1-6",
+      8.67,
+      9.33,
+      [
+        ["is", 0.0],
+        ["this", 0.05],
+        ["illegal?", 0.1],
+      ],
+      "rztrc-v2-orb-arc",
+      41,
+      88,
+      "center",
+      50
+    ),
+    mkCapStaggered("rz2-p1-7", 10.48, 10.97, [["Hey!", 0.0]], "rztrc-v2-hey", 74, 41, "center", 162),
+
+    // Pass 2 (13.60s -> 27.20s)
+    mkCapStaggered(
+      "rz2-p2-1",
+      14.42,
+      15.12,
+      [
+        ["I've suffered", 0.0],
+        ["quite", 0.16],
+      ],
+      "rztrc-v2-hero",
+      75,
+      53,
+      "center",
+      78
+    ),
+    mkCapStaggered(
+      "rz2-p2-2",
+      15.12,
+      15.64,
+      [
+        ["a few", 0.0],
+        ["times", 0.12],
+      ],
+      "rztrc-v2-hero",
+      73,
+      50,
+      "center",
+      90
+    ),
+    mkCapStaggered(
+      "rz2-p2-3",
+      15.64,
+      16.12,
+      [
+        ["with", 0.0],
+        ["PARANOIA", 0.1],
+      ],
+      "rztrc-v2-hero",
+      72,
+      50,
+      "center",
+      84
+    ),
+    mkCapStaggered("rz2-p2-4", 17.52, 18.02, [["oh what's", 0.0]], "rztrc-v2-hero", 54, 65, "center", 104),
+    mkCapStaggered(
+      "rz2-p2-5",
+      19.00,
+      19.48,
+      [
+        ["I", 0.0],
+        ["should", 0.22],
+      ],
+      "rztrc-v2-pill",
+      18,
+      36,
+      "center",
+      50
+    ),
+    mkCapStaggered("rz2-p2-6", 19.63, 20.5, [["Retro", 0.0]], "rztrc-v2-retro", 50, 25, "center", 164),
+    mkCapStaggered(
+      "rz2-p2-7",
+      22.27,
+      22.93,
+      [
+        ["here's", 0.0],
+        ["twenty", 0.04],
+        ["for", 0.08],
+        ["ya", 0.12],
+      ],
+      "rztrc-v2-orb-arc",
+      41,
+      88,
+      "center",
+      48
+    ),
+    mkCapStaggered("rz2-p2-8", 24.08, 24.57, [["Hey", 0.0]], "rztrc-v2-hey", 71, 41, "center", 168),
+
+    // Pure Black + Mint-Bloom Two-Line Outro ("Edited by:" + underline + "@rztrc")
+    mkCapStaggered(
+      "rz2-outro",
+      27.22,
+      30.9,
+      [
+        ["Edited by:", 0.0],
+        ["@rztrc", 0.12],
+      ],
+      "rztrc-v2-outro",
+      50,
+      50,
+      "center",
+      56
+    ),
+  ];
+
+  const effects: EffectInstance[] = [
+    {
+      id: "rz2-fx-halftone",
+      kind: "halftone-glow",
+      name: "Pop Halftone Glow",
+      enabled: true,
+      intensity: 0.16,
+      speed: 1,
+      beatReactive: true,
+      zOrder: 0,
+      startUs: 0,
+      durationUs: outroStartUs,
+    },
+    {
+      id: "rz2-fx-deepglow",
+      kind: "deep-glow",
+      name: "Deep Glow + Ink Sharpen",
+      enabled: true,
+      intensity: 0.22,
+      speed: 1,
+      beatReactive: true,
+      zOrder: 1,
+      startUs: 0,
+      durationUs: outroStartUs,
+    },
+    {
+      id: "rz2-fx-circshake",
+      kind: "circular-shake",
+      name: "Subtle 2D Circular Float",
+      enabled: true,
+      intensity: 0.07,
+      speed: 0.52,
+      beatReactive: false,
+      zOrder: 9,
+      startUs: 0,
+      durationUs: outroStartUs,
+    },
+    {
+      id: "rz2-fx-puddle-p1",
+      kind: "warp-puddle",
+      name: "S_WarpPuddle Starry (P1)",
+      enabled: true,
+      intensity: 0.1,
+      speed: 0.7,
+      beatReactive: true,
+      zOrder: 7,
+      startUs: Math.round(7.62 * US_PER_SEC),
+      durationUs: Math.round(4.01 * US_PER_SEC),
+    },
+    {
+      id: "rz2-fx-puddle-p2",
+      kind: "warp-puddle",
+      name: "S_WarpPuddle Starry (P2)",
+      enabled: true,
+      intensity: 0.11,
+      speed: 0.72,
+      beatReactive: true,
+      zOrder: 8,
+      startUs: Math.round(21.22 * US_PER_SEC),
+      durationUs: Math.round(4.01 * US_PER_SEC),
+    },
+    // Pass 1 V2 3D Starfield Cards: single trapezoid (6.03-6.90s) -> dual hinged zooming cards (6.90-7.62s)
+    {
+      id: "rz2-fx-cards-p1-single",
+      kind: "rztrc-cards-v2",
+      name: "3D Trapezoid Card V2 (P1)",
+      enabled: true,
+      intensity: 0.62,
+      speed: 0.9,
+      beatReactive: false,
+      zOrder: 3,
+      startUs: Math.round(6.03 * US_PER_SEC),
+      durationUs: Math.round(0.87 * US_PER_SEC),
+    },
+    {
+      id: "rz2-fx-cards-p1-dual",
+      kind: "rztrc-cards-v2",
+      name: "3D Hinged Dual Cards V2 (P1)",
+      enabled: true,
+      intensity: 0.95,
+      speed: 1.0,
+      beatReactive: true,
+      zOrder: 4,
+      startUs: Math.round(6.9 * US_PER_SEC),
+      durationUs: Math.round(0.72 * US_PER_SEC),
+    },
+    // Pass 2 V2 3D Starfield Cards: single trapezoid (19.63-20.50s) -> dual hinged zooming cards (20.50-21.22s)
+    {
+      id: "rz2-fx-cards-p2-single",
+      kind: "rztrc-cards-v2",
+      name: "3D Trapezoid Card V2 (P2)",
+      enabled: true,
+      intensity: 0.62,
+      speed: 0.95,
+      beatReactive: false,
+      zOrder: 5,
+      startUs: Math.round(19.63 * US_PER_SEC),
+      durationUs: Math.round(0.87 * US_PER_SEC),
+    },
+    {
+      id: "rz2-fx-cards-p2-dual",
+      kind: "rztrc-cards-v2",
+      name: "3D Hinged Dual Cards V2 (P2)",
+      enabled: true,
+      intensity: 0.96,
+      speed: 1.05,
+      beatReactive: true,
+      zOrder: 6,
+      startUs: Math.round(20.5 * US_PER_SEC),
+      durationUs: Math.round(0.72 * US_PER_SEC),
+    },
+  ];
+
+  const stickers: StickerOverlay[] = [
+    // Subtle mint bokeh dust across Act 1 & Act 2 emerald studio sections
+    {
+      id: "rz2-st-bokeh-1",
+      kind: "bokeh-orbs",
+      name: "Mint Bokeh Orbs (P1A)",
+      startUs: 0,
+      durationUs: Math.round(3.45 * US_PER_SEC),
+      xPercent: 50,
+      yPercent: 50,
+      scale: 0.84,
+      opacity: 0.28,
+      labelText: "BOKEH",
+    },
+    {
+      id: "rz2-st-bokeh-2",
+      kind: "bokeh-orbs",
+      name: "Mint Bokeh Orbs (P1 Finale)",
+      startUs: Math.round(12.0 * US_PER_SEC),
+      durationUs: Math.round(1.6 * US_PER_SEC),
+      xPercent: 50,
+      yPercent: 50,
+      scale: 0.9,
+      opacity: 0.34,
+      labelText: "BOKEH",
+    },
+    {
+      id: "rz2-st-bokeh-3",
+      kind: "bokeh-orbs",
+      name: "Mint Bokeh Orbs (P2A)",
+      startUs: Math.round(13.6 * US_PER_SEC),
+      durationUs: Math.round(3.45 * US_PER_SEC),
+      xPercent: 50,
+      yPercent: 50,
+      scale: 0.84,
+      opacity: 0.28,
+      labelText: "BOKEH",
+    },
+    {
+      id: "rz2-st-bokeh-4",
+      kind: "bokeh-orbs",
+      name: "Mint Bokeh Orbs (P2 Finale)",
+      startUs: Math.round(25.6 * US_PER_SEC),
+      durationUs: Math.round(1.6 * US_PER_SEC),
+      xPercent: 50,
+      yPercent: 50,
+      scale: 0.9,
+      opacity: 0.34,
+      labelText: "BOKEH",
+    },
+    // Crisp cyan glowing wrist C-arc on Shot 1 Hands (ORIG 00.35s)
+    {
+      id: "rz2-st-wrist-p1",
+      kind: "iridescent-orb",
+      name: "Cyan Wrist Glow Arc (P1)",
+      startUs: 0,
+      durationUs: Math.round(0.75 * US_PER_SEC),
+      xPercent: 55,
+      yPercent: 50,
+      scale: 1.08,
+      opacity: 0.98,
+      labelText: "WRIST_ARC",
+    },
+    {
+      id: "rz2-st-wrist-p2",
+      kind: "iridescent-orb",
+      name: "Cyan Wrist Glow Arc (P2)",
+      startUs: Math.round(13.6 * US_PER_SEC),
+      durationUs: Math.round(0.75 * US_PER_SEC),
+      xPercent: 55,
+      yPercent: 50,
+      scale: 1.08,
+      opacity: 0.98,
+      labelText: "WRIST_ARC",
+    },
+    // Subtle trim-path sweeping accent lines across Shot 2 bust
+    {
+      id: "rz2-st-arcs-p1",
+      kind: "gesture-arcs",
+      name: "Bust Trim-Path Arcs (P1)",
+      startUs: Math.round(1.15 * US_PER_SEC),
+      durationUs: Math.round(1.35 * US_PER_SEC),
+      xPercent: 56,
+      yPercent: 64,
+      scale: 1.15,
+      opacity: 0.72,
+      labelText: "ARCS",
+    },
+    {
+      id: "rz2-st-arcs-p2",
+      kind: "gesture-arcs",
+      name: "Bust Trim-Path Arcs (P2)",
+      startUs: Math.round(14.75 * US_PER_SEC),
+      durationUs: Math.round(1.35 * US_PER_SEC),
+      xPercent: 56,
+      yPercent: 64,
+      scale: 1.15,
+      opacity: 0.72,
+      labelText: "ARCS",
+    },
+    // Hollow dark-outlined Thumbs-Up circle drifting (66%, 39%) -> (72%, 55%) and exiting BEFORE 4.82s laser whip!
+    {
+      id: "rz2-st-like-p1",
+      kind: "cursor-like",
+      name: "Hollow Outlined Thumbs-Up (P1)",
+      startUs: Math.round(4.43 * US_PER_SEC),
+      durationUs: Math.round(0.39 * US_PER_SEC),
+      xPercent: 66,
+      yPercent: 39,
+      scale: 1.05,
+      opacity: 1,
+      labelText: "LIKE_V2",
+    },
+    {
+      id: "rz2-st-like-p2",
+      kind: "cursor-like",
+      name: "Hollow Outlined Thumbs-Up (P2)",
+      startUs: Math.round(18.03 * US_PER_SEC),
+      durationUs: Math.round(0.39 * US_PER_SEC),
+      xPercent: 66,
+      yPercent: 39,
+      scale: 1.05,
+      opacity: 1,
+      labelText: "LIKE_V2",
+    },
+    // Large luminous iridescent pastel holographic orb on Shot 11 ("is this illegal?" / "here's twenty for ya")
+    {
+      id: "rz2-st-orb-p1",
+      kind: "iridescent-orb",
+      name: "Iridescent Pastel Orb (P1)",
+      startUs: Math.round(8.67 * US_PER_SEC),
+      durationUs: Math.round(0.66 * US_PER_SEC),
+      xPercent: 41,
+      yPercent: 88,
+      scale: 1.12,
+      opacity: 0.98,
+      labelText: "ORB",
+    },
+    {
+      id: "rz2-st-orb-p2",
+      kind: "iridescent-orb",
+      name: "Iridescent Pastel Orb (P2)",
+      startUs: Math.round(22.27 * US_PER_SEC),
+      durationUs: Math.round(0.66 * US_PER_SEC),
+      xPercent: 41,
+      yPercent: 88,
+      scale: 1.12,
+      opacity: 0.98,
+      labelText: "ORB",
+    },
+    // Crisp white circular C-arc cleanly framing "Hey!" (10.72s) and "Hey" (24.30s)
+    {
+      id: "rz2-st-heyarc-p1",
+      kind: "iridescent-orb",
+      name: "Hey Circular Trim-Arc (P1)",
+      startUs: Math.round(10.46 * US_PER_SEC),
+      durationUs: Math.round(0.51 * US_PER_SEC),
+      xPercent: 72,
+      yPercent: 41,
+      scale: 1.06,
+      opacity: 0.98,
+      labelText: "HEY_ARC_1",
+    },
+    {
+      id: "rz2-st-heyarc-p2",
+      kind: "iridescent-orb",
+      name: "Hey Circular Trim-Arc (P2)",
+      startUs: Math.round(24.06 * US_PER_SEC),
+      durationUs: Math.round(0.51 * US_PER_SEC),
+      xPercent: 66,
+      yPercent: 44,
+      scale: 1.08,
+      opacity: 0.98,
+      labelText: "HEY_ARC_2",
+    },
+  ];
+
+  const draft: DraftDocument = {
+    id: "apothecary-diaries-rztrc-remake-v2",
+    name: "Apothecary Diaries rztrc Remake V2",
+    revision: 1,
+    fps: 30,
+    aspectRatio: "16:9",
+    durationUs: totalUs,
+    materials: { videos: [videoMat, videoMatB, matteMat], audios: [audioMat] },
+    videoSegments,
+    audioSegments: [mainAudioSeg],
+    activeAudioId: audId,
+    audioSettings: createDefaultAudioSettings(),
+    colorGrade: {
+      ...createDefaultColorGrade(),
+      contrast: 0.09,
+      saturation: 0.14,
+      highlights: -0.06,
+      shadows: -0.02,
+      vignette: 0.16,
+      lutId: "rztrc-emerald",
+      lutIntensity: 0.86,
+    },
+    colorWheels: createDefaultColorWheels(),
+    hsl: createDefaultHsl(),
+    chromaKey: createDefaultChromaKey(),
+    effects,
+    stickers,
+    captions,
+    markers: [
+      { id: "mk-rz2-1", timeUs: Math.round(0.86 * US_PER_SEC), label: "PINK", color: "#ff58c4" },
+      { id: "mk-rz2-2", timeUs: Math.round(3.56 * US_PER_SEC), label: "Plasma Whip", color: "#32ff9a" },
+      { id: "mk-rz2-3", timeUs: Math.round(5.0 * US_PER_SEC), label: "Laser Whip", color: "#ff9b7a" },
+      { id: "mk-rz2-4", timeUs: Math.round(6.03 * US_PER_SEC), label: "Retro 3D", color: "#6ec6ff" },
+      { id: "mk-rz2-5", timeUs: Math.round(8.67 * US_PER_SEC), label: "Pastel Orb", color: "#7ce8ff" },
+      { id: "mk-rz2-6", timeUs: Math.round(11.63 * US_PER_SEC), label: "Starburst Rays", color: "#48f5d8" },
+      { id: "mk-rz2-7", timeUs: outroStartUs, label: "Outro", color: "#45f0d0" },
+    ],
+    trackControls: createDefaultTrackControls(),
+  };
+
+  store.loadCustomDraft(
+    draft,
+    `Loaded Apothecary Diaries rztrc Remake V2 (${videoSegments.length} cuts, 1:1 Frame-Matched Shaders, Keyframes & Typography).`
   );
 }
 

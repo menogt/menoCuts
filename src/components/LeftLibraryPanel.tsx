@@ -3,6 +3,7 @@
 import { useState, type ChangeEvent, type DragEvent } from "react";
 import { EFFECT_CATALOG } from "@/engine/aiDirector";
 import { SFX_CATALOG } from "@/engine/audioEngine";
+import { TRANSITION_CATALOG } from "@/engine/catalog";
 import { parseCubeLut } from "@/engine/colorMath";
 import { STICKER_CATALOG } from "@/engine/overlays";
 import {
@@ -13,41 +14,13 @@ import {
   type TransitionKind,
 } from "@/engine/types";
 import { useEditorStore, type LeftTabId } from "@/store/useEditorStore";
+import { BeatDipPanel } from "./inspector/BeatDipControls";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
 import { mediaRuntime } from "./mediaRuntime";
 
-const TRANSITION_CARDS: Array<{ kind: TransitionKind; name: string; cat: string; desc: string }> = [
-  { kind: "tile-zoom-warp", name: "Tile Zoom Warp", cat: "AMV", desc: "Xenoz 3x3 mirrored zoom-out into Optics barrel warp." },
-  { kind: "eye-zoom-punch", name: "Eye Zoom Punch", cat: "AMV", desc: "2.1x eye slam cut pulling back with radial blur." },
-  { kind: "whip-whiteout", name: "Whip Whiteout", cat: "AMV", desc: "Pre-dip into 180px horizontal white/cyan smear." },
-  { kind: "bleach-impact", name: "Bleach Impact", cat: "AMV", desc: "Silver bleach-bypass hold exploding into bloom." },
-  { kind: "beat-blackout", name: "Blackout Drop", cat: "AMV", desc: "Heavy defocus into crisp 4-frame black drop." },
-  { kind: "anamorphic-streak", name: "Anamorphic Streak", cat: "AMV", desc: "Neptun magenta/amber horizontal laser flare cut." },
-  { kind: "film-burn", name: "Warm Film Burn", cat: "AMV", desc: "Neptun tangerine bokeh burn + soft defocus." },
-  { kind: "pip-box-zoom", name: "PiP Box Zoom", cat: "AMV", desc: "Kakashi/Itachi center framed zoom-box reveal." },
-  { kind: "tunnel-warp", name: "3D Tunnel Warp", cat: "AMV", desc: "Marin mirror-hallway warp into white-cyan flash." },
-  { kind: "double-ghost", name: "Double Ghost", cat: "AMV", desc: "Molob double-exposure translucent ghost dissolve." },
-  { kind: "film-strip-scroll", name: "35mm Film Scroll", cat: "AMV", desc: "script stacked film-strip vertical scroll with sprockets." },
-  { kind: "bokeh-wipe", name: "Bokeh Orb Wipe", cat: "AMV", desc: "rztrc zoom-out bokeh defocus + vertical cobalt leak." },
-  { kind: "pinch-warp", name: "Pinch Lens Warp", cat: "AMV", desc: "Zyper pinch-stretch non-linear warp with RGB split." },
-  { kind: "starburst-tunnel", name: "Starburst Tunnel", cat: "AMV", desc: "rztrc radial warp needles + feathered oval face zoom." },
-  { kind: "bokeh-defocus", name: "Bokeh Defocus", cat: "AMV", desc: "16-tap optical camera bokeh blur + cobalt bridge." },
-  { kind: "silky-whip", name: "Silky Whip Pan", cat: "AMV", desc: "16-sample smooth motion-blur whip + mint mist veil." },
-  { kind: "fisheye-suction", name: "Fisheye Suction", cat: "AMV", desc: "Lynt Edits dual-null zoom + fisheye -100 suction bridge." },
-  { kind: "bloom-whip", name: "Emerald Bloom Whip", cat: "AMV", desc: "rztrc diagonal whip into white-emerald radial bloom." },
-  { kind: "cross-dissolve", name: "Mix Dissolve", cat: "Basic", desc: "Smooth linear crossfade." },
-  { kind: "dip-black", name: "Black Fade", cat: "Basic", desc: "Classic dip through black." },
-  { kind: "whip-pan", name: "Whip Pan", cat: "Camera", desc: "Fast slide with 5-tap blur." },
-  { kind: "zoom-burst", name: "Pull In Zoom", cat: "Camera", desc: "Kinetic punch zoom burst." },
-  { kind: "spin-blur", name: "Spin Swirl", cat: "Camera", desc: "Rotational swirl cut." },
-  { kind: "slide-up", name: "Slide Up", cat: "Slide", desc: "Vertical push reveal." },
-  { kind: "iris-circle", name: "Iris Circle", cat: "Mask", desc: "Circular aperture wipe." },
-  { kind: "glitch-wipe", name: "Glitch Wipe", cat: "Glitch", desc: "Horizontal scan tear." },
-  { kind: "flash-cut", name: "White Flash", cat: "Light", desc: "Warm strobe flash cut." },
-  { kind: "none", name: "Hard Cut", cat: "Basic", desc: "Remove transition." },
-];
-
 const CAPTION_STYLES: Array<{ id: CaptionStylePreset; label: string; desc: string }> = [
+  { id: "zyper-cinematic", label: "Zyper Cinematic", desc: "Cinematic title with accent words" },
+  { id: "impact-condensed", label: "Impact Condensed", desc: "Heavy condensed uppercase punch" },
   { id: "xenoz-stretch", label: "Xenoz Stretch", desc: "Cyan/chrome italic X/Y stretch slam" },
   { id: "xenoz-sweep", label: "Xenoz Sweep", desc: "L->R wipe white & electric cyan stack" },
   { id: "xenoz-marquee", label: "Xenoz Marquee", desc: "Heavy title with cyan letter light-sweep" },
@@ -688,6 +661,7 @@ export function LeftLibraryPanel() {
 
         {leftTab === "effects" && (
           <>
+            <BeatDipPanel draft={draft} />
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <h2 className="text-xs font-semibold text-ink">Video Effects ({EFFECT_CATALOG.length})</h2>
@@ -750,13 +724,13 @@ export function LeftLibraryPanel() {
         {leftTab === "transitions" && (
           <>
             <div className="space-y-1">
-              <h2 className="text-xs font-semibold text-ink">Cut Transitions ({TRANSITION_CARDS.length})</h2>
+              <h2 className="text-xs font-semibold text-ink">Cut Transitions ({TRANSITION_CATALOG.length})</h2>
               <p className="text-[11px] text-muted">
                 Click any transition to apply to the selected cut (or all cuts).
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {TRANSITION_CARDS.map((tr) => (
+              {TRANSITION_CATALOG.map((tr) => (
                 <button
                   key={tr.kind}
                   type="button"

@@ -29,6 +29,9 @@ export interface EvaluatedMotionRig {
   vRot: number;
 }
 
+/** Faster oscillation reads as jitter rather than camera weight */
+const MAX_SHAKE_HZ = 2.2;
+
 const NEUTRAL_RIG: EvaluatedMotionRig = {
   dx: 0,
   dy: 0,
@@ -132,7 +135,7 @@ function sampleMotionRigRaw(
   const circAmt = rig.circularShake ?? 0;
   if (circAmt > 0.001) {
     const decay = Math.exp(-localSec * 2.6) * (1 - 0.55 * u);
-    const omega = (rig.swingFreqHz ?? 1.75) * Math.PI * 2;
+    const omega = Math.min(MAX_SHAKE_HZ, rig.swingFreqHz ?? 1.75) * Math.PI * 2;
     const tShift = Math.max(0, localSec - 0.04);
     // X peaks first in entry direction; Y peaks at exact midpoint (PI/2 offset) and inverted -> elliptical path!
     const xOrbit = Math.sin(tShift * omega) * dir;
@@ -145,7 +148,7 @@ function sampleMotionRigRaw(
   const swingDeg = rig.swingDeg ?? 0;
   if (swingDeg > 0.01) {
     const decay = Math.exp(-localSec * 1.45) * (1 - 0.35 * u);
-    const omega = (rig.swingFreqHz ?? 1.15) * Math.PI * 2;
+    const omega = Math.min(MAX_SHAKE_HZ, rig.swingFreqHz ?? 1.15) * Math.PI * 2;
     rotDeg += easedSwingWave(localSec * omega + 0.35) * swingDeg * dir * decay;
   }
 

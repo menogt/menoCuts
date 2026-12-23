@@ -1,9 +1,12 @@
+import { drawLightFx } from "./lightFx";
+import { getDisplayFontFamily } from "./captions";
 import {
   formatTimecode,
   US_PER_SEC,
   type SpeedCurvePreset,
   type StickerKind,
   type StickerOverlay,
+  type TransformKeyframe,
   type VideoSegment,
 } from "./types";
 
@@ -35,21 +38,25 @@ export const STICKER_CATALOG: Array<{
   { kind: "audio-wave", name: "Live Audio Waveform", category: "AMV", defaultLabel: "WAVE", defaultX: 50, defaultY: 82, defaultScale: 1 },
   { kind: "music-card", name: "3D Music Lyric Card", category: "AMV", defaultLabel: "NOW PLAYING", defaultX: 74, defaultY: 42, defaultScale: 1 },
   { kind: "hud-callout", name: "3D HUD Dossier Callout", category: "AMV", defaultLabel: "SATORU GOJO", defaultX: 74, defaultY: 34, defaultScale: 1 },
+  { kind: "light-fx", name: "Light FX (dust, line, burst...)", category: "AMV", defaultLabel: "dust", defaultX: 50, defaultY: 50, defaultScale: 1 },
   { kind: "gesture-arcs", name: "Trim-Path Gesture Arcs", category: "AMV", defaultLabel: "ARCS", defaultX: 50, defaultY: 50, defaultScale: 1 },
   { kind: "optical-flare", name: "Point Star Optical Flare", category: "Light", defaultLabel: "SNAP", defaultX: 52, defaultY: 46, defaultScale: 1 },
   { kind: "bokeh-orbs", name: "Luminous Mint Bokeh Orbs", category: "Atmosphere", defaultLabel: "BOKEH", defaultX: 50, defaultY: 50, defaultScale: 1 },
   { kind: "cursor-like", name: "Cursor Thumbs-Up Click", category: "AMV", defaultLabel: "LIKE", defaultX: 66, defaultY: 44, defaultScale: 1 },
+  { kind: "behind-text", name: "Behind-Subject 3D Text", category: "AMV", defaultLabel: "HERO", defaultX: 50, defaultY: 44, defaultScale: 1 },
+  { kind: "iridescent-orb", name: "Iridescent Pastel Orb", category: "AMV", defaultLabel: "ORB", defaultX: 38, defaultY: 87, defaultScale: 1 },
 ];
 
 export const SPEED_CURVE_LABELS: Array<{ id: SpeedCurvePreset; label: string; desc: string }> = [
   { id: "none", label: "Normal", desc: "Constant speed" },
-  { id: "xenoz-twixtor", label: "Xenoz Velocity", desc: "2.2x slam -> 0.42x slow-mo pose -> 2.1x whip" },
+  { id: "xenoz-twixtor", label: "Xenoz Velocity", desc: "4.3x slam -> 0.08x pose hold -> 4.3x whip" },
   { id: "slam-coast", label: "Slam & Coast", desc: "EaseOutExpo entry punch into smooth drift" },
   { id: "montage", label: "Montage", desc: "Fast start, slow beat middle, fast exit" },
   { id: "hero", label: "Hero Moment", desc: "Normal -> dramatic slow-mo peak -> normal" },
   { id: "bullet", label: "Bullet Time", desc: "Ultra-slow drop in middle" },
   { id: "flash-in", label: "Flash In", desc: "Fast ramp-in settling to normal" },
   { id: "flash-out", label: "Flash Out", desc: "Normal accelerating fast into cut" },
+  { id: "custom", label: "Custom Graph", desc: "Editable bezier speed graph" },
 ];
 
 function easeOutCubic(t: number): number {
@@ -81,6 +88,35 @@ export interface EvaluatedTransform {
  * 1) Keyframe interpolation (if keyframes exist) OR static clip properties
  * 2) Clip In / Out animation offsets
  */
+const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity"] as const;
+
+/** Monotone cubic through the keys: continuous speed, and it never overshoots a key */
+function splineKeys(keys: TransformKeyframe[], at: number): Record<(typeof KEYED)[number], number> {
+  const i = Math.max(0, keys.findIndex((k, n) => n < keys.length - 1 && at <= keys[n + 1].offsetUs));
+  const slope = (n: number, f: (typeof KEYED)[number]) =>
+    (keys[n + 1][f] - keys[n][f]) / Math.max(1, keys[n + 1].offsetUs - keys[n].offsetUs);
+  const tangent = (n: number, f: (typeof KEYED)[number]) => {
+    if (n === 0) return slope(0, f);
+    if (n === keys.length - 1) return slope(n - 1, f);
+    const a = slope(n - 1, f);
+    const b = slope(n, f);
+    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+  };
+  const h = Math.max(1, keys[i + 1].offsetUs - keys[i].offsetUs);
+  const t = (at - keys[i].offsetUs) / h;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const out = {} as Record<(typeof KEYED)[number], number>;
+  for (const f of KEYED) {
+    out[f] =
+      (2 * t3 - 3 * t2 + 1) * keys[i][f] +
+      (t3 - 2 * t2 + t) * h * tangent(i, f) +
+      (3 * t2 - 2 * t3) * keys[i + 1][f] +
+      (t3 - t2) * h * tangent(i + 1, f);
+  }
+  return out;
+}
+
 export function evaluateSegmentTransform(
   seg: VideoSegment,
   playheadUs: number
@@ -101,6 +137,8 @@ export function evaluateSegmentTransform(
       ({ scale, xOffset, yOffset, rotationDeg, opacity } = sorted[0]);
     } else if (localUs >= sorted[sorted.length - 1].offsetUs) {
       ({ scale, xOffset, yOffset, rotationDeg, opacity } = sorted[sorted.length - 1]);
+    } else if (seg.keyframeInterpolation === "spline") {
+      ({ scale, xOffset, yOffset, rotationDeg, opacity } = splineKeys(sorted, localUs));
     } else {
       for (let i = 0; i < sorted.length - 1; i++) {
         const a = sorted[i];
@@ -178,61 +216,113 @@ export function evaluateSegmentTransform(
   };
 }
 
+/** Speed ramps live in speedCurves.ts; re-exported here for existing importers. */
+export { evaluateSpeedCurve } from "./speedCurves";
+
 /**
- * Evaluate CapCut-style Speed Curves (returns effective source time in seconds + instantaneous rate).
+ * Whether a sticker is composited under the rotoscoped foreground. `tucksCursor` is the
+ * clip mask's stickersBehindSubject flag, which only ever applied to the cursor click.
  */
-export function evaluateSpeedCurve(
-  seg: VideoSegment,
-  playheadUs: number
-): { sourceSec: number; instantaneousRate: number } {
-  const localUs = Math.max(0, playheadUs - seg.targetRange.startUs);
-  const durUs = Math.max(1, seg.targetRange.durationUs);
-  const u = Math.max(0, Math.min(1, localUs / durUs));
-  const baseSpeed = Math.max(0.25, seg.speed || 1);
+export function isBehindSubjectSticker(st: StickerOverlay, tucksCursor: boolean): boolean {
+  if (st.layer === "behind-subject") return true;
+  if (st.kind === "behind-text") return st.layer !== "top";
+  return tucksCursor && st.kind === "cursor-like";
+}
 
-  if (!seg.speedCurve || seg.speedCurve === "none") {
-    return {
-      sourceSec: (seg.sourceRange.startUs + localUs * baseSpeed) / US_PER_SEC,
-      instantaneousRate: baseSpeed,
-    };
-  }
+function hexRgb(hex: string | undefined): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((hex ?? "").trim());
+  if (!m) return null;
+  const h = m[1].length === 3 ? m[1].replace(/./g, "$&$&") : m[1];
+  const n = parseInt(h, 16);
+  return [n >> 16, (n >> 8) & 255, n & 255];
+}
 
-  // Normalized monotone warped progress w(u) in [0..1] + derivative w'(u)
-  let w = u;
-  let dw = 1;
-  if (seg.speedCurve === "xenoz-twixtor") {
-    // Aggressive fast-slow-fast AMV velocity graph (steep cut spikes + crisp slow-mo pose hold)
-    w = u + 0.24 * Math.sin(2 * Math.PI * u) * (1 - 0.25 * Math.sin(Math.PI * u));
-    w = Math.max(0, Math.min(1, w));
-    dw = 1 + 0.24 * 2 * Math.PI * Math.cos(2 * Math.PI * u);
-  } else if (seg.speedCurve === "slam-coast") {
-    // EaseOutExpo arrival velocity into smooth slow drift
-    w = 1 - Math.pow(1 - u, 2.45);
-    dw = 2.45 * Math.pow(Math.max(0.04, 1 - u), 1.45);
-  } else if (seg.speedCurve === "montage") {
-    // Fast start, slow mid, fast end
-    w = u + 0.16 * Math.sin(2 * Math.PI * u);
-    dw = 1 + 0.16 * 2 * Math.PI * Math.cos(2 * Math.PI * u);
-  } else if (seg.speedCurve === "hero") {
-    // Smooth slow-mo dip in middle
-    w = u - 0.12 * Math.sin(2 * Math.PI * u);
-    dw = 1 - 0.12 * 2 * Math.PI * Math.cos(2 * Math.PI * u);
-  } else if (seg.speedCurve === "bullet") {
-    w = u - 0.145 * Math.sin(2 * Math.PI * u);
-    dw = 1 - 0.145 * 2 * Math.PI * Math.cos(2 * Math.PI * u);
-  } else if (seg.speedCurve === "flash-in") {
-    w = 1 - Math.pow(1 - u, 1.85);
-    dw = 1.85 * Math.pow(Math.max(0.05, 1 - u), 0.85);
-  } else if (seg.speedCurve === "flash-out") {
-    w = Math.pow(u, 1.85);
-    dw = 1.85 * Math.pow(Math.max(0.05, u), 0.85);
-  }
+const mixRgb = (a: number[], b: number[], t: number) =>
+  `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(", ")})`;
 
-  const warpedSourceUs = seg.sourceRange.startUs + w * seg.sourceRange.durationUs;
-  return {
-    sourceSec: Math.max(0, warpedSourceUs / US_PER_SEC),
-    instantaneousRate: Math.max(0.25, Math.min(4, baseSpeed * Math.max(0.25, dw))),
+/** Extruded metallic title that sits behind the rotoscoped subject */
+function drawBehindText(
+  ctx: CanvasRenderingContext2D,
+  st: StickerOverlay,
+  localSec: number,
+  width: number,
+  height: number
+): void {
+  const label = st.labelText.replace(/^\s*BEHIND:\s*/i, "").trim().toUpperCase();
+  if (!label) return;
+  const s = height / 720;
+  const base = hexRgb(st.colorHex) ?? [186, 198, 214];
+  const white = [255, 255, 255];
+  const black = [6, 8, 14];
+  const baseSize = 230 * s * st.scale;
+  const setFont = (px: number) => {
+    ctx.font = `800 ${px}px ${getDisplayFontFamily()}`;
   };
+  setFont(baseSize);
+
+  // Break onto two lines rather than shrinking a long title into nothing
+  let lines = [label];
+  const words = label.split(/\s+/);
+  if (words.length > 1 && ctx.measureText(label).width > width * 1.4) {
+    const half = Math.ceil(words.length / 2);
+    lines = [words.slice(0, half).join(" "), words.slice(half).join(" ")];
+  }
+  const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  // Margins leave room for the extrusion, drift and entry punch
+  const fit = Math.min(1, (width * 0.84) / Math.max(1, widest), (height * 0.5) / (baseSize * lines.length));
+  const size = baseSize * fit;
+  setFont(size);
+  const textW = widest * fit;
+  const lineH = size * 0.94;
+  const blockH = lineH * lines.length;
+  const clampTo = (v: number, half: number, max: number) =>
+    Math.max(half + max * 0.05, Math.min(max - half - max * 0.05, v));
+  const cx = clampTo((st.xPercent / 100) * width, textW * 0.55, width);
+  const cy = clampTo((st.yPercent / 100) * height, blockH * 0.55, height);
+
+  const enter = Math.min(1, localSec / 0.32);
+  const expo = enter >= 1 ? 1 : 1 - Math.pow(2, -10 * enter);
+  const durSec = Math.max(0.2, st.durationUs / US_PER_SEC);
+  const scale = 1.07 - 0.07 * expo + 0.025 * Math.min(1, localSec / durSec);
+  // Face and extrusion drift against each other, which reads as parallax depth
+  const sway = Math.sin(localSec * 1.3);
+  const depth = Math.max(6, Math.round(size * 0.085));
+  const exX = -sway * 0.55;
+  const exY = 0.8;
+
+  ctx.globalAlpha *= Math.min(1, localSec / 0.14, Math.max(0, durSec - localSec) / 0.14);
+  ctx.translate(cx + sway * size * 0.025, cy);
+  ctx.scale(scale, scale);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+
+  lines.forEach((line, li) => {
+    const y = (li - (lines.length - 1) / 2) * lineH;
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+    ctx.shadowBlur = 26 * s;
+    ctx.fillStyle = mixRgb(base, black, 0.82);
+    ctx.fillText(line, exX * depth, y + exY * depth);
+    ctx.restore();
+    for (let i = depth - 1; i > 0; i--) {
+      ctx.fillStyle = mixRgb(base, black, 0.45 + 0.4 * (i / depth));
+      ctx.fillText(line, exX * i, y + exY * i);
+    }
+
+    const g = ctx.createLinearGradient(0, y - size * 0.38, 0, y + size * 0.38);
+    g.addColorStop(0, mixRgb(base, white, 0.92));
+    g.addColorStop(0.34, mixRgb(base, white, 0.35));
+    g.addColorStop(0.52, mixRgb(base, black, 0.42));
+    g.addColorStop(0.56, mixRgb(base, white, 0.75));
+    g.addColorStop(1, mixRgb(base, black, 0.12));
+    // Stroke first: the fill then hides the overlapping contours inside variable-font glyphs
+    ctx.lineWidth = Math.max(2, size * 0.018);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.strokeText(line, 0, y);
+    ctx.fillStyle = g;
+    ctx.fillText(line, 0, y);
+  });
 }
 
 /** Render CapCut-style Motion Stickers & Framing Overlays onto Canvas2D */
@@ -255,7 +345,196 @@ export function renderStickers(
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, st.opacity));
 
+    if (st.kind === "light-fx") {
+      drawLightFx(ctx, st, localSec, width, height);
+      ctx.restore();
+      continue;
+    }
+
+    if (st.kind === "iridescent-orb") {
+      const durSec = Math.max(0.2, st.durationUs / US_PER_SEC);
+      const prog = Math.max(0, Math.min(1, localSec / durSec));
+      if (st.labelText === "WRIST_ARC") {
+        // Shot 1 (0.00-0.77s): crisp glowing cyan-mint C-arc hugging right wrist (ORIG 00.35s)
+        const arcR = 136 * s * st.scale;
+        const fade = Math.sin(Math.min(1, prog * 1.15) * Math.PI * 0.85);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.globalCompositeOperation = "screen";
+        ctx.lineCap = "round";
+        ctx.strokeStyle = `rgba(72, 255, 226, ${0.85 * Math.max(0.45, fade)})`;
+        ctx.lineWidth = 8.5 * s;
+        ctx.shadowColor = "rgba(48, 252, 220, 1)";
+        ctx.shadowBlur = 28 * s;
+        ctx.beginPath();
+        ctx.arc(0, 0, arcR, -0.88 + prog * 0.2, 0.96 + prog * 0.18);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(235, 255, 252, ${0.98 * Math.max(0.45, fade)})`;
+        ctx.lineWidth = 4.2 * s;
+        ctx.stroke();
+        ctx.restore();
+        ctx.restore();
+        continue;
+      }
+      if (st.labelText === "HEY_ARC_1" || st.labelText === "HEY_ARC_2") {
+        // Shot 13 (10.72s & 24.30s): crisp white glowing circular C-arc cleanly framing "Hey!" / "Hey"
+        const isP2 = st.labelText === "HEY_ARC_2";
+        const arcR = (isP2 ? 132 : 142) * s * st.scale;
+        const startA = isP2 ? Math.PI * 0.98 + prog * 0.22 : Math.PI * 0.78 + prog * 0.10;
+        const endA = isP2 ? Math.PI * 1.68 + prog * 0.22 : Math.PI * 1.22 + prog * 0.10;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 6.2 * s;
+        ctx.lineCap = "round";
+        ctx.shadowColor = "rgba(150, 228, 255, 0.98)";
+        ctx.shadowBlur = 20 * s;
+        ctx.beginPath();
+        ctx.arc(0, 0, arcR, startA, endA);
+        ctx.stroke();
+        ctx.restore();
+        ctx.restore();
+        continue;
+      }
+
+      // Default ("ORB"): Large soft luminous iridescent pastel holographic orb (ORIG 08.95s & 22.55s)
+      const entry = easeOutCubic(Math.min(1, (localSec + 0.06) / 0.16));
+      const r = 184 * s * st.scale * (0.92 + 0.08 * entry);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.globalCompositeOperation = "screen";
+
+      // Soft pastel multi-hue outer lobes (cyan-mint top-left, lavender-pink right, warm gold bottom)
+      const lobes: Array<[number, number, string]> = [
+        [-0.18, -0.16, "rgba(116, 240, 255, 0.68)"],
+        [0.2, -0.08, "rgba(246, 178, 255, 0.60)"],
+        [-0.06, 0.18, "rgba(142, 255, 222, 0.58)"],
+        [0.14, 0.16, "rgba(255, 224, 168, 0.50)"],
+      ];
+      for (const [lx, ly, col] of lobes) {
+        const lg = ctx.createRadialGradient(lx * r, ly * r, r * 0.06, lx * r, ly * r, r * 1.05);
+        lg.addColorStop(0, col);
+        lg.addColorStop(0.62, col.replace(/0\.\d+\)/, "0.22)"));
+        lg.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = lg;
+        ctx.beginPath();
+        ctx.arc(lx * r, ly * r, r * 1.05, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Pure white luminous Gaussian core
+      const core = ctx.createRadialGradient(0, 0, r * 0.05, 0, 0, r * 0.96);
+      core.addColorStop(0, "rgba(255, 255, 255, 0.99)");
+      core.addColorStop(0.45, "rgba(245, 252, 255, 0.92)");
+      core.addColorStop(0.76, "rgba(176, 236, 255, 0.42)");
+      core.addColorStop(1, "rgba(120, 210, 255, 0)");
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.96, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+      continue;
+    }
+
     if (st.kind === "cursor-like") {
+      if (st.labelText === "LIKE_V2" || st.labelText === "LIKE_V3") {
+        const bold = st.labelText === "LIKE_V3";
+        // Exact ORIG 04.45s -> 04.70s & 18.25s hollow dark-outlined thumbs-up inside crisp white circle drifting down-right!
+        const durSec = Math.max(0.25, st.durationUs / US_PER_SEC);
+        const prog = Math.max(0, Math.min(1, localSec / durSec));
+        const entryP = easeOutBack(Math.min(1, (localSec + 0.09) / 0.12));
+        const clickAt = 0.12;
+        const clickAge = localSec - clickAt;
+        const isPressed = clickAge >= 0 && clickAge < 0.08;
+        const driftX = cx + smoothstep(prog) * width * 0.062;
+        const driftY = cy + smoothstep(prog) * height * 0.155;
+        const rad = 72 * s * st.scale * entryP * (isPressed ? 0.94 : 1.0);
+
+        ctx.save();
+        ctx.translate(driftX, driftY);
+
+        // Subtle thin white click ripple ring
+        if (clickAge >= 0 && clickAge < 0.34) {
+          const rp = clickAge / 0.34;
+          ctx.save();
+          ctx.strokeStyle = `rgba(230, 250, 255, ${(1 - rp) * 0.65})`;
+          ctx.lineWidth = 2.2 * s;
+          ctx.beginPath();
+          ctx.arc(0, 0, rad * (1.06 + rp * 0.55), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Crisp white circular badge with soft ambient glow
+        ctx.save();
+        ctx.shadowColor = "rgba(255, 255, 255, 0.55)";
+        ctx.shadowBlur = 20 * s;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(6, rad), 0, Math.PI * 2);
+        ctx.fill();
+
+        // Hollow dark-outlined thumbs-up icon (zero solid fill, matching ORIG 04.45s & 04.70s!)
+        ctx.shadowBlur = 0;
+        const k = rad / (bold ? 40 : 56);
+        ctx.strokeStyle = "#1E222A";
+        ctx.lineWidth = Math.max(2.4, (bold ? 4.4 : 3.8) * k);
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        // Left wrist cuff outline
+        ctx.beginPath();
+        ctx.roundRect(-20 * k, -3 * k, 9 * k, 20 * k, 2.2 * k);
+        ctx.stroke();
+        if (bold) {
+          ctx.fillStyle = "#1E222A";
+          ctx.fill();
+        }
+        // Raised thumb + curled fingers contour outline
+        ctx.beginPath();
+        ctx.moveTo(-11 * k, 0 * k);
+        ctx.lineTo(-3 * k, -17 * k);
+        ctx.quadraticCurveTo(3.5 * k, -20 * k, 5.5 * k, -13 * k);
+        ctx.lineTo(4.2 * k, -4 * k);
+        ctx.lineTo(16.5 * k, -4 * k);
+        ctx.quadraticCurveTo(21.5 * k, -4 * k, 20 * k, 2.5 * k);
+        ctx.lineTo(17 * k, 14 * k);
+        ctx.quadraticCurveTo(15.5 * k, 17 * k, 10.5 * k, 17 * k);
+        ctx.lineTo(-11 * k, 17 * k);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+
+        // Cursor pointer arrow sweeping from bottom-left rim (04.45s) to bottom-right rim (04.70s)
+        const ptrX = (-0.78 + smoothstep(prog) * 1.54) * rad;
+        const ptrY = (0.58 + smoothstep(prog) * 0.16) * rad;
+        const ptrScale = s * 0.92;
+        ctx.save();
+        ctx.translate(ptrX, ptrY);
+        ctx.scale(ptrScale, ptrScale);
+        ctx.shadowColor = "rgba(0,0,0,0.55)";
+        ctx.shadowBlur = 6;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.strokeStyle = "#181C24";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, 26);
+        ctx.lineTo(7, 20);
+        ctx.lineTo(12, 29);
+        ctx.lineTo(16, 27);
+        ctx.lineTo(11, 17);
+        ctx.lineTo(20, 16);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.restore();
+        ctx.restore();
+        continue;
+      }
       // rztrc signature interactive UI sticker: glowing circular thumbs-up badge + mouse cursor sweeping in & clicking with shockwave ring!
       const durSec = Math.max(0.4, st.durationUs / US_PER_SEC);
       const clickAt = Math.min(durSec * 0.52, 0.55);
@@ -426,10 +705,22 @@ export function renderStickers(
       continue;
     }
 
+    if (st.kind === "behind-text") {
+      drawBehindText(ctx, st, localSec, width, height);
+      ctx.restore();
+      continue;
+    }
+
     if (st.kind === "optical-flare") {
       // Eye/Glint point-anchored optical flare: razor-thin full-width cyan anamorphic eye streak for "EYE", star glint otherwise
       const isEyeBeam = st.labelText.toUpperCase() === "EYE";
       const pulse = 0.80 + 0.25 * Math.sin(localSec * 10.0);
+      // colorHex re-tints every layer; `white` is how far a layer's core is lifted toward white
+      const hex = hexRgb(st.colorHex);
+      const tint = (r: number, g: number, b: number, a: number, white = 0) => {
+        const c = hex ? hex.map((v) => Math.round(v + (255 - v) * white)) : [r, g, b];
+        return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})`;
+      };
       ctx.save();
       ctx.translate(cx, cy);
       ctx.globalCompositeOperation = "screen";
@@ -439,26 +730,26 @@ export function renderStickers(
         const beamW = width * 0.44 * st.scale * (0.65 + 0.35 * env);
         // Wide soft cyan anamorphic glow band across the eyes
         const bandG = ctx.createLinearGradient(-beamW, 0, beamW, 0);
-        bandG.addColorStop(0, "rgba(42, 224, 240, 0)");
-        bandG.addColorStop(0.28, "rgba(72, 242, 238, 0.38)");
-        bandG.addColorStop(0.5, "rgba(218, 255, 252, 0.82)");
-        bandG.addColorStop(0.72, "rgba(72, 242, 238, 0.38)");
-        bandG.addColorStop(1, "rgba(42, 224, 240, 0)");
+        bandG.addColorStop(0, tint(42, 224, 240, 0));
+        bandG.addColorStop(0.28, tint(72, 242, 238, 0.38));
+        bandG.addColorStop(0.5, tint(218, 255, 252, 0.82, 0.75));
+        bandG.addColorStop(0.72, tint(72, 242, 238, 0.38));
+        bandG.addColorStop(1, tint(42, 224, 240, 0));
         ctx.fillStyle = bandG;
         ctx.fillRect(-beamW, -7.5 * s, beamW * 2, 15 * s);
         // Razor-thin luminous white-cyan horizontal core needle
         const coreG = ctx.createLinearGradient(-beamW * 0.88, 0, beamW * 0.88, 0);
-        coreG.addColorStop(0, "rgba(110, 255, 248, 0)");
-        coreG.addColorStop(0.35, "rgba(180, 255, 252, 0.85)");
+        coreG.addColorStop(0, tint(110, 255, 248, 0, 0.35));
+        coreG.addColorStop(0.35, tint(180, 255, 252, 0.85, 0.35));
         coreG.addColorStop(0.5, "rgba(255, 255, 255, 1)");
-        coreG.addColorStop(0.65, "rgba(180, 255, 252, 0.85)");
-        coreG.addColorStop(1, "rgba(110, 255, 248, 0)");
+        coreG.addColorStop(0.65, tint(180, 255, 252, 0.85, 0.35));
+        coreG.addColorStop(1, tint(110, 255, 248, 0, 0.35));
         ctx.fillStyle = coreG;
         ctx.fillRect(-beamW * 0.88, -1.6 * s, beamW * 1.76, 3.2 * s);
         // Tight tiny specular eye pinpoint
         const pin = ctx.createRadialGradient(0, 0, 1, 0, 0, 26 * s * pulse);
         pin.addColorStop(0, "rgba(255, 255, 255, 0.95)");
-        pin.addColorStop(0.35, "rgba(98, 252, 227, 0.55)");
+        pin.addColorStop(0.35, tint(98, 252, 227, 0.55));
         pin.addColorStop(1, "rgba(0, 0, 0, 0)");
         ctx.fillStyle = pin;
         ctx.beginPath();
@@ -468,8 +759,8 @@ export function renderStickers(
         const rCore = 28 * s * st.scale * pulse;
         const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, rCore * 2.2);
         halo.addColorStop(0, "rgba(255, 255, 255, 0.95)");
-        halo.addColorStop(0.25, "rgba(126, 216, 255, 0.72)");
-        halo.addColorStop(0.6, "rgba(42, 168, 255, 0.2)");
+        halo.addColorStop(0.25, tint(126, 216, 255, 0.72, 0.35));
+        halo.addColorStop(0.6, tint(42, 168, 255, 0.2));
         halo.addColorStop(1, "rgba(0, 0, 0, 0)");
         ctx.fillStyle = halo;
         ctx.beginPath();
@@ -477,9 +768,9 @@ export function renderStickers(
         ctx.fill();
         const streakW = rCore * 4.4;
         const sg = ctx.createLinearGradient(-streakW, 0, streakW, 0);
-        sg.addColorStop(0, "rgba(126, 216, 255, 0)");
-        sg.addColorStop(0.5, "rgba(235, 250, 255, 0.95)");
-        sg.addColorStop(1, "rgba(126, 216, 255, 0)");
+        sg.addColorStop(0, tint(126, 216, 255, 0, 0.35));
+        sg.addColorStop(0.5, tint(235, 250, 255, 0.95, 0.75));
+        sg.addColorStop(1, tint(126, 216, 255, 0, 0.35));
         ctx.fillStyle = sg;
         ctx.fillRect(-streakW, -1.8 * s, streakW * 2, 3.6 * s);
         ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
@@ -638,8 +929,15 @@ export function renderStickers(
     }
 
     if (st.kind === "cinema-bars") {
-      // 2.35:1 anamorphic letterbox bars
-      const barH = Math.round(height * 0.115 * st.scale);
+      // 2.35:1 anamorphic letterbox bars, optionally snapping open at snapOpenAtUs
+      let open = 0;
+      if (st.snapOpenAtUs !== undefined) {
+        const since = (timeUs - st.snapOpenAtUs) / US_PER_SEC;
+        const squeeze = -0.12 * Math.max(0, Math.min(1, 1 + since / 0.08));
+        const p = since <= 0 ? 0 : since >= 0.22 ? 1 : 1 - Math.pow(2, -10 * (since / 0.22));
+        open = squeeze * (1 - p) + p;
+      }
+      const barH = Math.round(height * 0.115 * st.scale * (1 - open));
       ctx.fillStyle = "#050608";
       ctx.fillRect(0, 0, width, barH);
       ctx.fillRect(0, height - barH, width, barH);

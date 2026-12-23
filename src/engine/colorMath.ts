@@ -541,6 +541,31 @@ export function createBuiltInLuts(): LutPreset[] {
         return [nr, ng, nb];
       }),
     },
+    {
+      id: "zyper-filmic",
+      name: "Zyper Filmic",
+      category: "AMV",
+      description: "True black, neutral whites, filmic contrast with restrained teal shadows and warm skin.",
+      size: S,
+      data: buildProceduralLut(S, (r, g, b) => {
+        // Per-channel S-curve pinned at 0 and 1
+        const curve = (v: number) => mix(v, v * v * (3 - 2 * v), 0.55);
+        const nr = curve(r);
+        const ng = curve(g);
+        const nb = curve(b);
+        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        // Tints are gated on chroma so greys (and the LUT cells beside the grey axis) stay neutral
+        const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+        const gate = clamp01((chroma - 0.07) / 0.18);
+        const skin = gate * clamp01((r - g) * 5) * clamp01((g - b) * 5 + 0.4);
+        const teal = gate * (1 - skin) * clamp01(luma / 0.2) * clamp01((0.6 - luma) / 0.35);
+        return [
+          nr - 0.045 * teal + 0.025 * skin * (1 - r),
+          ng + 0.012 * teal + 0.005 * skin * (1 - g),
+          nb + 0.035 * teal - 0.02 * skin * b,
+        ];
+      }),
+    },
   ];
 }
 

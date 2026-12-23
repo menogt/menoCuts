@@ -11,8 +11,10 @@ import {
   triggerLoadEmeraldPopPack,
   triggerLoadObsidianVelocityPack,
   triggerLoadRztrcRemakeProject,
+  triggerLoadRztrcV2Project,
   triggerLoadXenozRemakeProject,
 } from "./fileImporter";
+import { triggerLoadRztrcV3Project } from "./rztrcV3";
 import { InspectorPanel } from "./InspectorPanel";
 import { LeftLibraryPanel } from "./LeftLibraryPanel";
 import { mediaRuntime } from "./mediaRuntime";
@@ -87,13 +89,17 @@ export function StudioShell() {
         ? triggerLoadEmeraldPopPack
         : packMode === "obsidian"
           ? triggerLoadObsidianVelocityPack
-          : amvMode === "rztrc"
-            ? triggerLoadRztrcRemakeProject
-            : amvMode === "xenoz"
-              ? triggerLoadXenozRemakeProject
-              : amvMode === "dmc"
-                ? triggerLoadDmcAmvProject
-                : null;
+          : amvMode === "rztrc-v3"
+            ? triggerLoadRztrcV3Project
+            : amvMode === "rztrc-v2"
+            ? triggerLoadRztrcV2Project
+            : amvMode === "rztrc"
+              ? triggerLoadRztrcRemakeProject
+              : amvMode === "xenoz"
+                ? triggerLoadXenozRemakeProject
+                : amvMode === "dmc"
+                  ? triggerLoadDmcAmvProject
+                  : null;
     if (loader) {
       setLoadingAmv(true);
       void loader()

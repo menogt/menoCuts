@@ -147,7 +147,15 @@ export async function exportBrowserMp4(
     }
 
     const frameUs = Math.min(opts.draft.durationUs - 1000, Math.round((i / fps) * US_PER_SEC));
-    const rendered = await opts.renderFrame(frameUs, evenW, evenH);
+    let rendered: HTMLCanvasElement | null;
+    try {
+      rendered = await opts.renderFrame(frameUs, evenW, evenH);
+    } catch (err) {
+      // A wrong frame is worse than no file: stop and say which one failed
+      await output.cancel().catch(() => {});
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`Export stopped at frame ${i + 1} / ${totalFrames} (${(i / fps).toFixed(2)}s): ${reason}`);
+    }
     if (!rendered) {
       await output.cancel().catch(() => {});
       throw new Error("Preview canvas renderer is unavailable.");

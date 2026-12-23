@@ -8,6 +8,8 @@ import {
   type PointerEvent,
   type WheelEvent,
 } from "react";
+import { TRANSITION_CATALOG } from "@/engine/catalog";
+import { resolveSpeedGraph, sampleSpeedGraph } from "@/engine/speedCurves";
 import {
   formatTimecode,
   US_PER_SEC,
@@ -26,6 +28,24 @@ interface ContextMenuState {
   segmentId: string;
   trackIndex?: 0 | 1;
   muted?: boolean;
+}
+
+/** Velocity silhouette drawn across a clip; log scale so slow-motion holds stay visible */
+function SpeedShape({ seg }: { seg: VideoSegment }) {
+  const graph = resolveSpeedGraph(seg);
+  if (!graph) return null;
+  const ratio = seg.sourceRange.durationUs / Math.max(1, seg.targetRange.durationUs);
+  const points = Array.from({ length: 41 }, (_, i) => {
+    const speed = sampleSpeedGraph(graph, i / 40).rate * ratio;
+    const y = 1 - (Math.log(Math.max(0.05, Math.min(8, speed))) - Math.log(0.05)) / Math.log(160);
+    return `${i * 2.5},${(y * 100).toFixed(1)}`;
+  }).join(" ");
+  return (
+    <svg data-speed-shape viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" className="pointer-events-none absolute inset-0 w-full h-full">
+      <polygon points={`0,100 ${points} 100,100`} fill="rgba(84,252,226,0.14)" />
+      <polyline points={points} fill="none" stroke="#54fce2" strokeWidth={1.5} vectorEffect="non-scaling-stroke" opacity={0.75} />
+    </svg>
+  );
 }
 
 export function TimelinePanel() {
@@ -421,6 +441,13 @@ export function TimelinePanel() {
     return (
       <div
         key={seg.id}
+        data-start-us={seg.targetRange.startUs}
+        data-duration-us={seg.targetRange.durationUs}
+        data-transition={seg.transitionIn.kind}
+        data-transition-us={seg.transitionIn.durationUs}
+        data-mask={seg.mask?.kind ?? "none"}
+        data-fade-in-us={seg.animIn === "fade-in" ? seg.animInUs : 0}
+        data-fade-out-us={seg.animOut === "fade-out" ? seg.animOutUs : 0}
         role="button"
         tabIndex={0}
         aria-label={`${isPip ? "PIP overlay clip" : "Video clip"} ${mat?.name ?? index + 1}`}
@@ -470,6 +497,8 @@ export function TimelinePanel() {
           />
         )}
 
+        <SpeedShape seg={seg} />
+
         {/* Left Trim Handle */}
         <div
           data-trim-handle="left"
@@ -487,18 +516,26 @@ export function TimelinePanel() {
         {/* Clip Body Label + Badges + Direct Delete x */}
         <div className="relative z-10 h-full px-4 flex flex-col justify-between py-1 pointer-events-none">
           <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] font-medium text-ink truncate drop-shadow">
+            <span className="min-w-0 shrink-[2] text-[11px] font-medium text-ink truncate drop-shadow">
               {isPip ? "[PIP] " : ""}
               {mat?.name ?? `Clip ${index + 1}`}
             </span>
-            <div className="flex items-center gap-1 pointer-events-auto">
+            <div className="flex min-w-0 items-center gap-1 pointer-events-auto">
               {seg.transitionIn.kind !== "none" && !isPip && (
-                <span className="font-mono text-[9px] uppercase px-1 rounded bg-void/90 text-red-text">
+                <span
+                  title={`Transition in: ${TRANSITION_CATALOG.find((t) => t.kind === seg.transitionIn.kind)?.name ?? seg.transitionIn.kind}`}
+                  className="min-w-0 truncate font-mono text-[9px] uppercase px-1 rounded bg-void/90 text-red-text"
+                >
                   {seg.transitionIn.kind}
                 </span>
               )}
+              {seg.mask && seg.mask.kind !== "none" && (
+                <span title={`Subject mask: ${seg.mask.kind}`} className="shrink-0 font-mono text-[9px] px-1 rounded bg-void/90 text-emerald-300">
+                  {seg.mask.kind === "ai-matte" || seg.mask.kind === "dark-void-key" ? "ROTO" : "MASK"}
+                </span>
+              )}
               {seg.animIn !== "none" && (
-                <span className="font-mono text-[9px] px-1 rounded bg-void/90 text-ink/85">
+                <span className="min-w-0 shrink-[8] truncate font-mono text-[9px] px-1 rounded bg-void/90 text-ink/85">
                   {seg.animIn}
                 </span>
               )}
@@ -511,7 +548,7 @@ export function TimelinePanel() {
                 }}
                 aria-label={`Delete clip ${mat?.name ?? index + 1}`}
                 title="Delete clip"
-                className="w-4 h-4 rounded bg-void/90 text-[10px] font-mono text-muted hover:text-white hover:bg-red-cta flex items-center justify-center"
+                className="shrink-0 w-4 h-4 rounded bg-void/90 text-[10px] font-mono text-muted hover:text-white hover:bg-red-cta flex items-center justify-center"
               >
                 x
               </button>
@@ -852,6 +889,29 @@ export function TimelinePanel() {
                 })}
 
                 {/* Marker Flags */}
+                {draft.effects
+                  .filter((fx) => fx.kind === "beat-dip" && fx.enabled)
+                  .map((fx) => (
+                    <button
+                      type="button"
+                      key={fx.id}
+                      data-beat-dip
+                      data-start-us={fx.startUs}
+                      data-duration-us={fx.durationUs}
+                      aria-label={`Beat dip at ${(fx.startUs / US_PER_SEC).toFixed(2)} seconds`}
+                      title={`Beat dip at ${(fx.startUs / US_PER_SEC).toFixed(2)}s`}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setSelection({ type: "effect", id: fx.id });
+                      }}
+                      onClick={() => setSelection({ type: "effect", id: fx.id })}
+                      className={`absolute bottom-0 h-2.5 border-t-2 ${selection?.id === fx.id ? "bg-red-brand border-white" : "bg-black border-amber-300"}`}
+                      style={{
+                        left: `${(fx.startUs / displayDurationUs) * 100}%`,
+                        width: `max(5px, ${(fx.durationUs / displayDurationUs) * 100}%)`,
+                      }}
+                    />
+                  ))}
                 {draft.markers.map((mk) => {
                   const leftPct = Math.max(0, Math.min(99, (mk.timeUs / displayDurationUs) * 100));
                   return (
@@ -908,7 +968,7 @@ export function TimelinePanel() {
                     draft.trackControls.effects.hidden ? "opacity-40" : ""
                   }`}
                 >
-                  {draft.effects.map((fx) => {
+                  {draft.effects.filter((fx) => fx.kind !== "beat-dip").map((fx) => {
                     const leftPct = (fx.startUs / displayDurationUs) * 100;
                     const widthPct = (fx.durationUs / displayDurationUs) * 100;
                     const sel = selection?.type === "effect" && selection.id === fx.id;
@@ -975,6 +1035,8 @@ export function TimelinePanel() {
                     return (
                       <div
                         key={st.id}
+                        data-sticker={st.kind}
+                        data-start-us={st.startUs}
                         onClick={(e) => e.stopPropagation()}
                         onPointerDown={(e) => startClipDrag(e, "sticker", st.id, st.startUs)}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
@@ -1084,6 +1146,19 @@ export function TimelinePanel() {
                 }`}
               >
                 {v1Segments.map((seg, i) => renderVideoClip(seg, i, false))}
+                {draft.effects
+                  .filter((fx) => fx.kind === "beat-dip" && fx.enabled)
+                  .map((fx) => (
+                    <span
+                      key={fx.id}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 z-30 bg-black/80 border-x border-amber-300/60"
+                      style={{
+                        left: `${(fx.startUs / displayDurationUs) * 100}%`,
+                        width: `max(2px, ${(fx.durationUs / displayDurationUs) * 100}%)`,
+                      }}
+                    />
+                  ))}
               </div>
 
               {/* AUDIO TRACK: Multi-Clip Drag, Trim, Split, Sliced Waveform, Fade Ramps & Beat Ticks */}

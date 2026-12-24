@@ -4,6 +4,8 @@ import { create } from "zustand";
 import { applyEditOps, buildBeatSyncedSegments, EFFECT_CATALOG } from "@/engine/aiDirector";
 import { createBuiltInLuts } from "@/engine/colorMath";
 import { STICKER_CATALOG } from "@/engine/overlays";
+import { tableIds } from "@/engine/projectFile";
+import { resolveSpeedGraph, splitSpeedGraph } from "@/engine/speedCurves";
 import {
   createDefaultAudioSegment,
   createDefaultAudioSettings,
@@ -13,6 +15,7 @@ import {
   createDefaultHsl,
   createDefaultSegmentFields,
   createDefaultTrackControls,
+  createEmptyDraft,
   US_PER_SEC,
   type AspectRatio,
   type AudioMaterial,
@@ -74,31 +77,6 @@ function createDemoBeatMap(): BeatMap {
     energyCurve,
     waveformPeaks,
     gear: 4,
-  };
-}
-
-function createEmptyDraft(): DraftDocument {
-  return {
-    id: `meno-cut-${Date.now()}`,
-    name: "Untitled Project",
-    revision: 1,
-    fps: 30,
-    aspectRatio: "16:9",
-    durationUs: 0,
-    materials: { videos: [], audios: [] },
-    videoSegments: [],
-    audioSegments: [],
-    activeAudioId: null,
-    audioSettings: createDefaultAudioSettings(),
-    colorGrade: createDefaultColorGrade(),
-    colorWheels: createDefaultColorWheels(),
-    hsl: createDefaultHsl(),
-    chromaKey: createDefaultChromaKey(),
-    effects: [],
-    stickers: [],
-    captions: [],
-    markers: [],
-    trackControls: createDefaultTrackControls(),
   };
 }
 
@@ -224,6 +202,55 @@ function cloneDraft(d: DraftDocument): DraftDocument {
   return JSON.parse(JSON.stringify(d)) as DraftDocument;
 }
 
+/** The colour tables after a cut, with times that count from it. What came before it is over, unless it just fades into the next table */
+function tablesFrom(keys: NonNullable<VideoSegment["lutKeys"]>): NonNullable<VideoSegment["lutKeys"]> {
+  const [first, ...rest] = keys.slice(Math.max(0, keys.findLastIndex((k) => k.offsetUs <= 0)));
+  const fades = rest.length > 0 && rest[0].lutId !== first.lutId;
+  return [fades ? first : { ...first, offsetUs: Math.max(0, first.offsetUs) }, ...rest];
+}
+
+/** One clip cut in two. Everything in it that has a time stays at its moment, so the picture goes on as if there was no cut */
+function cutClip(seg: VideoSegment, cutUs: number, rightId: string): [VideoSegment, VideoSegment] {
+  const { sourceRange: source, targetRange: target, mask, motionRig, cornerPin } = seg;
+  const graph = resolveSpeedGraph(seg);
+  const cut = graph && splitSpeedGraph(graph, cutUs / target.durationUs);
+  const usedUs = Math.round(cut ? source.durationUs * cut.share : cutUs * seg.speed);
+  const half = (startUs: number, durationUs: number, onTimeline: VideoSegment["targetRange"], speedGraph?: VideoSegment["speedGraph"]): VideoSegment => ({
+    ...seg,
+    sourceRange: { startUs, durationUs },
+    targetRange: onTimeline,
+    ...(speedGraph && { speedCurve: "custom" as const, speedGraph, speed: durationUs / onTimeline.durationUs }),
+  });
+  const left = half(source.startUs, usedUs, { startUs: target.startUs, durationUs: cutUs }, cut?.before);
+  const right = half(
+    source.startUs + usedUs, Math.max(cut ? 1 : 100_000, source.durationUs - usedUs),
+    { startUs: target.startUs + cutUs, durationUs: target.durationUs - cutUs }, cut?.after
+  );
+  // The clip still comes in once and goes out once
+  left.animOut = "none";
+  right.animIn = "none";
+  right.transitionIn = { kind: "none", durationUs: 0 };
+  right.id = rightId;
+  // All camera keys stay in both halves, because the movement at the cut comes from the keys on both sides of it
+  const later = <T extends { offsetUs: number }>(k: T): T => ({ ...k, offsetUs: k.offsetUs - cutUs });
+  const cutSec = cutUs / US_PER_SEC;
+  right.keyframes = seg.keyframes.map(later);
+  if (seg.lutKeys?.length) right.lutKeys = tablesFrom(seg.lutKeys.map(later));
+  if (cornerPin) right.cornerPin = { ...cornerPin, keys: cornerPin.keys.map((k) => ({ ...k, at: k.at - cutSec })) };
+  if (mask) {
+    // matteOffsetSec counts from the time in the source file, and that goes on by itself
+    right.mask = { ...mask };
+    if (mask.pathKeyframes) right.mask.pathKeyframes = mask.pathKeyframes.map(later);
+    if (mask.revealOriginalAtSec !== undefined) right.mask.revealOriginalAtSec = mask.revealOriginalAtSec - cutSec;
+  }
+  if (motionRig) {
+    // Its shake and drift fade out from the start of a clip, so they belong to the first half
+    left.motionRig = { ...motionRig, outPreset: "none" };
+    right.motionRig = { ...motionRig, inPreset: "none", secondaryScale: 0, circularShake: 0, swingDeg: 0 };
+  }
+  return [left, right];
+}
+
 function normalizeTrackList(segs: VideoSegment[], ripple: boolean): VideoSegment[] {
   const sorted = [...segs].sort((a, b) => a.targetRange.startUs - b.targetRange.startUs);
   let cursor = 0;
@@ -305,7 +332,6 @@ interface EditorState {
   rippleEnabled: boolean;
   compareSplitEnabled: boolean;
   compareSplitX: number;
-  captionsEnabled: boolean;
   statusNotice: string | null;
 
   getActiveDraft: () => DraftDocument;
@@ -322,7 +348,7 @@ interface EditorState {
   toggleRipple: () => void;
   setCompareSplitEnabled: (enabled: boolean) => void;
   setCompareSplitX: (x: number) => void;
-  toggleCaptionsEnabled: () => void;
+  toggleSwitch: (name: "captionsEnabled" | "motionBlurEnabled") => void;
   setAiDrawerOpen: (open: boolean) => void;
   setStatusNotice: (msg: string | null) => void;
 
@@ -332,6 +358,8 @@ interface EditorState {
   redo: () => void;
 
   setProjectName: (name: string) => void;
+  /** Opens a saved project. Its undo history starts empty */
+  openDraft: (draft: DraftDocument, playheadUs?: number) => void;
   loadDemoProject: (thumbs: [string, string, string]) => void;
   loadCustomDraft: (nextDraft: DraftDocument, notice?: string) => void;
   clearTimeline: () => void;
@@ -372,6 +400,8 @@ interface EditorState {
 
   // Audio (Multi-Clip Segments + Beat Grid)
   addAudioMaterial: (audio: AudioMaterial, startUs?: number) => void;
+  /** Moves a clip's sound to the audio track: same place, same part, same volume. The clip goes silent */
+  detachAudio: (segmentId: string, audio: AudioMaterial) => void;
   removeAudioMaterial: (audioId: string) => void;
   appendAudioToTimeline: (audioId: string, startUs?: number) => void;
   updateAudioSegment: (segmentId: string, patch: Partial<AudioSegment>) => void;
@@ -445,7 +475,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   rippleEnabled: false,
   compareSplitEnabled: false,
   compareSplitX: 0.5,
-  captionsEnabled: true,
   statusNotice: null,
 
   getActiveDraft: () => {
@@ -504,7 +533,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }),
   setCompareSplitEnabled: (compareSplitEnabled) => set({ compareSplitEnabled }),
   setCompareSplitX: (x) => set({ compareSplitX: Math.max(0.05, Math.min(0.95, x)) }),
-  toggleCaptionsEnabled: () => set((s) => ({ captionsEnabled: !s.captionsEnabled })),
+  toggleSwitch: (name) => get().commitDraftMutation((d) => ({ ...d, [name]: d[name] === false ? undefined : false }), false),
   setAiDrawerOpen: (aiDrawerOpen) => set({ aiDrawerOpen }),
   setStatusNotice: (statusNotice) => set({ statusNotice }),
 
@@ -516,6 +545,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => {
       const prev = cloneDraft(s.draft);
       const next = mutator(cloneDraft(s.draft));
+      // The timeline would draw an endless project for ever, and it would be saved like that
+      if (!Number.isFinite(next.durationUs)) return { statusNotice: "That change was not made: the edit would have no end." };
       next.revision = s.draft.revision + 1;
       const clampedPlayhead = Math.min(playbackClock.getTimeUs(), next.durationUs);
       playbackClock.setTimeUs(clampedPlayhead);
@@ -564,8 +595,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setProjectName: (name) =>
     get().commitDraftMutation((d) => ({ ...d, name: name.trim() || "Untitled Project" }), false),
 
+  openDraft: (draft, playheadUs = 0) => {
+    const at = Math.max(0, Math.min(playheadUs, draft.durationUs));
+    playbackClock.setTimeUs(at);
+    set({ draft, past: [], future: [], currentTimeUs: at, isPlaying: false, selection: null, shadowProposal: null, previewingShadow: false });
+  },
+
   loadDemoProject: (thumbs) => {
-    const demo = buildDemoDraft(thumbs);
+    const demo = { ...buildDemoDraft(thumbs), id: createEmptyDraft().id };
     playbackClock.setTimeUs(0);
     set((s) => ({
       past: [...s.past.slice(-39), cloneDraft(s.draft)],
@@ -581,7 +618,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   loadCustomDraft: (nextDraft, notice) => {
-    const normalized = normalizeTimeline(cloneDraft(nextDraft), false);
+    // Every load is a project of its own, so it never replaces an earlier saved copy
+    const normalized = { ...normalizeTimeline(cloneDraft(nextDraft), false), id: createEmptyDraft().id };
     playbackClock.setTimeUs(0);
     set((s) => ({
       past: [...s.past.slice(-39), cloneDraft(s.draft)],
@@ -652,6 +690,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   addVideoMaterial: (mat, autoAddToTimeline = true) => {
+    if (!Number.isFinite(mat.durationUs)) return set({ statusNotice: `"${mat.name}" was not added: it does not say how long it is.` });
     let addedSegId: string | null = null;
     get().commitDraftMutation((d) => {
       d.materials.videos.push(mat);
@@ -659,7 +698,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const v1End = d.videoSegments
           .filter((s) => s.trackIndex === 0)
           .reduce((m, s) => Math.max(m, s.targetRange.startUs + s.targetRange.durationUs), 0);
-        const clipDur = Math.min(mat.durationUs, 30 * US_PER_SEC);
+        const clipDur = mat.durationUs;
         const segId = `seg-${Date.now()}-${Math.floor(Math.random() * 999)}`;
         addedSegId = segId;
         d.videoSegments.push({
@@ -683,6 +722,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     get().commitDraftMutation((d) => {
       d.materials.videos = d.materials.videos.filter((v) => v.id !== materialId);
       d.videoSegments = d.videoSegments.filter((s) => s.materialId !== materialId);
+      d.stickers = d.stickers.filter((s) => s.materialId !== materialId);
       return normalizeTimeline(d, get().rippleEnabled);
     });
     set((s) => ({
@@ -711,7 +751,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           : d.videoSegments
               .filter((s) => s.trackIndex === 0)
               .reduce((m, s) => Math.max(m, s.targetRange.startUs + s.targetRange.durationUs), 0);
-      const clipDur = Math.min(mat.durationUs, trackIndex === 1 ? 4 * US_PER_SEC : 30 * US_PER_SEC);
+      const clipDur = trackIndex === 1 ? Math.min(mat.durationUs, 4 * US_PER_SEC) : mat.durationUs;
       newSegId = `seg-${Date.now()}-${Math.floor(Math.random() * 999)}`;
       d.videoSegments.push({
         id: newSegId,
@@ -939,29 +979,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const relUs = splitUs - seg.targetRange.startUs;
       if (relUs < 150_000 || relUs > seg.targetRange.durationUs - 150_000) return d;
 
-      const leftTargetDur = relUs;
-      const rightTargetDur = seg.targetRange.durationUs - relUs;
-      const leftSrcDur = Math.round(leftTargetDur * seg.speed);
-      const rightSrcDur = Math.max(100_000, seg.sourceRange.durationUs - leftSrcDur);
-
-      const leftSeg: VideoSegment = {
-        ...seg,
-        sourceRange: { startUs: seg.sourceRange.startUs, durationUs: leftSrcDur },
-        targetRange: { startUs: seg.targetRange.startUs, durationUs: leftTargetDur },
-        keyframes: seg.keyframes.filter((k) => k.offsetUs <= leftTargetDur),
-      };
       rightId = `seg-split-${Date.now()}-${Math.floor(Math.random() * 999)}`;
-      const rightSeg: VideoSegment = {
-        ...seg,
-        id: rightId,
-        sourceRange: { startUs: seg.sourceRange.startUs + leftSrcDur, durationUs: rightSrcDur },
-        targetRange: { startUs: splitUs, durationUs: rightTargetDur },
-        transitionIn: { kind: "none", durationUs: 0 },
-        keyframes: seg.keyframes
-          .filter((k) => k.offsetUs > leftTargetDur)
-          .map((k) => ({ ...k, offsetUs: k.offsetUs - leftTargetDur })),
-      };
-      d.videoSegments.splice(idx, 1, leftSeg, rightSeg);
+      d.videoSegments.splice(idx, 1, ...cutClip(seg, relUs, rightId));
       didSplit = true;
       return normalizeTimeline(d, get().rippleEnabled);
     });
@@ -1263,6 +1282,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
   },
 
+  detachAudio: (segmentId, audio) => {
+    let id = "";
+    get().commitDraftMutation((d) => {
+      const clip = d.videoSegments.find((s) => s.id === segmentId);
+      if (!clip) return d;
+      d.materials.audios.push(audio);
+      d.activeAudioId ??= audio.id;
+      const speed = Math.max(0.5, Math.min(2, clip.sourceRange.durationUs / clip.targetRange.durationUs));
+      const durationUs = Math.min(clip.targetRange.durationUs, Math.round(clip.sourceRange.durationUs / speed));
+      id = `aud-seg-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+      d.audioSegments.push({
+        ...createDefaultAudioSegment(id, audio.id, durationUs, clip.targetRange.startUs),
+        sourceRange: { startUs: clip.sourceRange.startUs, durationUs: Math.round(durationUs * speed) },
+        speed,
+        volume: clip.volume ?? 1,
+        fadeInUs: 0,
+        fadeOutUs: 0,
+      });
+      clip.muted = true;
+      return normalizeTimeline(d, get().rippleEnabled);
+    });
+    if (id) set({ selection: { type: "audio", id }, statusNotice: "The clip's sound is now on the audio track." });
+  },
+
   removeAudioMaterial: (audioId) => {
     get().commitDraftMutation((d) => {
       d.materials.audios = d.materials.audios.filter((a) => a.id !== audioId);
@@ -1522,11 +1565,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   registerLut: (lut) => set((s) => ({ luts: [...s.luts.filter((l) => l.id !== lut.id), lut] })),
 
   addCustomLut: (lut) => {
+    // A table the edit names already was missing. It goes back where it was, not over the whole picture
+    const back = !get().luts.some((l) => l.id === lut.id) && tableIds(get().draft).includes(lut.id);
     get().registerLut(lut);
-    get().commitDraftMutation((d) => ({
-      ...d,
-      colorGrade: { ...d.colorGrade, lutId: lut.id, lutIntensity: 0.85 },
-    }));
+    get().commitDraftMutation((d) => (back ? d : { ...d, colorGrade: { ...d.colorGrade, lutId: lut.id, lutIntensity: 0.85 } }), !back);
   },
 
   addEffect: (kind) => {

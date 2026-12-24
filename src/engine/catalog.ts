@@ -25,6 +25,7 @@ export interface TransitionCard {
 
 export const TRANSITION_CATALOG: TransitionCard[] = [
   { kind: "mask-iris-dive", name: "Mask Iris Dive", cat: "Mask", desc: "Feathered iris dives through the subject with radial blur." },
+  { kind: "mask-iris-close", name: "Mask Iris Close", cat: "Mask", desc: "The old shot is left in a soft disc that shrinks away, the next one waits around it." },
   { kind: "mask-slash-wipe", name: "Mask Slash Wipe", cat: "Mask", desc: "Angled blade matte with directional blur and prism edge." },
   { kind: "mask-path-reveal", name: "Mask Path Reveal", cat: "Mask", desc: "Animated feathered bezier shape opens onto the next clip." },
   { kind: "mask-luma-matte", name: "Luma Matte", cat: "Mask", desc: "Outgoing highlights burn away to reveal the next clip." },
@@ -123,6 +124,7 @@ export const TRANSITION_KINDS = keys<TransitionKind>({
   "starburst-v2": true,
   "indigo-defocus-v2": true,
   "mask-iris-dive": true,
+  "mask-iris-close": true,
   "mask-slash-wipe": true,
   "mask-path-reveal": true,
   "mask-luma-matte": true,
@@ -183,6 +185,11 @@ export const EFFECT_KINDS = keys<EffectKind>({
   "fade-black": true,
   "whip-out": true,
   "blood-rush": true,
+  "channel-slip": true,
+  "edge-blur": true,
+  "row-shred": true,
+  "dot-lattice": true,
+  "tape-bleed": true,
 });
 export const STICKER_KINDS = keys<StickerKind>({
   "rec-frame": true,
@@ -201,6 +208,7 @@ export const STICKER_KINDS = keys<StickerKind>({
   "hud-callout": true,
   "gesture-arcs": true,
   "light-fx": true,
+  "picture": true,
   "optical-flare": true,
   "bokeh-orbs": true,
   "cursor-like": true,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { encodeAudioBufferToWav } from "@/engine/audioEngine";
 import { exportBrowserMp4, isBrowserMp4Supported } from "@/engine/browserMp4Export";
 import { US_PER_SEC } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
@@ -18,6 +19,8 @@ import { InspectorPanel } from "./InspectorPanel";
 import { LeftLibraryPanel } from "./LeftLibraryPanel";
 import { mediaRuntime } from "./mediaRuntime";
 import { PreviewCanvas } from "./PreviewCanvas";
+import { ProjectBar, ProjectMenu } from "./ProjectMenu";
+import { exportProblem, mayLeave, saveNow, startProjects, useProjects } from "./projectStore";
 import { TimelinePanel } from "./TimelinePanel";
 
 export function StudioShell() {
@@ -80,6 +83,7 @@ export function StudioShell() {
   // Auto-load royalty-free Style Packs (?pack=emerald|obsidian) or archived study demos (?amv=xenoz|rztrc)
   useEffect(() => {
     if (typeof window === "undefined") return;
+    void startProjects();
     const params = new URLSearchParams(window.location.search);
     const packMode = params.get("pack");
     const amvMode = params.get("amv");
@@ -111,14 +115,25 @@ export function StudioShell() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setExportOpen(false);
+        // While an export runs its window stays, because Cancel and the finished video are in it
+        if (exportState !== "recording") setExportOpen(false);
         setShortcutsOpen(false);
         setAiDrawerOpen(false);
         setActiveTool("select");
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void saveNow(true).then(() => {
+          const { status, message } = useProjects.getState();
+          if (status !== "new") setStatusNotice(message);
+        });
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      // The edit on screen is about to go, so a change would be lost. In a running export it would show
+      if (useProjects.getState().busy || exportState === "recording") return;
 
       const key = e.key.toLowerCase();
       if (e.code === "Space") {
@@ -174,19 +189,45 @@ export function StudioShell() {
     undo,
     redo,
     setAiDrawerOpen,
+    setStatusNotice,
+    exportState,
   ]);
+
+  /** What every kind of export begins with. The signal is what the Cancel button stops */
+  const beginExport = (): AbortController => {
+    const abort = new AbortController();
+    exportAbortRef.current = abort;
+    setExportError(null);
+    setExportWarning(null);
+    // The browser keeps a finished video in memory as long as it has an address
+    if (exportDownloadUrl) URL.revokeObjectURL(exportDownloadUrl);
+    setExportDownloadUrl(null);
+    setExportSavedPath(null);
+    setExportSizeLabel(null);
+    return abort;
+  };
+
+  const endExport = (err: unknown, abort: AbortController, message: string) => {
+    if (abort.signal.aborted) {
+      setExportState("idle");
+      setExportStatusLabel("Export canceled.");
+      setExportProgress(0);
+    } else {
+      setExportError(err instanceof Error ? err.message : message);
+      setExportState("error");
+    }
+  };
 
   const startOfflineMasterExport = async () => {
     const active = useEditorStore.getState().getActiveDraft();
-    if (active.durationUs <= 0) {
-      setExportError("Add at least one clip to the timeline before exporting.");
+    const problem = active.durationUs <= 0 ? "Add at least one clip to the timeline before exporting." : exportProblem();
+    if (problem) {
+      setExportError(problem);
       setExportState("error");
       return;
     }
 
-    setExportError(null);
-    setExportDownloadUrl(null);
-    setExportSavedPath(null);
+    const abort = beginExport();
     setExportState("recording");
     setExportProgress(0);
     setExportStatusLabel("Initializing deterministic master renderer...");
@@ -215,12 +256,9 @@ export function StudioShell() {
 
       // 1. Render lossless 48 kHz WAV audio mix via OfflineAudioContext
       setExportStatusLabel("Rendering 48 kHz stereo audio mix...");
-      const wavBlob = await mediaRuntime.audioGraph.renderOfflineWav(
-        active.audioSegments,
-        active.durationUs,
-        active.trackControls.audio.muted,
-        active.audioSettings
-      );
+      const sound = await mediaRuntime.renderSound(active, abort.signal, (share) => setExportStatusLabel(`Rendering 48 kHz stereo audio mix: ${Math.round(share * 100)} %`));
+      setExportWarning(sound.warning);
+      const wavBlob = encodeAudioBufferToWav(sound.buffer);
       const audRes = await fetch(`/api/offline-export?action=audio&jobId=${encodeURIComponent(jobId)}`, {
         method: "POST",
         body: wavBlob,
@@ -232,6 +270,7 @@ export function StudioShell() {
       let batch: Array<{ idx: number; b64: string }> = [];
 
       for (let i = 0; i < totalFrames; i++) {
+        abort.signal.throwIfAborted();
         const frameUs = Math.min(active.durationUs - 1000, Math.round((i / fps) * US_PER_SEC));
         const canvas = await mediaRuntime.renderExactOfflineFrame(frameUs, width, height);
         if (!canvas) throw new Error("Preview canvas renderer is unavailable.");
@@ -274,8 +313,7 @@ export function StudioShell() {
       setExportStatusLabel("Master MP4 render complete.");
       setExportState("done");
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : "Master export failed.");
-      setExportState("error");
+      endExport(err, abort, "Master export failed.");
     } finally {
       mediaRuntime.setOfflineExportActive(false);
     }
@@ -283,20 +321,14 @@ export function StudioShell() {
 
   const startBrowserMp4Export = async () => {
     const active = useEditorStore.getState().getActiveDraft();
-    if (active.durationUs <= 0) {
-      setExportError("Add at least one clip to the timeline before exporting.");
+    const problem = active.durationUs <= 0 ? "Add at least one clip to the timeline before exporting." : exportProblem();
+    if (problem) {
+      setExportError(problem);
       setExportState("error");
       return;
     }
 
-    const abort = new AbortController();
-    exportAbortRef.current = abort;
-
-    setExportError(null);
-    setExportWarning(null);
-    setExportDownloadUrl(null);
-    setExportSavedPath(null);
-    setExportSizeLabel(null);
+    const abort = beginExport();
     setExportState("recording");
     setExportProgress(0);
     setExportStatusLabel("Initializing browser H.264 MP4 encoder...");
@@ -324,13 +356,7 @@ export function StudioShell() {
         fps: exportFps,
         signal: abort.signal,
         renderFrame: (frameUs, w, h) => mediaRuntime.renderExactOfflineFrame(frameUs, w, h),
-        renderAudioBuffer: () =>
-          mediaRuntime.audioGraph.renderOfflineAudioBuffer(
-            active.audioSegments,
-            active.durationUs,
-            active.trackControls.audio.muted,
-            active.audioSettings
-          ),
+        renderAudioBuffer: (onProgress) => mediaRuntime.renderSound(active, abort.signal, onProgress),
         onProgress: (pct, label) => {
           setExportProgress(pct);
           setExportStatusLabel(label);
@@ -345,16 +371,8 @@ export function StudioShell() {
       setExportStatusLabel("Browser MP4 render complete.");
       setExportState("done");
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        setExportState("idle");
-        setExportStatusLabel("Export canceled.");
-        setExportProgress(0);
-      } else {
-        setExportError(err instanceof Error ? err.message : "Browser MP4 export failed.");
-        setExportState("error");
-      }
+      endExport(err, abort, "Browser MP4 export failed.");
     } finally {
-      exportAbortRef.current = null;
       mediaRuntime.setOfflineExportActive(false);
     }
   };
@@ -369,8 +387,9 @@ export function StudioShell() {
       return;
     }
     const canvas = mediaRuntime.getCompositeCanvas();
-    if (!canvas || draft.durationUs <= 0) {
-      setExportError("Add at least one clip to the timeline before exporting.");
+    const problem = !canvas || draft.durationUs <= 0 ? "Add at least one clip to the timeline before exporting." : exportProblem();
+    if (!canvas || problem) {
+      setExportError(problem);
       setExportState("error");
       return;
     }
@@ -380,19 +399,22 @@ export function StudioShell() {
       return;
     }
 
-    setExportError(null);
-    setExportDownloadUrl(null);
+    const abort = beginExport();
     setExportState("recording");
     setExportProgress(0);
 
     try {
       mediaRuntime.ensureBuffersForDraft(draft);
+      setExportStatusLabel("Preparing the sound...");
+      const { buffer, warning } = await mediaRuntime.renderSound(draft, abort.signal, (share) => setExportStatusLabel(`Preparing the sound: ${Math.round(share * 100)} %`));
+      abort.signal.throwIfAborted();
+      setExportStatusLabel("Recording...");
+      const audioContext = mediaRuntime.audioGraph.ensureContext();
+      const sound = new AudioBufferSourceNode(audioContext, { buffer });
+      const soundTrack = audioContext.createMediaStreamDestination();
+      sound.connect(soundTrack);
       const videoStream = canvas.captureStream(draft.fps);
-      const audioStream = mediaRuntime.audioGraph.getExportAudioStream();
-      const combined = new MediaStream([
-        ...videoStream.getVideoTracks(),
-        ...(audioStream ? audioStream.getAudioTracks() : []),
-      ]);
+      const combined = new MediaStream([...videoStream.getVideoTracks(), ...soundTrack.stream.getAudioTracks()]);
 
       const preferredTypes = [
         "video/webm;codecs=vp9,opus",
@@ -417,28 +439,34 @@ export function StudioShell() {
       store.setIsPlaying(true);
 
       recorder.start(250);
+      sound.start();
       const startedAt = performance.now();
       const progressTimer = setInterval(() => {
         const elapsed = performance.now() - startedAt;
         setExportProgress(Math.min(99, Math.round((elapsed / totalMs) * 100)));
       }, 100);
 
-      await new Promise<void>((resolve, reject) => {
-        recorder.onerror = () => reject(new Error("MediaRecorder encoding error."));
-        recorder.onstop = () => resolve();
-        setTimeout(() => {
-          if (recorder.state !== "inactive") recorder.stop();
-        }, totalMs + 150);
-      });
-
-      clearInterval(progressTimer);
-      useEditorStore.getState().setIsPlaying(false);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          recorder.onerror = () => reject(new Error("MediaRecorder encoding error."));
+          recorder.onstop = () => resolve();
+          abort.signal.addEventListener("abort", () => reject(abort.signal.reason));
+          setTimeout(() => {
+            if (recorder.state !== "inactive") recorder.stop();
+          }, totalMs + 150);
+        });
+      } finally {
+        clearInterval(progressTimer);
+        sound.disconnect();
+        if (recorder.state !== "inactive") recorder.stop();
+        useEditorStore.getState().setIsPlaying(false);
+      }
 
       const blob = new Blob(chunks, { type: mimeType || "video/webm" });
       setExportDownloadUrl(URL.createObjectURL(blob));
       setExportDownloadExt("webm");
       setExportSizeLabel(`${(blob.size / (1024 * 1024)).toFixed(2)} MB`);
-      setExportWarning(null);
+      setExportWarning(warning);
       setExportProgress(100);
       setExportState("done");
 
@@ -458,8 +486,7 @@ export function StudioShell() {
       }
     } catch (err) {
       useEditorStore.getState().setIsPlaying(false);
-      setExportError(err instanceof Error ? err.message : "Export failed.");
-      setExportState("error");
+      endExport(err, abort, "Export failed.");
     }
   };
 
@@ -476,14 +503,14 @@ export function StudioShell() {
               height={26}
               className="w-6 h-6 rounded-[5px] border border-white/10 shrink-0"
             />
-            <h1 className="font-editorial text-xl font-semibold tracking-tight text-ink whitespace-nowrap leading-none">
+            <h1 className="max-sm:sr-only font-editorial text-xl font-semibold tracking-tight text-ink whitespace-nowrap leading-none">
               meno<span className="text-red-brand">Cuts</span>
             </h1>
           </div>
           <div className="hidden sm:flex items-center gap-1.5 border-l border-hairline pl-3">
             <button
               type="button"
-              onClick={triggerLoadDemoProject}
+              onClick={() => mayLeave() && triggerLoadDemoProject()}
               className="px-2 py-1 rounded border border-hairline bg-void text-[11px] text-muted hover:text-ink"
             >
               Demo
@@ -492,6 +519,7 @@ export function StudioShell() {
               type="button"
               disabled={loadingAmv}
               onClick={() => {
+                if (!mayLeave()) return;
                 setLoadingAmv(true);
                 void triggerLoadEmeraldPopPack()
                   .catch((err) =>
@@ -507,6 +535,7 @@ export function StudioShell() {
               type="button"
               disabled={loadingAmv}
               onClick={() => {
+                if (!mayLeave()) return;
                 setLoadingAmv(true);
                 void triggerLoadObsidianVelocityPack()
                   .catch((err) =>
@@ -530,21 +559,9 @@ export function StudioShell() {
           </div>
         </div>
 
-        {/* Center Project Name & Revision */}
-        <div className="hidden md:flex items-center gap-2 text-xs text-muted truncate">
-          <span className="text-ink font-medium truncate">{draft.name}</span>
-          <span className="font-mono text-[10px]">rev #{draft.revision}</span>
-        </div>
+        <ProjectMenu />
 
         <div className="flex items-center gap-2">
-          {statusNotice && (
-            <span
-              role="status"
-              className="hidden xl:inline-block px-2 py-1 rounded bg-elevated border border-hairline text-[11px] text-ink max-w-xs truncate"
-            >
-              {statusNotice}
-            </span>
-          )}
           <a
             href="https://github.com/menogt/menoCuts"
             target="_blank"
@@ -557,7 +574,7 @@ export function StudioShell() {
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="px-2.5 py-1 rounded border border-hairline bg-void text-xs text-muted hover:text-ink"
+            className="hidden sm:block px-2.5 py-1 rounded border border-hairline bg-void text-xs text-muted hover:text-ink"
           >
             Shortcuts
           </button>
@@ -574,6 +591,16 @@ export function StudioShell() {
           </button>
         </div>
       </header>
+
+      <ProjectBar />
+      {statusNotice && (
+        <p
+          role="status"
+          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-40 max-w-[90vw] px-3 py-1.5 rounded bg-elevated border border-hairline shadow-lg text-[11px] text-ink pointer-events-none"
+        >
+          {statusNotice}
+        </p>
+      )}
 
       {/* Mobile View Switcher */}
       <nav
@@ -657,8 +684,9 @@ export function StudioShell() {
               </h2>
               <button
                 type="button"
+                disabled={exportState === "recording"}
                 onClick={() => setExportOpen(false)}
-                className="text-xs font-mono text-muted hover:text-ink"
+                className="text-xs font-mono text-muted hover:text-ink disabled:invisible"
                 aria-label="Close export dialog"
               >
                 ESC
@@ -789,7 +817,7 @@ export function StudioShell() {
                   Render complete.{exportSizeLabel ? ` (${exportSizeLabel})` : ""}
                 </p>
                 {exportWarning && (
-                  <p className="text-[11px] text-amber-300">{exportWarning}</p>
+                  <p data-testid="export-warning" className="text-[11px] text-amber-300">{exportWarning}</p>
                 )}
                 {exportSavedPath && (
                   <p className="font-mono text-[10px] text-muted break-all">
@@ -809,7 +837,7 @@ export function StudioShell() {
             )}
 
             <div className="flex justify-end gap-2 pt-2">
-              {exportState === "recording" && exportMode === "browser-mp4" ? (
+              {exportState === "recording" ? (
                 <button
                   type="button"
                   onClick={() => exportAbortRef.current?.abort()}
@@ -871,6 +899,7 @@ export function StudioShell() {
                 ["M", "Add timeline marker at playhead"],
                 ["Delete / Backspace", "Delete selected clip, sticker, audio, FX, or text"],
                 ["Ctrl + D", "Duplicate selected clip"],
+                ["Ctrl + S", "Save now (also saves by itself)"],
                 ["Ctrl + Z / Shift+Z", "Undo / Redo"],
                 ["Escape", "Close modal & return to Select tool"],
               ].map(([k, desc]) => (

@@ -1,5 +1,6 @@
-import { drawLightFx } from "./lightFx";
+import { drawLightFx, stickerPose } from "./lightFx";
 import { getDisplayFontFamily } from "./captions";
+import { spline } from "./spline";
 import {
   formatTimecode,
   US_PER_SEC,
@@ -39,6 +40,7 @@ export const STICKER_CATALOG: Array<{
   { kind: "music-card", name: "3D Music Lyric Card", category: "AMV", defaultLabel: "NOW PLAYING", defaultX: 74, defaultY: 42, defaultScale: 1 },
   { kind: "hud-callout", name: "3D HUD Dossier Callout", category: "AMV", defaultLabel: "SATORU GOJO", defaultX: 74, defaultY: 34, defaultScale: 1 },
   { kind: "light-fx", name: "Light FX (dust, line, burst...)", category: "AMV", defaultLabel: "dust", defaultX: 50, defaultY: 50, defaultScale: 1 },
+  { kind: "picture", name: "Picture or Logo (your newest image)", category: "Graphic", defaultLabel: "PICTURE", defaultX: 50, defaultY: 50, defaultScale: 0.4 },
   { kind: "gesture-arcs", name: "Trim-Path Gesture Arcs", category: "AMV", defaultLabel: "ARCS", defaultX: 50, defaultY: 50, defaultScale: 1 },
   { kind: "optical-flare", name: "Point Star Optical Flare", category: "Light", defaultLabel: "SNAP", defaultX: 52, defaultY: 46, defaultScale: 1 },
   { kind: "bokeh-orbs", name: "Luminous Mint Bokeh Orbs", category: "Atmosphere", defaultLabel: "BOKEH", defaultX: 50, defaultY: 50, defaultScale: 1 },
@@ -75,14 +77,26 @@ function smoothstep(t: number): number {
   return u * u * (3 - 2 * u);
 }
 
-export interface EvaluatedTransform {
-  scale: number;
-  xOffset: number;
-  yOffset: number;
-  rotationDeg: number;
-  opacity: number;
-  bend: number;
-  blur: number;
+/** Everything a keyframe can hold. What an older key does not know is 0 */
+const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity", "bend", "stretch", "bow", "bowX", "blur", "luma"] as const;
+
+export type EvaluatedTransform = Record<(typeof KEYED)[number], number>;
+
+/** The clip's own values, or what its keyframes say at this moment */
+function keyedAt(seg: VideoSegment, localUs: number): EvaluatedTransform {
+  const named = (values: number[]) => Object.fromEntries(KEYED.map((f, i) => [f, values[i]])) as EvaluatedTransform;
+  if (!seg.keyframes?.length) {
+    return named([seg.scale ?? 1, seg.xOffset ?? 0, seg.yOffset ?? 0, seg.rotationDeg ?? 0, seg.opacity ?? 1, 0, 0, 0, 0, 0, 0]);
+  }
+  const rows = seg.keyframes.map((k) => [k.offsetUs, ...KEYED.map((f) => k[f] ?? 0)]).sort((a, b) => a[0] - b[0]);
+  const last = rows[rows.length - 1];
+  if (localUs <= rows[0][0]) return named(rows[0].slice(1));
+  if (localUs >= last[0]) return named(last.slice(1));
+  if (seg.keyframeInterpolation === "spline") return named(spline(rows, localUs));
+  const next = rows.findIndex((row) => localUs <= row[0]);
+  const [a, b] = [rows[next - 1], rows[next]];
+  const t = smoothstep((localUs - a[0]) / Math.max(1, b[0] - a[0]));
+  return named(a.slice(1).map((v, i) => v + (b[i + 1] - v) * t));
 }
 
 /**
@@ -90,77 +104,14 @@ export interface EvaluatedTransform {
  * 1) Keyframe interpolation (if keyframes exist) OR static clip properties
  * 2) Clip In / Out animation offsets
  */
-const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity", "bend", "blur"] as const;
-
-/** Monotone cubic through the keys: continuous speed, and it never overshoots a key */
-function splineKeys(keys: Required<TransformKeyframe>[], at: number): Record<(typeof KEYED)[number], number> {
-  const i = Math.max(0, keys.findIndex((k, n) => n < keys.length - 1 && at <= keys[n + 1].offsetUs));
-  const slope = (n: number, f: (typeof KEYED)[number]) =>
-    (keys[n + 1][f] - keys[n][f]) / Math.max(1, keys[n + 1].offsetUs - keys[n].offsetUs);
-  const tangent = (n: number, f: (typeof KEYED)[number]) => {
-    if (n === 0) return slope(0, f);
-    if (n === keys.length - 1) return slope(n - 1, f);
-    const a = slope(n - 1, f);
-    const b = slope(n, f);
-    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
-  };
-  const h = Math.max(1, keys[i + 1].offsetUs - keys[i].offsetUs);
-  const t = (at - keys[i].offsetUs) / h;
-  const t2 = t * t;
-  const t3 = t2 * t;
-  const out = {} as Record<(typeof KEYED)[number], number>;
-  for (const f of KEYED) {
-    out[f] =
-      (2 * t3 - 3 * t2 + 1) * keys[i][f] +
-      (t3 - 2 * t2 + t) * h * tangent(i, f) +
-      (3 * t2 - 2 * t3) * keys[i + 1][f] +
-      (t3 - t2) * h * tangent(i + 1, f);
-  }
-  return out;
-}
-
 export function evaluateSegmentTransform(
   seg: VideoSegment,
   playheadUs: number
 ): EvaluatedTransform {
   const localUs = Math.max(0, playheadUs - seg.targetRange.startUs);
   const durUs = Math.max(1, seg.targetRange.durationUs);
-
-  let scale = seg.scale ?? 1;
-  let xOffset = seg.xOffset ?? 0;
-  let yOffset = seg.yOffset ?? 0;
-  let rotationDeg = seg.rotationDeg ?? 0;
-  let opacity = seg.opacity ?? 1;
-  let bend = 0;
-  let blur = 0;
-
-  // 1. Keyframe interpolation
-  if (seg.keyframes && seg.keyframes.length > 0) {
-    const sorted = seg.keyframes.map((k) => ({ ...k, bend: k.bend ?? 0, blur: k.blur ?? 0 })).sort((a, b) => a.offsetUs - b.offsetUs);
-    if (localUs <= sorted[0].offsetUs) {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend, blur } = sorted[0]);
-    } else if (localUs >= sorted[sorted.length - 1].offsetUs) {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend, blur } = sorted[sorted.length - 1]);
-    } else if (seg.keyframeInterpolation === "spline") {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend, blur } = splineKeys(sorted, localUs));
-    } else {
-      for (let i = 0; i < sorted.length - 1; i++) {
-        const a = sorted[i];
-        const b = sorted[i + 1];
-        if (localUs >= a.offsetUs && localUs <= b.offsetUs) {
-          const t = smoothstep((localUs - a.offsetUs) / Math.max(1, b.offsetUs - a.offsetUs));
-          scale = a.scale + (b.scale - a.scale) * t;
-          xOffset = a.xOffset + (b.xOffset - a.xOffset) * t;
-          yOffset = a.yOffset + (b.yOffset - a.yOffset) * t;
-          rotationDeg = a.rotationDeg + (b.rotationDeg - a.rotationDeg) * t;
-          opacity = a.opacity + (b.opacity - a.opacity) * t;
-          bend = a.bend + (b.bend - a.bend) * t;
-          blur = a.blur + (b.blur - a.blur) * t;
-          break;
-        }
-      }
-    }
-  }
+  const keyed = keyedAt(seg, playheadUs - seg.targetRange.startUs);
+  let { scale, xOffset, yOffset, rotationDeg, opacity } = keyed;
 
   // 2. Clip In Animation
   const inDur = Math.min(seg.animInUs || 450_000, durUs * 0.5);
@@ -214,13 +165,14 @@ export function evaluateSegmentTransform(
   }
 
   return {
+    ...keyed,
     scale: Math.max(0.05, scale),
     xOffset,
     yOffset,
     rotationDeg,
     opacity: Math.max(0, Math.min(1, opacity)),
-    bend,
-    blur: Math.max(0, blur),
+    blur: Math.max(0, keyed.blur),
+    luma: Math.max(0, Math.min(1, keyed.luma)),
   };
 }
 
@@ -334,18 +286,42 @@ function drawBehindText(
 }
 
 /** Render CapCut-style Motion Stickers & Framing Overlays onto Canvas2D */
+let trail: HTMLCanvasElement | null = null;
+/** An image on its motion path, blurred along the way it travels while the shutter is open */
+function drawPicture(ctx: CanvasRenderingContext2D, st: StickerOverlay, sec: number, image: HTMLImageElement, w: number, h: number): void {
+  const at = (when: number) => {
+    const p = stickerPose(st, when);
+    const high = p.scale * h;
+    return { x: (p.x / 100) * w, y: (p.y / 100) * h, wide: (high * image.naturalWidth) / Math.max(1, image.naturalHeight), high };
+  };
+  const draw = (to: CanvasRenderingContext2D, p: ReturnType<typeof at>) => to.drawImage(image, p.x - p.wide / 2, p.y - p.high / 2, p.wide, p.high);
+  const HALF_SHUTTER = 1 / 120;
+  const [a, b] = [at(sec - HALF_SHUTTER), at(sec + HALF_SHUTTER)];
+  const steps = Math.min(24, Math.ceil(Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.abs(b.high - a.high)) / 2));
+  if (steps < 2) return draw(ctx, at(sec));
+  trail ??= document.createElement("canvas");
+  trail.width = w;
+  trail.height = h;
+  const t = trail.getContext("2d")!;
+  t.globalCompositeOperation = "lighter";
+  t.globalAlpha = 1 / steps;
+  for (let i = 0; i < steps; i++) draw(t, at(sec + ((2 * (i + 0.5)) / steps - 1) * HALF_SHUTTER));
+  ctx.drawImage(trail, 0, 0);
+}
+
 export function renderStickers(
   ctx: CanvasRenderingContext2D,
   stickers: StickerOverlay[],
   timeUs: number,
   fps: number,
   width: number,
-  height: number
+  height: number,
+  pictureOf: (st: StickerOverlay) => HTMLImageElement | undefined = () => undefined
 ): void {
   const s = height / 720;
 
   for (const st of stickers) {
-    if (timeUs < st.startUs || timeUs > st.startUs + st.durationUs) continue;
+    if (timeUs < st.startUs || timeUs >= st.startUs + st.durationUs) continue;
     const localSec = (timeUs - st.startUs) / US_PER_SEC;
     const cx = (st.xPercent / 100) * width;
     const cy = (st.yPercent / 100) * height;
@@ -353,8 +329,10 @@ export function renderStickers(
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, st.opacity));
 
-    if (st.kind === "light-fx") {
-      drawLightFx(ctx, st, localSec, width, height);
+    if (st.kind === "light-fx" || st.kind === "picture") {
+      const image = st.kind === "picture" ? pictureOf(st) : undefined;
+      if (image) drawPicture(ctx, st, localSec, image, width, height);
+      else if (st.kind === "light-fx") drawLightFx(ctx, st, localSec, width, height);
       ctx.restore();
       continue;
     }

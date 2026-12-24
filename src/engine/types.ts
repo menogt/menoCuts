@@ -118,7 +118,12 @@ export type EffectKind =
   | "line-glow"
   | "fade-black"
   | "whip-out"
-  | "blood-rush";
+  | "blood-rush"
+  | "channel-slip"
+  | "edge-blur"
+  | "row-shred"
+  | "dot-lattice"
+  | "tape-bleed";
 
 export interface EffectInstance {
   id: string;
@@ -131,6 +136,10 @@ export interface EffectInstance {
   speed: number;
   startUs: number;
   durationUs: number;
+  /** Share of `intensity` over time, counted from the start. For fade-black it is how black the picture is */
+  strength?: Array<{ atUs: number; value: number }>;
+  /** Works on V1's picture before the colour grade and its table, so the colours sit on top of the effect */
+  underGrade?: boolean;
 }
 
 export type TransitionKind =
@@ -169,6 +178,7 @@ export type TransitionKind =
   | "starburst-v2"
   | "indigo-defocus-v2"
   | "mask-iris-dive"
+  | "mask-iris-close"
   | "mask-slash-wipe"
   | "mask-path-reveal"
   | "mask-luma-matte"
@@ -263,8 +273,16 @@ export interface TransformKeyframe {
   opacity: number;
   /** Lens bend, 0 = flat. Below 0 the edges bulge outwards, above 0 they pinch in */
   bend?: number;
+  /** Squash and stretch: 0.1 = 10 % taller and that much narrower, -0.1 = flatter and wider */
+  stretch?: number;
+  /** Arc through the picture: 0.15 = the sides curl up, -0.15 = they hang down */
+  bow?: number;
+  /** The same arc on its side: 0.15 = top and bottom lean to the left */
+  bowX?: number;
   /** Defocus as a lens radius in px at 720p, 0 = sharp */
   blur?: number;
+  /** V2: only what is brighter than this shows, 0 = everything. Falling from 1 to 0 draws the picture in from its highlights */
+  luma?: number;
 }
 
 export type StickerKind =
@@ -284,6 +302,7 @@ export type StickerKind =
   | "hud-callout"
   | "gesture-arcs"
   | "light-fx"
+  | "picture"
   | "optical-flare"
   | "bokeh-orbs"
   | "cursor-like"
@@ -306,8 +325,12 @@ export interface StickerOverlay {
   labelText: string;
   /** Defaults to "top" */
   layer?: OverlayLayer;
-  /** light-fx: motion path in seconds after the start, percent of the frame */
-  path?: Array<{ at: number; x: number; y: number; scale: number }>;
+  /** picture: the image shown, as high as the frame at scale 1 */
+  materialId?: string;
+  /** Stands in the V1 shot: placed on the clip's picture, it moves, zooms and blurs with the clip's camera */
+  inScene?: boolean;
+  /** light-fx and picture: motion path in seconds after the start, percent of the frame. `bend` curves the "bars" look like a lens */
+  path?: Array<{ at: number; x: number; y: number; scale: number; bend?: number }>;
   /** cinema-bars: absolute timeline time at which the bars snap open */
   snapOpenAtUs?: number;
   /** Optional tint for flares / behind-text */
@@ -471,6 +494,8 @@ export interface ClipMaskSpec {
   revealOriginalAtSec?: number;
   /** Silhouette rim-glow strength hugging cutout edges (0..1) */
   rimGlow: number;
+  /** How far the light reaches in px at 720p, as one wide soft glow. Without it: a thin bright edge */
+  rimReach?: number;
   /** Lens blur on the cutout in px at 720p, for foreground passes */
   defocus?: number;
   /** Silhouette rim-glow hex color */
@@ -525,6 +550,22 @@ export interface MotionRigSpec {
   velocityBlur?: number;
 }
 
+export interface ClipNest {
+  /** The point every copy shares, 0..1 of the picture */
+  x: number;
+  y: number;
+  /** Size of each copy in the one before it */
+  ratio: number;
+  copies: number;
+  /**
+   * Instead of `ratio`: how far behind the clip's own place each copy stands, nearest first.
+   * 1 = as far as the camera is away at scale 1, negative = in front
+   */
+  depths?: number[];
+  /** Degrees each copy is turned against the one before */
+  turnDeg?: number;
+}
+
 export interface VideoSegment {
   id: string;
   materialId: string;
@@ -550,6 +591,8 @@ export interface VideoSegment {
   mirrorEdges?: boolean;
   /** Blur along the clip's own camera move, as the part of a frame the shutter stays open (0..1.5) */
   motionBlur?: number;
+  /** V2: the cutout repeats inside itself around a fixed point, so a zoom never ends */
+  nest?: ClipNest;
   /** Show the clip only inside these four corners (x,y pairs from the top left, 0..1), for split screens */
   window?: [number, number, number, number, number, number, number, number];
   opacity: number;
@@ -565,6 +608,10 @@ export interface VideoSegment {
   muted: boolean;
   /** Optional per-clip 3D LUT override for dual-palette edits (e.g. rztrc Emerald <-> Indigo) */
   lutOverride?: string;
+  /** How wide the edge of a `luma` key is, 0.05 = hard, 0.55 without it */
+  lumaSoft?: number;
+  /** Colour tables over time instead of one: each fades into the next, so a hard look on a hit can settle */
+  lutKeys?: Array<{ offsetUs: number; lutId: string }>;
   /** Colour settings that replace the project grade while this clip is the main picture */
   gradeOverride?: Partial<ColorGradeParams>;
   /** Optional subject rotoscope / shape mask & background replacement */
@@ -613,6 +660,41 @@ export type CaptionStylePreset =
   | "pop-letters";
 
 /** One line of a "pop-letters" lockup. Positions are percent of the frame, sizes px at 720p. */
+/** wall3d: where a letter, or the whole word, stands in the picture and how its light changes */
+export interface WallPlace {
+  /** [seconds, then x and y of the top left, top right, bottom right and bottom left corner in percent of the frame], one or more over time */
+  corners: number[][];
+  /** Where the back edge lies from the front edge, [x, y] in percent of the frame */
+  depth?: [number, number];
+  /** Colour of the front over time */
+  face?: Array<{ at: number; color: string }>;
+}
+
+/** How a "slam" word snaps into its place and leaves it. Frames are 1/30 s, 0 = the word's first */
+export interface SlamMove {
+  /** Width and height in the first frame, as parts of the final size */
+  from?: [number, number];
+  /** The point of the word that stays still, 0..1 from its left and its top */
+  pivot?: [number, number];
+  /** Seconds until it stands still */
+  settle?: number;
+  /** Frames in which it is not drawn */
+  hide?: number[];
+  /** Frames in which all of it is red */
+  flash?: number[];
+  /** Glitch of the first frame: rows shifted sideways by a sine, in letter heights, and the size in that frame */
+  wave?: { amount: number; period: number; peak: number; scale: [number, number] };
+  /** Motion blur on the first frame */
+  smear?: boolean;
+  /** Seconds per character: the letters fade in from left to right and nothing moves */
+  type?: number;
+  /** Seconds of fading at the end */
+  fade?: number;
+  /** Brightness at the start and seconds until it is full, for a word that comes up out of black with the picture */
+  dim?: [number, number];
+  shadow?: "hard" | "soft";
+}
+
 export interface PopLine {
   text: string;
   /** Seconds after the clip starts */
@@ -620,7 +702,16 @@ export interface PopLine {
   x: number;
   y: number;
   size: number;
-  look: "glow" | "neon" | "sticker" | "block" | "wire" | "chrome" | "tube" | "metal3d" | "emblem3d" | "cinema" | "ice";
+  look: "glow" | "neon" | "sticker" | "block" | "wire" | "chrome" | "tube" | "metal3d" | "emblem3d" | "wall3d" | "cinema" | "ice" | "slam";
+  /** wall3d: one place for the whole word, or one for every letter that is not a space */
+  places?: WallPlace[];
+  /** wall3d: colours of the sides in the dark, of the sides facing down, and of the thin bright edge */
+  sides?: [string, string, string];
+  /** wall3d: how far out of focus the letters are, px at 720p */
+  soft?: number;
+  /** slam: x, y of the word's top left, top right, bottom right and bottom left corner in percent of the frame. Without it the word stands straight at x, y */
+  corners?: number[];
+  slam?: SlamMove;
   /** Name of an added font (see fonts.ts); the look's own font without it */
   font?: string;
   /** metal3d and emblem3d: how far the title swings and its letters turn. 1 by default, 0 = still */
@@ -657,6 +748,8 @@ export interface KineticCaptionClip {
   yPercent: number;
   align?: "left" | "center" | "right";
   behindSubject?: boolean;
+  /** Stands in the V1 shot: x, y and size count on the clip's picture, and it moves, zooms and blurs with the clip's camera */
+  inScene?: boolean;
   /** Name of an added font, for the styles that take one (3D metal, pop letters) */
   font?: string;
   fontSizePx: number;
@@ -695,6 +788,9 @@ export interface DraftDocument {
   captions: KineticCaptionClip[];
   markers: TimelineMarker[];
   trackControls: TrackControlsMap;
+  /** The CC and MB switches of the preview. The export follows them too; absent = on */
+  captionsEnabled?: boolean;
+  motionBlurEnabled?: boolean;
 }
 
 export type SelectionTarget =
@@ -863,6 +959,32 @@ export function createDefaultAudioSettings(): AudioTrackSettings {
     trebleDb: 0,
     limiterEnabled: true,
     muted: false,
+  };
+}
+
+export function createEmptyDraft(): DraftDocument {
+  return {
+    // Two projects made in the same millisecond must not share a place in the browser's storage
+    id: `meno-cut-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    name: "Untitled Project",
+    revision: 1,
+    fps: 30,
+    aspectRatio: "16:9",
+    durationUs: 0,
+    materials: { videos: [], audios: [] },
+    videoSegments: [],
+    audioSegments: [],
+    activeAudioId: null,
+    audioSettings: createDefaultAudioSettings(),
+    colorGrade: createDefaultColorGrade(),
+    colorWheels: createDefaultColorWheels(),
+    hsl: createDefaultHsl(),
+    chromaKey: createDefaultChromaKey(),
+    effects: [],
+    stickers: [],
+    captions: [],
+    markers: [],
+    trackControls: createDefaultTrackControls(),
   };
 }
 

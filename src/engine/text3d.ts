@@ -7,11 +7,11 @@ import type { PopLine } from "./types";
  */
 
 const GLYPH = 256;
-const GLYPH_FONT = 150;
+export const GLYPH_FONT = 150;
 /** Glyphs are measured at this many times the size, or slanted bevels show stair steps */
 const FINE = 3;
 /** Side of the glyph texture measured in letter heights */
-const GLYPH_SPAN = GLYPH / GLYPH_FONT;
+export const GLYPH_SPAN = GLYPH / GLYPH_FONT;
 
 const VERT = `#version 300 es
 uniform vec4 u_rect;
@@ -124,12 +124,14 @@ void main() {
   fragColor = vec4(col, 1.0);
 }`;
 
-type Mat3 = [number, number, number, number, number, number, number, number, number];
+export type Mat3 = [number, number, number, number, number, number, number, number, number];
 
 interface Renderer {
   canvas: HTMLCanvasElement;
   gl: WebGL2RenderingContext;
+  /** Looks a uniform up in the shader in use */
   uniform: (name: string) => WebGLUniformLocation | null;
+  shaders: Map<string, { program: WebGLProgram; uniform: Renderer["uniform"] }>;
   glyphs: Map<string, WebGLTexture>;
   sum: HTMLCanvasElement;
 }
@@ -146,26 +148,39 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string): WebG
   return shader;
 }
 
-function getRenderer(): Renderer | null {
+/** Switches to a fragment shader, compiled the first time it is asked for */
+export function useShader(r: Renderer, name: string, frag: string): void {
+  const { gl } = r;
+  let shader = r.shaders.get(name);
+  if (!shader) {
+    const program = gl.createProgram()!;
+    gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERT));
+    gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, frag));
+    gl.linkProgram(program);
+    const found = new Map<string, WebGLUniformLocation | null>();
+    const uniform = (key: string) => {
+      if (!found.has(key)) found.set(key, gl.getUniformLocation(program, key));
+      return found.get(key)!;
+    };
+    shader = { program, uniform };
+    r.shaders.set(name, shader);
+  }
+  gl.useProgram(shader.program);
+  r.uniform = shader.uniform;
+}
+
+export function getRenderer(): Renderer | null {
   if (renderer && !renderer.gl.isContextLost()) return renderer;
   const canvas = document.createElement("canvas");
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false });
   if (!gl) return null;
-  const program = gl.createProgram()!;
-  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERT));
-  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAG));
-  gl.linkProgram(program);
-  gl.useProgram(program);
   gl.bindVertexArray(gl.createVertexArray());
   gl.enable(gl.DEPTH_TEST);
-  const found = new Map<string, WebGLUniformLocation | null>();
   renderer = {
     canvas,
     gl,
-    uniform: (name) => {
-      if (!found.has(name)) found.set(name, gl.getUniformLocation(program, name));
-      return found.get(name)!;
-    },
+    uniform: () => null,
+    shaders: new Map(),
     glyphs: new Map(),
     sum: document.createElement("canvas"),
   };
@@ -237,7 +252,7 @@ function distanceField(alpha: Uint8ClampedArray, small: number): Float32Array {
   return out;
 }
 
-function glyphTexture(r: Renderer, ch: string, font: (px: number) => string): WebGLTexture {
+export function glyphTexture(r: Renderer, ch: string, font: (px: number) => string): WebGLTexture {
   const key = `${font(GLYPH_FONT)}|${ch}`;
   const known = r.glyphs.get(key);
   if (known) return known;
@@ -265,7 +280,7 @@ function glyphTexture(r: Renderer, ch: string, font: (px: number) => string): We
   return texture;
 }
 
-const multiply = (a: Mat3, b: Mat3): Mat3 => {
+export const multiply = (a: Mat3, b: Mat3): Mat3 => {
   const out = [] as number[];
   for (let row = 0; row < 3; row++) for (let col = 0; col < 3; col++) out.push(a[row * 3] * b[col] + a[row * 3 + 1] * b[col + 3] + a[row * 3 + 2] * b[col + 6]);
   return out as Mat3;
@@ -381,6 +396,7 @@ export function drawTitle3D(ctx: CanvasRenderingContext2D, t: Title3D): void {
   }
   const g = sum.getContext("2d")!;
   g.clearRect(0, 0, w, h);
+  useShader(r, "solid", FRAG);
   gl.viewport(0, 0, w, h);
   gl.activeTexture(gl.TEXTURE0);
   gl.uniform1i(r.uniform("u_sdf"), 0);

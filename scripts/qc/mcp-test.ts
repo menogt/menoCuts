@@ -2,11 +2,16 @@
  * Drives the MCP server over stdio against a running build, like an agent would.
  *   npx tsx scripts/qc/mcp-test.ts --out dir [--url http://localhost:3120]
  */
-import { existsSync, readdirSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { BrowserContext } from "playwright-core";
+import { Editor } from "../../mcp/editor";
+import { findMedia } from "../../mcp/project";
+import { describeProject } from "../../mcp/timeline";
+import { readProjectFile } from "../../src/engine/projectFile";
 import { parseArgs } from "./args";
 
 const opts = parseArgs();
@@ -114,6 +119,13 @@ async function main() {
     const swinging = await call("view_timeline", { times: [1.67, 1.7], reference: raw, reference_offset: 5.1 }, "swing");
     const resting = await call("view_timeline", { times: [2.2, 2.3], reference: raw, reference_offset: 5.1 }, "swing-rest");
     check("the camera swings, then comes to rest", swinging.data.average_difference > resting.data.average_difference + 3, [swinging.data, resting.data]);
+    // An elastic hit: the same still pose, once as shot and once stretched and arced
+    const atRest = { id, keyframe_flow: "spline", keyframes: [{ at: 0, scale: 1.1 }] };
+    await call("set_clips", { clips: [atRest] });
+    const asShot = (await call("view_timeline", { times: [1.9], reference: raw, reference_offset: 5.1 }, "as-shot")).data.average_difference;
+    await call("set_clips", { clips: [{ ...atRest, keyframes: [{ at: 0, scale: 1.1, stretch: 0.3, bow: 0.4 }] }] });
+    const elastic = (await call("view_timeline", { times: [1.9], reference: raw, reference_offset: 5.1 }, "elastic")).data.average_difference;
+    check("stretch and bow change the picture", elastic > asShot + 1, [asShot, elastic]);
     await call("set_clips", { clips: [{ id, mirror_edges: false, motion_blur: 0, keyframe_flow: "ease", keyframes: [{ at: 0, scale: 1.4, x: 0.1 }, { at: 1.2, scale: 1 }] }] });
     const overlap = await call("set_clips", { clips: [{ id, start: 1.0 }] });
     check("rejects overlapping clips", overlap.error && /overlap/.test(overlap.raw), overlap.raw);
@@ -192,6 +204,16 @@ async function main() {
     await call("set_clips", { clips: [{ id, lut: "cube:qc-swap" }] });
     const coloured = await call("view_timeline", still, "cube");
     check("the colour table changes the picture", coloured.data.average_difference > uncoloured.data.average_difference + 2, [uncoloured.data, coloured.data]);
+    // Halfway from no table to the swapped one the picture stands in the middle
+    const into = 2.1 - (await call("get_project", { ids: [id] })).data.clips[0].start;
+    const fading = await call("set_clips", { clips: [{ id, lut_keys: [{ at: into - 0.2, lut: "none" }, { at: into + 0.2, lut: "cube:qc-swap" }] }] });
+    const half = (await call("view_timeline", still, "cube-half")).data?.average_difference;
+    const [none, full] = [uncoloured, coloured].map((x) => x.data.average_difference);
+    check("one colour table fades into the next", !fading.error && Math.abs(half - (none + full) / 2) < (full - none) * 0.2, [none, half, full, fading.raw]);
+    check("colour table keys are read back", (await call("get_project", { ids: [id] })).data.clips[0].lut_keys?.[1].lut === "cube:qc-swap");
+    check("an unknown table among the keys is refused", (await call("set_clips", { clips: [{ id, lut_keys: [{ at: 0, lut: "cube:nope" }] }] })).error);
+    await call("set_clips", { clips: [{ id, lut: "cube:qc-swap" }] });
+    check("one table takes the place of the keys", (await call("get_project", { ids: [id] })).data.clips[0].lut_keys === undefined);
     const lens = await call("set_clips", { clips: [{ id, motion_blur: 0.5, keyframes: [{ at: 0, scale: 1.4, x: 0.1, blur: 40 }, { at: 1.2, scale: 1, blur: 0 }] }] });
     check("a defocus key is kept", !lens.error && (await call("get_project", { ids: [id] })).data.clips[0].keyframes[0].blur === 40, lens.raw);
     check("defocus and colour table draw", !(await call("view_timeline", { times: [1.63, 2, 2.5] }, "defocus")).error);
@@ -214,8 +236,35 @@ async function main() {
     check("deletes", (await call("get_project")).data.clips.length === 0);
     const opened = await call("open_project", { path: file });
     const after = (await call("get_project")).data;
-    const shape = (p: any) => JSON.stringify([p.clips, p.texts, p.effects, p.stickers, p.sounds].map((l) => l.map(({ media: _m, ...rest }: any) => rest)));
-    check("opens to the same timeline", !opened.error && shape(before) === shape(after), [opened.raw, shape(after)]);
+    const shape = (p: any) => JSON.stringify([p.clips, p.texts, p.effects, p.stickers, p.sounds, p.media]);
+    check("opens to the same timeline, with the same ids", !opened.error && shape(before) === shape(after), [opened.raw, shape(after)]);
+
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    const files = Object.fromEntries(saved.media.map((m: any) => [m.id, path.resolve(out, m.path)]));
+    const older = path.join(out, "older.json");
+    writeFileSync(older, JSON.stringify({ format: "menocuts-agent-project", version: 1, draft: { ...saved.draft, materials: { videos: [], audios: [] } }, files, luts: { "cube:qc-swap": cube } }));
+    const openedOld = await call("open_project", { path: older });
+    check("project files from earlier versions open", !openedOld.error && shape((await call("get_project")).data) === shape(before), openedOld.raw);
+
+    // Somebody else's computer: other folder, other file names, no places in the file
+    const away = path.join(out, "moved", "clips");
+    rmSync(path.dirname(away), { recursive: true, force: true });
+    mkdirSync(away, { recursive: true });
+    const shared = path.join(out, "moved", "shared.json");
+    check("saves for sharing without places", !(await call("save_project", { path: shared, share: true })).error && !readFileSync(shared, "utf8").includes('"path"'));
+    const [lost, ...rest] = saved.media as Array<{ id: string; file: string }>;
+    rest.forEach((m, i) => copyFileSync(files[m.id], path.join(away, `renamed ${i}${path.extname(m.file)}`)));
+    const partly = await call("open_project", { path: shared });
+    check("finds renamed media beside the project and names what is missing", !partly.error && partly.raw.includes(lost.file) && !rest.some((m) => partly.raw.includes(m.file)), partly.raw);
+    const whole = await call("open_project", { path: shared, media_folder: path.dirname(files[lost.id]) });
+    check("media_folder brings the rest", !whole.error && !whole.data.check && shape((await call("get_project")).data) === shape(before), whole.raw);
+    const trap = path.join(out, "trap.json");
+    writeFileSync(trap, JSON.stringify({ ...saved, media: [{ ...lost, file: "nowhere.mp4", size: 1, print: "x", path: "\\\\127.0.0.1\\share\\nowhere.mp4" }] }));
+    const trapped = await call("open_project", { path: trap });
+    check("a project cannot make the server reach another computer", !trapped.error && /nowhere\.mp4/.test(trapped.raw), trapped.raw);
+    writeFileSync(trap, '{"hello":1}');
+    check("a file that is no project is refused", /not a menoCuts project/.test((await call("open_project", { path: trap })).raw));
+    await call("open_project", { path: file });
 
     if (opts.export !== "false") {
       const video = path.join(out, "test.mp4");
@@ -239,7 +288,33 @@ async function main() {
   } finally {
     await client.close();
   }
+  await closedWindow();
   console.log(failures ? `${failures} FAILED` : "all MCP checks passed");
   process.exitCode = failures ? 1 : 0;
 }
+
+/** Somebody closes the agent's window: the next call opens it again with the whole edit */
+async function closedWindow() {
+  process.env.MENOCUTS_HEADLESS = "1";
+  process.env.MENOCUTS_URL = opts.url ?? "http://localhost:3120";
+  const file = path.join(out, "project.json");
+  const { project } = readProjectFile(readFileSync(file, "utf8"));
+  const editor = new Editor();
+  try {
+    await editor.show(project, (await findMedia(project, file)).places);
+    const seen = async () => {
+      const { image } = await editor.sheet([{ label: "", timeSec: 2 }], 1);
+      return JSON.stringify([await editor.luts(), describeProject(await editor.draft()), image]);
+    };
+    const before = await seen();
+    await (editor as unknown as { browser: BrowserContext }).browser.close();
+    const after = await seen();
+    check("a closed window comes back with the whole edit", before === after && before.includes("cube:qc-swap"), [before, after]);
+  } catch (err) {
+    check("a closed window comes back with the whole edit", false, String(err));
+  } finally {
+    await editor.close();
+  }
+}
+
 void main();

@@ -100,7 +100,7 @@ export function InspectorPanel() {
   const updateAudioSegment = useEditorStore((s) => s.updateAudioSegment);
   const duplicateAudioSegment = useEditorStore((s) => s.duplicateAudioSegment);
   const deleteAudioSegment = useEditorStore((s) => s.deleteAudioSegment);
-  const addAudioMaterial = useEditorStore((s) => s.addAudioMaterial);
+  const detachAudio = useEditorStore((s) => s.detachAudio);
   const syncCutsToBeats = useEditorStore((s) => s.syncCutsToBeats);
 
   const updateCaptionText = useEditorStore((s) => s.updateCaptionText);
@@ -234,6 +234,12 @@ export function InspectorPanel() {
             <input type="checkbox" checked={selectedEffect.enabled} onChange={(e) => updateEffect(selectedEffect.id, { enabled: e.target.checked })} />
           </label>
           <SliderRow id="sel-fx-int" recordUndo label="Intensity" value={selectedEffect.intensity} min={0} max={1} onChange={(intensity) => updateEffect(selectedEffect.id, { intensity })} />
+          {selectedEffect.strength && (
+            <div className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+              <span className="text-muted">Strength follows a curve</span>
+              <button type="button" onClick={() => updateEffect(selectedEffect.id, { strength: undefined })} className="px-2 py-1 rounded border border-hairline text-[11px] text-ink">Make constant</button>
+            </div>
+          )}
           <SliderRow id="sel-fx-spd" recordUndo label="Speed" value={selectedEffect.speed} min={0.1} max={2} onChange={(speed) => updateEffect(selectedEffect.id, { speed })} />
           <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
             <span className="text-muted">Sync Strength to Song Beats</span>
@@ -349,6 +355,14 @@ export function InspectorPanel() {
               onChange={(e) =>
                 updateCaptionProps(selectedCaption.id, { behindSubject: e.target.checked })
               }
+            />
+          </label>
+          <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+            <span className="text-ink">Move With The Clip&apos;s Camera</span>
+            <input
+              type="checkbox"
+              checked={Boolean(selectedCaption.inScene)}
+              onChange={(e) => updateCaptionProps(selectedCaption.id, { inScene: e.target.checked || undefined })}
             />
           </label>
         </div>
@@ -993,18 +1007,13 @@ recordUndo
                       selectedVideoMat.id,
                       newId
                     );
-                    updateSegment(selectedVideo.id, { muted: true });
-                    addAudioMaterial(
-                      {
-                        id: newId,
-                        name: `${selectedVideoMat.name} (Audio)`,
-                        kind: "extracted",
-                        durationUs,
-                        beatMap,
-                      },
-                      selectedVideo.targetRange.startUs
-                    );
-                    setExtractMsg("Extracted audio onto Audio track and muted original video.");
+                    detachAudio(selectedVideo.id, {
+                      id: newId,
+                      name: `${selectedVideoMat.name} (Audio)`,
+                      kind: "extracted",
+                      durationUs,
+                      beatMap,
+                    });
                   } catch (err) {
                     setExtractMsg(
                       err instanceof Error ? err.message : "Could not extract audio from video."
@@ -1275,6 +1284,17 @@ recordUndo
                         })
                       }
                     />
+                    {selectedVideo.mask.rimGlow > 0 && (
+                      <SliderRow
+                        id="mask-reach"
+                        recordUndo
+                        label="Glow Reach"
+                        value={selectedVideo.mask.rimReach ?? 0}
+                        min={0}
+                        max={80}
+                        onChange={(reach) => updateSegment(selectedVideo.id, { mask: { ...selectedVideo.mask!, rimReach: reach >= 1 ? reach : undefined } })}
+                      />
+                    )}
                     <SliderRow
                       id="mask-feather"
 recordUndo

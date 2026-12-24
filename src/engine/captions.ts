@@ -707,7 +707,7 @@ export function renderKineticCaptions(
   ctx.clearRect(0, 0, width, height);
 
   const activeClips = captions.filter(
-    (c) => timeUs >= c.startUs && timeUs <= c.startUs + c.durationUs && c.words.length > 0
+    (c) => timeUs >= c.startUs && timeUs < c.startUs + c.durationUs && c.words.length > 0
   );
   if (activeClips.length === 0) return;
 

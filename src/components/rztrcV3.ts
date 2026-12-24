@@ -486,6 +486,7 @@ const CARD_TOP: CornerPin["keys"] = [
 ];
 
 export async function triggerLoadRztrcV3Project(): Promise<void> {
+  const { turn } = mediaRuntime;
   const store = useEditorStore.getState();
   store.setStatusNotice("Loading Apothecary Diaries by MENO...");
   const display = getDisplayFontFamily().split(",")[0].trim();
@@ -669,6 +670,7 @@ export async function triggerLoadRztrcV3Project(): Promise<void> {
   const audio = createDefaultAudioSegment("rz3-aud", audId, totalUs, 0);
   Object.assign(audio, { volume: 0.96, fadeInUs: 40_000, fadeOutUs: 850_000 });
 
+  if (mediaRuntime.turn !== turn) return;
   store.loadCustomDraft(
     {
       id: "apothecary-diaries-rztrc-v3",

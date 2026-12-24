@@ -20,7 +20,10 @@ void main() {
 }
 `;
 
-/** One clip with its motion rig and derivative-driven motion blur. Used for normal playback. */
+/**
+ * One clip with its motion rig and derivative-driven motion blur. Used for normal playback, and
+ * for V2 clips on their own layer, whose colours arrive multiplied by their alpha.
+ */
 export const PLAIN_FRAG = `#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -35,8 +38,15 @@ uniform bool u_shutter;    // keyframed camera: blur between u_m/u_b (open) and 
 uniform mat2 u_m2;
 uniform vec2 u_b2;
 uniform vec2 u_bend;       // lens bend at open and close
+uniform vec3 u_warp;       // at open: stretch, arc, arc on its side
+uniform vec3 u_warp2;      // the same at close
 uniform vec2 u_frame;      // px
 uniform float u_defocus;   // lens radius, px
+uniform bool u_open;       // see-through outside the picture instead of mirrored
+uniform vec2 u_luma;       // only what is brighter than this shows, 0 = everything, and how wide the edge is
+uniform int u_copies;      // the picture is drawn this often, nearest first
+uniform vec2 u_nest;       // point all copies share
+uniform vec3 u_copy[12];   // size against the clip's own pose, cosine and sine of the turn
 
 // After Effects Motion Tile Mirror Edges (triangle wave wrap)
 vec2 mirrorUV(vec2 uv) {
@@ -44,29 +54,68 @@ vec2 mirrorUV(vec2 uv) {
   return mix(m, 2.0 - m, step(1.0, m));
 }
 
+// How much of a colour the light key lets through
+float shown(vec4 c) {
+  if (u_luma.x <= 0.0) return 1.0;
+  return clamp((dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)) / max(c.a, 1e-4) - u_luma.x * (1.05 + u_luma.y)) / u_luma.y + 1.0, 0.0, 1.0);
+}
+
+vec4 pick(vec2 uv, float lod, vec2 px) {
+  if (!u_open) {
+    vec4 c = textureLod(u_tex, mirrorUV(uv), lod);
+    return c * shown(c);
+  }
+  vec2 wide = vec2(u_frame.x / u_frame.y, 1.0);
+  vec4 sum = vec4(0.0);
+  // From the front: the nearest copy hides the ones behind it
+  for (int i = 0; i < u_copies; i++) {
+    vec3 copy = u_copy[i];
+    vec2 at = u_nest + (mat2(copy.y, -copy.z, copy.z, copy.y) * ((uv - u_nest) * wide)) / wide / copy.x;
+    vec2 size = px / copy.x;
+    vec2 cover = clamp((0.5 - abs(at - 0.5)) / size + 0.5, 0.0, 1.0);
+    if (cover.x * cover.y > 0.0) {
+      vec4 c = textureLod(u_tex, clamp(at, 0.0, 1.0), u_copies > 1 ? max(lod, log2(max(1.0, size.y * u_frame.y))) : lod);
+      c *= shown(c);
+      sum += c * cover.x * cover.y * (1.0 - sum.a);
+      if (sum.a > 0.996) break;
+    }
+  }
+  return sum;
+}
+
+// Where the camera looks through a lens that bends, squashes and arcs the picture. c = place from the middle of the frame
+vec2 lens(vec2 c, float bend, vec3 warp) {
+  float wide = u_frame.x / u_frame.y;
+  vec2 h = c * vec2(wide, 1.0);
+  vec2 q = c * (1.0 + bend * dot(h, h)) * vec2(1.0 + warp.x, 1.0 / (1.0 + warp.x));
+  return 0.5 + q + vec2(warp.z * h.y * h.y / wide, warp.y * h.x * h.x);
+}
+
 void main() {
   vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
   if (u_shutter) {
-    vec2 c = uv - 0.5;
-    float r2 = dot(c * vec2(u_frame.x / u_frame.y, 1.0), c * vec2(u_frame.x / u_frame.y, 1.0));
-    vec2 a = u_m * (0.5 + c * (1.0 + u_bend.x * r2)) + u_b;
-    vec2 b = u_m2 * (0.5 + c * (1.0 + u_bend.y * r2)) + u_b2;
-    int taps = int(clamp(length((b - a) * u_frame) / 3.0, 1.0, 64.0));
+    vec2 a = u_m * lens(uv - 0.5, u_bend.x, u_warp) + u_b;
+    vec2 b = u_m2 * lens(uv - 0.5, u_bend.y, u_warp2) + u_b2;
+    vec2 px = max(fwidth(a), 1e-6);
+    float way = length((b - a) * u_frame);
+    int taps = int(clamp(ceil(way / 1.25), 1.0, 64.0));
     float jitter = taps > 1 ? fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) : 0.5;
     vec4 sum = vec4(0.0);
     if (u_defocus > 0.6) {
       // Points of a lens disc spread along the move
       taps = max(taps, 44);
       jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-      float lod = max(0.0, log2(u_defocus * 0.3));
+      // Every sample stands for its share of the blurred area, so no dots show
+      float lod = max(0.0, 0.5 * log2((3.14159 * u_defocus + 2.0 * way) * u_defocus / float(taps)));
       for (int i = 0; i < taps; i++) {
         float f = (float(i) + jitter) / float(taps);
         float turn = float(i) * 2.39996 + jitter * 6.28318;
         vec2 disc = vec2(cos(turn), sin(turn)) * sqrt(fract(float(i) * 0.618034 + jitter)) * u_defocus / u_frame;
-        sum += textureLod(u_tex, mirrorUV(mix(a, b, f) + disc), lod);
+        sum += pick(mix(a, b, f) + disc, lod, px);
       }
-    } else for (int i = 0; i < taps; i++) {
-      sum += textureLod(u_tex, mirrorUV(mix(a, b, (float(i) + jitter) / float(taps))), 0.0);
+    } else {
+      float lod = max(0.0, log2(way / float(taps)));
+      for (int i = 0; i < taps; i++) sum += pick(mix(a, b, (float(i) + jitter) / float(taps)), lod, px);
     }
     fragColor = sum / float(taps);
     return;
@@ -221,6 +270,14 @@ const TRANSITION_MODES: Record<number, string> = {
     fragColor = vec4(col, 1.0);
 `,
   // light-streaks: uneven comet lines tear the frame open; u_prism 1 = teal wash, 0 = dark
+  39: `
+    // Iris close: the old shot is left in a soft disc that shrinks fast at first
+    vec2 asp = vec2(u_aspect, 1.0);
+    float soft = 0.02 + 0.8 * u_feather;
+    float r = length(max(u_center, 1.0 - u_center) * asp) * 1.1 / max(0.15, 1.0 - soft) * pow(1.0 - u_progress, 2.2);
+    float d = length((uv - u_center) * asp) - r;
+    fragColor = vec4(clamp(prismMatte(sampleTo(uv).rgb, sampleFrom(uv).rgb, d, 0.003 + soft * r, u_prism * 0.022, min(1.0, 6.0 * (1.0 - u_progress))), 0.0, 1.0), 1.0);
+`,
   38: `
     float p = u_progress;
     float env = sin(3.14159 * p);
@@ -1259,6 +1316,13 @@ out vec4 fragColor;
 
 uniform sampler2D u_inputTex;
 uniform sampler3D u_lutTex;
+uniform sampler3D u_lutNext;
+uniform float u_lutMix;
+
+vec3 inTable(sampler3D table, vec3 c) {
+  float n = float(textureSize(table, 0).x);
+  return textureLod(table, (c * (n - 1.0) + 0.5) / n, 0.0).rgb;
+}
 
 uniform vec3 u_wbRowR;
 uniform vec3 u_wbRowG;
@@ -1290,6 +1354,7 @@ uniform float u_chromaSmoothness;
 uniform float u_chromaSpill;
 
 uniform float u_compareSplitX;
+uniform bool u_layer; // a see-through layer, colours multiplied by alpha
 
 const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
 
@@ -1362,6 +1427,11 @@ void main() {
     return;
   }
 
+  if (u_layer) {
+    if (orig.a < 0.002) discard;
+    orig.rgb = min(orig.rgb / orig.a, 1.0);
+  }
+
   vec3 col = orig.rgb;
   col = clamp(vec3(dot(col, u_wbRowR), dot(col, u_wbRowG), dot(col, u_wbRowB)), 0.0, 1.0);
   col = 1.0 - pow(max(vec3(0.0), 1.0 - col), vec3(u_brightnessExp));
@@ -1411,9 +1481,9 @@ void main() {
   }
 
   if (u_lutIntensity > 0.001) {
-    float lutN = float(textureSize(u_lutTex, 0).x);
-    vec3 lutCoord = (col * (lutN - 1.0) + 0.5) / lutN;
-    col = mix(col, textureLod(u_lutTex, lutCoord, 0.0).rgb, u_lutIntensity);
+    vec3 look = inTable(u_lutTex, col);
+    if (u_lutMix > 0.0) look = mix(look, inTable(u_lutNext, col), u_lutMix);
+    col = mix(col, look, u_lutIntensity);
   }
 
   if (u_fade > 0.001) {
@@ -1444,7 +1514,7 @@ void main() {
     col = mix(checkerBg, col, alpha);
   }
 
-  fragColor = vec4(clamp(col, 0.0, 1.0), orig.a);
+  fragColor = vec4(clamp(col, 0.0, 1.0) * (u_layer ? orig.a : 1.0), orig.a);
 }
 `;
 
@@ -1468,6 +1538,13 @@ const EFFECT_HELPERS: [string, string][] = [
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
+}`],
+  ["fibre", `float fibre(vec2 p) {
+  // Smooth noise, -1..1
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return 2.0 * mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + 1.0), f.x), f.y) - 1.0;
 }`],
   ["mirrorUVFx", `vec2 mirrorUVFx(vec2 uv) {
   vec2 m = mod(uv, 2.0);
@@ -2475,6 +2552,123 @@ const EFFECT_BODIES: Record<number, string> = {
     float k = clamp(u_intensity * force * near * 1.9 * smoothstep(0.26, 0.5, lum), 0.0, 1.0);
     vec3 red = vec3(lum * 0.7 + 0.42, lum * lum * mix(0.16, 0.6, later), lum * lum * mix(0.03, 0.38, later));
     fragColor = vec4(mix(src, red, k), 1.0);
+    return;
+`,
+  54: `
+    // 54: Cut Fringe (the red and blue plates slip against green in five steps, for the frames around a cut)
+    float at = floor(u_fxPhase * 5.0 * u_speed + 0.25);
+    // Red x, y and blue x, y in px at 1080p, right and down
+    vec4 slip = at < 1.0 ? vec4(5.0, -2.0, 8.0, -4.0)
+      : at < 2.0 ? vec4(3.0, -1.0, 4.5, -2.0)
+      : at < 3.0 ? vec4(0.0)
+      : at < 4.0 ? vec4(-7.0, 0.0, 1.5, 0.0)
+      : at < 5.0 ? vec4(-3.0, 0.0, -1.5, 0.0) : vec4(0.0);
+    // A plate further right is read further left; uv runs upwards
+    slip *= vec4(-1.0, 1.0, -1.0, 1.0) * amt * u_resolution.y / 1080.0;
+    float red = textureLod(u_inputTex, mirrorUVFx(uv + slip.xy * px), 0.0).r;
+    float blue = textureLod(u_inputTex, mirrorUVFx(uv + slip.zw * px), 0.0).b;
+    fragColor = vec4(red, textureLod(u_inputTex, uv, 0.0).g, blue, 1.0);
+    return;
+`,
+  55: `
+    // 55: Side Defocus (the left and right edge out of focus, the middle untouched)
+    float dot1 = min(u_resolution.x, u_resolution.y) / 1080.0;
+    float side = min(uv.x, 1.0 - uv.x) * u_resolution.x / dot1;
+    float radius = 12.0 * amt * (1.0 - smoothstep(120.0, 220.0, side));
+    if (radius < 0.5) {
+      fragColor = vec4(textureLod(u_inputTex, uv, 0.0).rgb, 1.0);
+      return;
+    }
+    // Even disc of 16 opposite pairs, so the picture cannot shift; the small turn per pixel hides the pattern
+    float jitter = hash12(gl_FragCoord.xy) * 0.4;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 16; i++) {
+      float turn = float(i) * 1.19998 + jitter;
+      vec2 o = vec2(cos(turn), sin(turn)) * sqrt((float(i) + 0.5) / 16.0) * radius * dot1 * px;
+      acc += textureLod(u_inputTex, mirrorUVFx(uv + o), 0.0).rgb + textureLod(u_inputTex, mirrorUVFx(uv - o), 0.0).rgb;
+    }
+    fragColor = vec4(acc / 32.0, 1.0);
+    return;
+`,
+  56: `
+    // 56: Row Shred (black frame, the light parts left as thin lines torn sideways)
+    float dot1 = u_resolution.y / 1080.0;
+    vec2 at = vec2(uv.x, 1.0 - uv.y) * u_resolution / dot1;
+    float seed = floor(u_time * 30.0 * u_speed + 0.5);
+    vec3 torn = vec3(0.0);
+    // Two copies one px apart, each torn its own way: white where they meet, thin lines where one flies out alone
+    for (int i = 0; i < 2; i++) {
+      float y = at.y + float(i);
+      float row = floor(y / 2.0);
+      vec2 id = vec2(row + float(i) * 613.0, seed);
+      float shift = (hash12(id) + hash12(id + 0.37) - 1.0) * 110.0;
+      // Read in dashes, so small dust becomes short lines
+      float dash = 5.0 + 23.0 * pow(hash12(id + 5.1), 2.0);
+      float cell = floor((at.x - shift) / dash);
+      vec2 q = vec2((cell + 0.5) * dash, u_resolution.y / dot1 - (row + 0.5) * 2.0);
+      vec3 src = textureLod(u_inputTex, mirrorUVFx(q * dot1 * px), 0.0).rgb;
+      // Yellow, red and cyan keep their colour (purer than before), skin goes grey
+      float chroma = max(src.r, max(src.g, src.b)) - min(src.r, min(src.g, src.b));
+      float hue = (src.r - src.g) / max(src.r - src.b, 0.01);
+      float keep = smoothstep(0.33, 0.5, chroma) * smoothstep(0.08, 0.16, abs(hue - 0.5));
+      vec3 pure = 0.85 * smoothstep(0.15, 0.95, src + vec3(0.0, 0.25, 0.0) * max(0.0, src.b - src.r));
+      // Leaning on blue keeps the shaded side of a face dark
+      float light = dot(src, vec3(0.25, 0.3, 0.45));
+      float n = hash12(vec2(cell, id.x + seed));
+      float lit = smoothstep(0.0, 0.06, light + 0.45 * keep - 0.37 - 0.28 * n) * step(0.06, n);
+      vec3 line = mix(vec3(0.95, 0.99, 0.98) * mix(light, 1.0, 0.2), pure, keep);
+      vec3 dark = vec3(0.04, 0.11, 0.15) * light;
+      torn += mix(dark, line, lit) * (0.28 + 0.62 * hash12(id + 2.3)) * (0.67 + 0.33 * sin(3.14159 * y));
+    }
+    torn *= 0.95 + 0.2 * cos(at.y * 1.0613) + 0.12 * cos(at.y * 1.5747);
+    fragColor = vec4(mix(textureLod(u_inputTex, uv, 0.0).rgb, clamp(torn, 0.0, 1.0), min(amt, 1.0)), 1.0);
+    return;
+`,
+  57: `
+    // 57: Dot Lattice (small dots in a square lattice over the mid-tones: up quickly, fading over the last third)
+    vec3 src = textureLod(u_inputTex, uv, 0.0).rgb;
+    float tone = dot(src, vec3(0.299, 0.587, 0.114));
+    // Two crossed waves, 10.5 px long at 1080p, y down
+    vec2 at = vec2(uv.x, 1.0 - uv.y) * u_resolution * 1080.0 / u_resolution.y;
+    // Like cheap print: the red dots sit a little low and the blue ones a little high, except on blue tones
+    vec3 y = at.y - vec3(2.3, 0.0, -1.7) * smoothstep(0.4, 0.55, src.r / max(src.b, 0.01));
+    vec3 a = cos((at.x * 0.866 - y * 0.5) * 0.5984);
+    vec3 b = cos((at.x * 0.5878 + y * 0.809) * 0.5984) * 0.5;
+    // Light dots where it is dark, dark dots where it is light
+    vec3 s = a + b * (1.0 + a * mix(0.8, -0.4, smoothstep(0.1, 0.4, tone)));
+    // Blacks, burnt-out highlights and vivid greens stay clean
+    float green = (src.g - max(src.r, src.b)) / max(src.g, 0.01);
+    float mid = smoothstep(0.07, 0.16, tone) * (1.0 - smoothstep(0.45, 0.9, tone)) * (1.0 - smoothstep(0.05, 0.2, green));
+    float rise = 1.0 - 0.56 * pow(max(0.0, 1.0 - 4.5 * u_speed * u_fxPhase), 2.0);
+    float fall = min(1.1 - 0.45 * u_fxPhase, 1.9 * (1.0 - u_fxPhase));
+    // The same step in red, green and blue, so colours keep their hue
+    fragColor = vec4(clamp(src + tone * s * mid * 0.27 * amt * min(rise, fall), 0.0, 1.0), 1.0);
+    return;
+`,
+  58: `
+    // 58: Tape Bleed (blue lags behind along the row, fibres in the light parts, new ones 12 times a second)
+    float dot1 = u_resolution.y / 1080.0;
+    float step1 = dot1 / u_resolution.x;
+    vec2 at = vec2(uv.x, 1.0 - uv.y) * u_resolution / dot1;
+    // Thin lines lose their hard edge along the row
+    vec3 src = vec3(0.0);
+    for (int i = -2; i <= 2; i++) src += textureLod(u_inputTex, mirrorUVFx(uv + vec2(float(i) * 0.9 * step1, 0.0)), 0.0).rgb * (3.0 - abs(float(i)));
+    src /= 9.0;
+    // What was there a moment ago against what is there now, both softened
+    float drift = 0.0;
+    float sum = 0.0;
+    for (int i = -6; i <= 6; i++) {
+      float f = float(i) * 0.4;
+      float g = exp(-0.5 * f * f);
+      float row = float((i + 6) % 3 - 1) * 5.0 * dot1 * px.y;
+      drift += g * (textureLod(u_inputTex, mirrorUVFx(uv + vec2((f * 14.0 - 34.0) * step1, row)), 0.0).b - textureLod(u_inputTex, mirrorUVFx(uv + vec2((f * 13.0 + 2.0) * step1, row)), 0.0).b);
+      sum += g;
+    }
+    float seed = floor(u_time * 12.0 * u_speed) * 31.7;
+    float light = dot(src, vec3(0.2126, 0.7152, 0.0722));
+    float grain = 0.6 * fibre(at / vec2(22.0, 4.4) + seed) + 0.4 * fibre(at / vec2(9.0, 3.0) + seed + 57.0);
+    vec3 col = src + amt * (vec3(0.0, 0.0, 0.38 * drift / sum) + 0.045 * grain * sqrt(light));
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     return;
 `,
 };

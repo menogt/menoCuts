@@ -17,7 +17,8 @@ export interface BrowserMp4ExportOptions {
   height: number;
   fps: 30 | 60;
   renderFrame: (timeUs: number, width: number, height: number) => Promise<HTMLCanvasElement | null>;
-  renderAudioBuffer: () => Promise<AudioBuffer>;
+  /** `warning` tells the user what is missing from the sound. `onProgress` gets the share that is done */
+  renderAudioBuffer: (onProgress: (share: number) => void) => Promise<{ buffer: AudioBuffer; warning: string | null }>;
   onProgress?: (pct: number, label: string) => void;
   signal?: AbortSignal;
 }
@@ -42,6 +43,14 @@ export function isBrowserMp4Supported(): boolean {
     typeof VideoEncoder !== "undefined" &&
     typeof VideoFrame !== "undefined"
   );
+}
+
+/** Reacts to Cancel at once, also while something runs that nobody can stop */
+function unlessAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  return new Promise((ok, fail) => {
+    signal?.addEventListener("abort", () => fail(new DOMException("Export canceled.", "AbortError")), { once: true });
+    work.then(ok, fail);
+  });
 }
 
 /**
@@ -129,13 +138,16 @@ export async function exportBrowserMp4(
   await output.start();
 
   if (audioSource) {
-    opts.onProgress?.(4, `Mixing 48 kHz stereo audio (${audioCodec?.toUpperCase()})...`);
-    const audioBuffer = await opts.renderAudioBuffer();
-    if (opts.signal?.aborted) {
+    const label = `Mixing 48 kHz stereo audio (${audioCodec?.toUpperCase()})`;
+    opts.onProgress?.(4, `${label}...`);
+    try {
+      const mix = await unlessAborted(opts.renderAudioBuffer((share) => opts.onProgress?.(4, `${label}: ${Math.round(share * 100)} %`)), opts.signal);
+      warning = mix.warning;
+      await unlessAborted(audioSource.add(mix.buffer), opts.signal);
+    } catch (err) {
       await output.cancel().catch(() => {});
-      throw new DOMException("Export canceled.", "AbortError");
+      throw err;
     }
-    await audioSource.add(audioBuffer);
     audioSource.close();
   }
 

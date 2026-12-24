@@ -219,20 +219,23 @@ export function drawPinnedCard(
 }
 
 /** Glowing dust at three depths. `seed` keeps scenes from sharing the same dot layout. */
-export function drawGlowDust(ctx: CanvasRenderingContext2D, sec: number, w: number, h: number, density: number, seed: number): void {
+export function drawGlowDust(ctx: CanvasRenderingContext2D, sec: number, w: number, h: number, density: number, seed: number, size = 1, color?: string, spread = 1): void {
   const s = h / 720;
+  const tint = color && [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)).join(", ");
   ctx.save();
   const count = Math.round(46 * density);
   for (let i = 0; i < count; i++) {
     const k = i + seed * 100;
     const depth = i % 9 === 0 ? 3 : i % 3 === 0 ? 2 : 1;
-    const r = (depth === 3 ? 13 + rand(k) * 9 : depth === 2 ? 5 + rand(k) * 3 : 2 + rand(k) * 1.8) * s;
+    const fine = 2 + rand(k) * 1.8;
+    const near = depth === 3 ? 13 + rand(k) * 9 : depth === 2 ? 5 + rand(k) * 3 : fine;
+    const r = (fine + (near - fine) * spread) * s * size;
     const x = wrap(rand(k + 0.1) * w + Math.sin(sec * 0.8 + k) * 14 * s - sec * depth * 26 * s, w + 60 * s) - 30 * s;
     const y = wrap(rand(k + 0.2) * h + Math.cos(sec * 0.7 + k) * 10 * s - sec * depth * 14 * s, h + 60 * s) - 30 * s;
     const teal = i % 4 === 1;
     ctx.globalAlpha = (depth === 3 ? 0.85 : 1) * (0.7 + 0.3 * Math.sin(sec * 4 + k * 2.3));
     const g = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
-    const hue = teal ? "26, 236, 186" : "255, 255, 255";
+    const hue = tint || (teal ? "26, 236, 186" : "255, 255, 255");
     g.addColorStop(0, `rgba(${hue}, 1)`);
     g.addColorStop(0.3, `rgba(${hue}, ${depth === 3 ? 0.94 : 1})`);
     g.addColorStop(0.4, `rgba(${hue}, 0.42)`);

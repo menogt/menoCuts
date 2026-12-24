@@ -177,6 +177,15 @@ function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+/** The colour table `us` into a clip and, while it fades, the next one with how far that has come in */
+export function tablesAt(keys: Array<{ offsetUs: number; lutId: string }>, us: number): { lutId: string; nextLutId?: string; lutMix?: number } {
+  const next = keys.findIndex((k) => k.offsetUs > us);
+  const a = keys[next < 0 ? keys.length - 1 : Math.max(0, next - 1)];
+  const b = keys[Math.max(0, next)];
+  if (next < 1 || a.lutId === b.lutId) return { lutId: a.lutId };
+  return { lutId: a.lutId, nextLutId: b.lutId, lutMix: (us - a.offsetUs) / (b.offsetUs - a.offsetUs) };
+}
+
 /** Clean-room cinema LUT catalog generated mathematically on startup */
 export function createBuiltInLuts(): LutPreset[] {
   const S = 17;

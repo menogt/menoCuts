@@ -5,15 +5,18 @@
 
 import { computeBeatPulse } from "@/engine/audioEngine";
 import { renderKineticCaptions } from "@/engine/captions";
-import type { CameraShutter, RenderFrameInput } from "@/engine/compositor";
+import { tablesAt } from "@/engine/colorMath";
+import type { CameraShutter, FrameGrade, FrameLayer, RenderFrameInput, Warp } from "@/engine/compositor";
 import { renderDemoScene } from "@/engine/demoFootage";
-import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop } from "@/engine/masking";
+import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop, drawMirrored, fillWithMirror } from "@/engine/masking";
 import { evaluateMotionRig } from "@/engine/motionRig";
 import { evaluateSegmentTransform, isBehindSubjectSticker, renderStickers } from "@/engine/overlays";
+import { stickerPicture } from "@/engine/projectFile";
 import { evaluateSpeedCurve } from "@/engine/speedCurves";
 import {
   US_PER_SEC,
   type ClipMaskSpec,
+  type ColorGradeParams,
   type DraftDocument,
   type KineticCaptionClip,
   type StickerOverlay,
@@ -43,6 +46,7 @@ export interface ScratchCanvases {
   occluder: HTMLCanvasElement;
   cutout: HTMLCanvasElement;
   alpha: HTMLCanvasElement;
+  layer: HTMLCanvasElement;
 }
 
 export interface FrameSettings {
@@ -56,7 +60,7 @@ type FrameGen<T> = Generator<VideoRequest, T, MediaFrame | null>;
 
 export function createScratchCanvases(): ScratchCanvases {
   const make = () => document.createElement("canvas");
-  return { to: make(), from: make(), text: make(), occluder: make(), cutout: make(), alpha: make() };
+  return { to: make(), from: make(), text: make(), occluder: make(), cutout: make(), alpha: make(), layer: make() };
 }
 
 export function driveSync<T>(gen: FrameGen<T>, fetch: (r: VideoRequest) => MediaFrame | null): T {
@@ -172,37 +176,40 @@ function subjectMask(seg: VideoSegment): ClipMaskSpec | null {
   return mask && mask.kind !== "none" && mask.kind !== "feet-lighting" ? mask : null;
 }
 
-interface BehindItems {
+interface SideItems {
   stickers: StickerOverlay[];
   captions: KineticCaptionClip[];
+  /** These two stand in the shot in front of the subject */
+  frontStickers: StickerOverlay[];
+  frontCaptions: KineticCaptionClip[];
   timeUs: (item: { startUs: number; durationUs: number }) => number;
 }
 
-/** Behind-subject items belonging to one side of the frame */
-function behindItemsFor(
+/** Items behind the subject or standing in the shot that belong to one side of the frame */
+function sideItemsFor(
   draft: DraftDocument,
   seg: VideoSegment | null,
   playUs: number,
   settings: FrameSettings,
   tucksCursor: boolean
-): BehindItems {
+): SideItems {
   const segStart = seg?.targetRange.startUs ?? 0;
   const segEnd = seg ? segStart + seg.targetRange.durationUs : Infinity;
   const activeAt = (i: { startUs: number; durationUs: number }, t: number) =>
-    t >= i.startUs && t <= i.startUs + i.durationUs;
+    t >= i.startUs && t < i.startUs + i.durationUs;
   // A handle shows the item as it stands at the clip's edge if it isn't active right now
   const timeUs = (i: { startUs: number; durationUs: number }) =>
     activeAt(i, playUs) ? playUs : Math.max(segStart, Math.min(segEnd - 1, playUs));
   const belongs = (i: { startUs: number; durationUs: number }) =>
     i.startUs < segEnd && i.startUs + i.durationUs > segStart && activeAt(i, timeUs(i));
+  const stickers = draft.trackControls.stickers.hidden ? [] : draft.stickers.filter(belongs);
+  const captions = !settings.captionsEnabled || draft.trackControls.text.hidden ? [] : draft.captions.filter(belongs);
+  const behind = (s: StickerOverlay) => isBehindSubjectSticker(s, tucksCursor);
   return {
-    stickers: draft.trackControls.stickers.hidden
-      ? []
-      : draft.stickers.filter((s) => isBehindSubjectSticker(s, tucksCursor) && belongs(s)),
-    captions:
-      !settings.captionsEnabled || draft.trackControls.text.hidden
-        ? []
-        : draft.captions.filter((c) => c.behindSubject && belongs(c)),
+    stickers: stickers.filter(behind),
+    captions: captions.filter((c) => c.behindSubject),
+    frontStickers: stickers.filter((s) => s.inScene && !behind(s)),
+    frontCaptions: captions.filter((c) => c.inScene && !c.behindSubject),
     timeUs,
   };
 }
@@ -249,19 +256,26 @@ function applyDarkSubjectOcclusion(
   tctx.restore();
 }
 
-function drawBehindItems(
+const pictureOf = (draft: DraftDocument) => (st: StickerOverlay) => mediaRuntime.getImageElement(stickerPicture(draft, st) ?? "");
+
+function drawSideItems(
   ctx: CanvasRenderingContext2D,
   draft: DraftDocument,
-  items: BehindItems,
+  items: SideItems,
   scratch: ScratchCanvases,
   w: number,
   h: number,
-  occludeByDarkness: boolean
+  occludeByDarkness: boolean,
+  /** Puts what stands in the shot where the clip's picture is */
+  place: (draw: () => void) => void,
+  front = false
 ): void {
-  for (const st of items.stickers) {
-    renderStickers(ctx, [st], items.timeUs(st), draft.fps, w, h);
+  const inPlace = (item: { inScene?: boolean }, draw: () => void) => (item.inScene ? place(draw) : draw());
+  const [stickers, captions] = front ? [items.frontStickers, items.frontCaptions] : [items.stickers, items.captions];
+  for (const st of stickers) {
+    inPlace(st, () => renderStickers(ctx, [st], items.timeUs(st), draft.fps, w, h, pictureOf(draft)));
   }
-  if (items.captions.length === 0) return;
+  if (captions.length === 0) return;
   const text = scratch.text;
   if (text.width !== w || text.height !== h) {
     text.width = w;
@@ -269,36 +283,45 @@ function drawBehindItems(
   }
   const tctx = text.getContext("2d");
   if (!tctx) return;
-  for (const cap of items.captions) {
+  for (const cap of captions) {
     renderKineticCaptions(tctx, [cap], items.timeUs(cap), w, h);
-    if (occludeByDarkness) applyDarkSubjectOcclusion(scratch.occluder, text, ctx.canvas, w, h);
-    ctx.drawImage(text, 0, 0);
+    if (occludeByDarkness && !cap.inScene) applyDarkSubjectOcclusion(scratch.occluder, text, ctx.canvas, w, h);
+    inPlace(cap, () => ctx.drawImage(text, 0, 0));
   }
 }
 
-/** The clip's own camera can run in the shader (mirrored edges, lens bend, motion blur) when nothing else shares its canvas */
-function hasShaderCamera(plan: FramePlan, seg: VideoSegment | null, playUs: number, draft: DraftDocument): seg is VideoSegment {
-  if (!seg || seg.trackIndex !== 0 || seg.cornerPin || seg.window || seg.motionRig) return false;
+/** Things pinned to the screen, or drawn by a rig of their own, need the clip on the canvas already in its place */
+const canUseShaderCamera = (seg: VideoSegment) => !seg.cornerPin && !seg.window && !seg.motionRig;
+
+/** The V1 clip's own camera can run in the shader (mirrored edges, lens bend, motion blur) when nothing pinned to the screen shares its canvas */
+function hasShaderCamera(seg: VideoSegment | null, playUs: number, draft: DraftDocument): seg is VideoSegment {
+  if (!seg || seg.trackIndex !== 0 || !canUseShaderCamera(seg)) return false;
   // A cutout over its own background moves as one picture; over another backdrop only the character moves
   if (seg.mask && seg.mask.kind !== "none" && seg.mask.bgMode !== "original" && seg.mask.bgMode !== "dim-bg") return false;
   if (!seg.mirrorEdges && !seg.motionBlur) return false;
-  if (plan.overlay && !draft.trackControls.v2.hidden) return false;
-  const active = (i: { startUs: number; durationUs: number }) => playUs >= i.startUs && playUs <= i.startUs + i.durationUs;
-  return !draft.stickers.some((s) => isBehindSubjectSticker(s, false) && active(s)) && !draft.captions.some((c) => c.behindSubject && active(c));
+  const pinned = (i: { startUs: number; durationUs: number; inScene?: boolean }) =>
+    !i.inScene && playUs >= i.startUs && playUs < i.startUs + i.durationUs;
+  return !draft.stickers.some((s) => isBehindSubjectSticker(s, false) && pinned(s)) && !draft.captions.some((c) => c.behindSubject && pinned(c));
 }
 
-/** The picture and its eight mirrored neighbours, for clips whose camera is drawn on the canvas */
-function drawMirrored(ctx: CanvasRenderingContext2D, w: number, h: number, draw: () => void): void {
-  for (const ix of [-1, 0, 1]) {
-    for (const iy of [-1, 0, 1]) {
-      ctx.save();
-      ctx.translate(w * (ix + 0.5), h * (iy + 0.5));
-      ctx.scale(ix ? -1 : 1, iy ? -1 : 1);
-      ctx.translate(-w * 0.5, -h * 0.5);
-      draw();
-      ctx.restore();
-    }
-  }
+/** The project's colours with the clip's own settings and tables on top, or `without` if the clip has none */
+function gradeOf(draft: DraftDocument, seg: VideoSegment | null, playUs: number, without: FrameGrade): FrameGrade {
+  if (!seg?.lutKeys?.length && !seg?.lutOverride && !seg?.gradeOverride) return without;
+  const tables = seg.lutKeys?.length ? tablesAt(seg.lutKeys, playUs - seg.targetRange.startUs) : seg.lutOverride ? { lutId: seg.lutOverride } : {};
+  return { ...draft.colorGrade, ...seg.gradeOverride, ...tables };
+}
+
+/**
+ * The V2 clip as a layer of its own, with its own camera, blur and colours. Otherwise it is
+ * painted into V1's picture, which only works while V1's camera is on the canvas too.
+ */
+function layerOf(draft: DraftDocument, plan: FramePlan, playUs: number): VideoSegment | null {
+  const seg = plan.overlay;
+  if (!seg || draft.trackControls.v2.hidden) return null;
+  const own =
+    seg.motionBlur || seg.nest || seg.gradeOverride || (seg.lutOverride && seg.lutOverride !== "none") || seg.lutKeys ||
+    seg.keyframes.some((k) => k.bend || k.stretch || k.bow || k.bowX || k.blur || k.luma);
+  return own || hasShaderCamera(plan.to, playUs, draft) || hasShaderCamera(plan.from, playUs, draft) ? seg : null;
 }
 
 function withTransform(
@@ -340,7 +363,7 @@ function* paintSegment(
   playUs: number,
   trackMuted: boolean,
   audible: boolean,
-  behind: BehindItems | null,
+  items: SideItems | null,
   scratch: ScratchCanvases,
   w: number,
   h: number,
@@ -351,6 +374,7 @@ function* paintSegment(
   const { sec, rate, range } = sampleSource(seg, playUs, isVideo ? mat.durationUs / US_PER_SEC : Infinity);
   const camera = evaluateSegmentTransform(seg, playUs);
   const tr = shaderCamera ? { ...camera, scale: 1, xOffset: 0, yOffset: 0, rotationDeg: 0 } : camera;
+  const place = (draw: () => void) => withTransform(ctx, { ...seg, flipH: false, flipV: false }, tr, w, h, draw);
 
   let frame: MediaFrame | null = null;
   if (mat && isVideo) {
@@ -376,6 +400,9 @@ function* paintSegment(
     return;
   }
 
+  const mirrorOut = () => {
+    if (frame && shaderCamera && seg.mirrorEdges) fillWithMirror(ctx, seg, frame.width, frame.height, w, h);
+  };
   const mask = seg.mask && seg.mask.kind !== "none" ? seg.mask : null;
   if (mask && frame) {
     let matte: MediaFrame | null = null;
@@ -418,7 +445,7 @@ function* paintSegment(
       }
     }
 
-    if (behind && hasCutout) drawBehindItems(ctx, draft, behind, scratch, w, h, false);
+    if (items && hasCutout) drawSideItems(ctx, draft, items, scratch, w, h, false, place);
     compositeMaskedSubject(
       ctx,
       scratch.cutout,
@@ -434,7 +461,9 @@ function* paintSegment(
       h,
       playUs - seg.targetRange.startUs
     );
-    if (behind && !hasCutout) drawBehindItems(ctx, draft, behind, scratch, w, h, true);
+    if (items && !hasCutout) drawSideItems(ctx, draft, items, scratch, w, h, true, place);
+    if (items) drawSideItems(ctx, draft, items, scratch, w, h, false, place, true);
+    mirrorOut();
     return;
   }
 
@@ -443,7 +472,7 @@ function* paintSegment(
     if (frame) {
       const { source, width, height } = frame;
       const picture = () => drawCroppedToContext(ctx, source, width, height, w, h, seg);
-      if (seg.mirrorEdges && !shaderCamera) drawMirrored(ctx, w, h, picture);
+      if (seg.mirrorEdges && !shaderCamera) drawMirrored(ctx, seg, width, height, w, h, picture);
       else picture();
     } else if (mat?.kind !== "video" && mat?.kind !== "image") {
       const crop = seg.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
@@ -455,10 +484,12 @@ function* paintSegment(
       renderDemoScene(ctx, mat?.demoSceneIndex ?? 0, sec, w, h);
     }
   });
-  if (behind) drawBehindItems(ctx, draft, behind, scratch, w, h, true);
+  if (items) drawSideItems(ctx, draft, items, scratch, w, h, true, place);
+  if (items) drawSideItems(ctx, draft, items, scratch, w, h, false, place, true);
+  mirrorOut();
 }
 
-/** Draw one side (main clip + overlay track) into a scratch canvas */
+/** Draw one side (main clip, and the overlay track unless it is a layer of its own) into a scratch canvas */
 function* drawSide(
   canvas: HTMLCanvasElement,
   draft: DraftDocument,
@@ -466,7 +497,8 @@ function* drawSide(
   seg: VideoSegment | null,
   playUs: number,
   settings: FrameSettings,
-  scratch: ScratchCanvases
+  scratch: ScratchCanvases,
+  layer: VideoSegment | null
 ): FrameGen<void> {
   const { width: w, height: h } = settings;
   if (canvas.width !== w || canvas.height !== h) {
@@ -479,7 +511,7 @@ function* drawSide(
   ctx.fillRect(0, 0, w, h);
 
   const main = draft.trackControls.v1.hidden ? null : seg;
-  const behind = behindItemsFor(draft, main, playUs, settings, Boolean(plan.main?.mask?.stickersBehindSubject));
+  const items = sideItemsFor(draft, main, playUs, settings, Boolean(plan.main?.mask?.stickersBehindSubject));
   if (main) {
     yield* drawSegment(
       ctx,
@@ -488,16 +520,17 @@ function* drawSide(
       playUs,
       draft.trackControls.v1.muted,
       main === plan.main,
-      behind,
+      items,
       scratch,
       w,
       h,
-      hasShaderCamera(plan, main, playUs, draft)
+      hasShaderCamera(main, playUs, draft)
     );
   } else {
-    drawBehindItems(ctx, draft, behind, scratch, w, h, true);
+    drawSideItems(ctx, draft, items, scratch, w, h, true, (draw) => draw());
+    drawSideItems(ctx, draft, items, scratch, w, h, false, (draw) => draw(), true);
   }
-  if (plan.overlay && !draft.trackControls.v2.hidden) {
+  if (plan.overlay && !layer && !draft.trackControls.v2.hidden) {
     yield* drawSegment(ctx, draft, plan.overlay, playUs, draft.trackControls.v2.muted, true, null, scratch, w, h);
   }
 }
@@ -509,21 +542,61 @@ type RigUniforms = {
   shutter?: CameraShutter;
 };
 
-function rigUniforms(draft: DraftDocument, plan: FramePlan, seg: VideoSegment | null, playUs: number, motionBlur: boolean): RigUniforms {
-  if (hasShaderCamera(plan, seg, playUs, draft)) {
-    const pose = (us: number) => {
-      const t = evaluateSegmentTransform(seg, us);
-      return { bend: t.bend, blur: t.blur, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number] };
-    };
-    const open = pose(playUs);
-    const close = pose(playUs + (motionBlur ? ((seg.motionBlur ?? 0) * US_PER_SEC) / Math.max(1, draft.fps) : 0));
-    return { transform: open.at, anchor: [0.5, 0.5], vel: [0, 0, 0, 0], shutter: { transform: close.at, bend: [open.bend, close.bend], defocus: open.blur / 720 } };
-  }
+/** Where a clip's own camera stands when the shutter opens and closes */
+function cameraOf(seg: VideoSegment, playUs: number, fps: number, motionBlur: boolean): RigUniforms & { shutter: CameraShutter; luma: number } {
+  const pose = (us: number) => {
+    const t = evaluateSegmentTransform(seg, us);
+    return { ...t, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number], warp: [t.stretch, t.bow, t.bowX] as Warp };
+  };
+  const exposure = motionBlur ? ((seg.motionBlur ?? 0) * US_PER_SEC) / Math.max(1, fps) : 0;
+  const [open, middle, close] = [pose(playUs), pose(playUs + exposure / 2), pose(playUs + exposure)];
+  return {
+    transform: open.at, anchor: [0.5, 0.5], vel: [0, 0, 0, 0], luma: middle.luma,
+    shutter: { transform: close.at, bend: [open.bend, close.bend], warp: [open.warp, close.warp], defocus: middle.blur / 720 },
+  };
+}
+
+function rigUniforms(draft: DraftDocument, seg: VideoSegment | null, playUs: number, motionBlur: boolean): RigUniforms {
+  if (hasShaderCamera(seg, playUs, draft)) return cameraOf(seg, playUs, draft.fps, motionBlur);
   const rig = seg ? evaluateMotionRig(seg, playUs) : null;
   return {
     transform: rig ? [rig.dx, rig.dy, rig.scaleMul, (rig.rotDeg * Math.PI) / 180] : [0, 0, 1, 0],
     anchor: rig ? [rig.anchorX, rig.anchorY] : [0.5, 0.5],
     vel: rig && motionBlur ? [rig.vx, rig.vy, rig.vScale, rig.vRot] : [0, 0, 0, 0],
+  };
+}
+
+/** Draw the V2 clip on a see-through canvas of its own */
+function* drawLayer(
+  draft: DraftDocument,
+  seg: VideoSegment,
+  grade: ColorGradeParams,
+  playUs: number,
+  settings: FrameSettings,
+  scratch: ScratchCanvases
+): FrameGen<FrameLayer | undefined> {
+  const { width: w, height: h } = settings;
+  const canvas = scratch.layer;
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return undefined;
+  ctx.clearRect(0, 0, w, h);
+  const inShader = canUseShaderCamera(seg);
+  yield* drawSegment(ctx, draft, seg, playUs, draft.trackControls.v2.muted, true, null, scratch, w, h, inShader);
+  const { transform, shutter, luma } = cameraOf(seg, playUs, draft.fps, settings.motionBlur);
+  const still: [number, number, number, number] = [0, 0, 1, 0];
+  return {
+    source: canvas,
+    transform: inShader ? transform : still,
+    shutter: inShader ? shutter : { transform: still, bend: [0, 0] },
+    mirror: Boolean(seg.mirrorEdges && inShader && !seg.nest),
+    luma,
+    lumaSoft: Math.max(0.02, seg.lumaSoft ?? 0.55),
+    nest: seg.nest,
+    colorGrade: gradeOf(draft, seg.lutOverride === "none" ? { ...seg, lutOverride: undefined } : seg, playUs, grade),
   };
 }
 
@@ -535,13 +608,15 @@ export function* composeFrame(
   settings: FrameSettings,
   scratch: ScratchCanvases
 ): FrameGen<RenderFrameInput> {
-  yield* drawSide(scratch.to, draft, plan, plan.to, playUs, settings, scratch);
-  if (plan.from) yield* drawSide(scratch.from, draft, plan, plan.from, playUs, settings, scratch);
+  const overlay = layerOf(draft, plan, playUs);
+  yield* drawSide(scratch.to, draft, plan, plan.to, playUs, settings, scratch, overlay);
+  if (plan.from) yield* drawSide(scratch.from, draft, plan, plan.from, playUs, settings, scratch, overlay);
 
   const activeAudio = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
-  const to = rigUniforms(draft, plan, plan.to, playUs, settings.motionBlur);
-  const from = rigUniforms(draft, plan, plan.from, playUs, settings.motionBlur);
-  const lut = plan.main?.lutOverride;
+  const to = rigUniforms(draft, plan.to, playUs, settings.motionBlur);
+  const from = rigUniforms(draft, plan.from, playUs, settings.motionBlur);
+  const colorGrade = gradeOf(draft, plan.main, playUs, draft.colorGrade);
+  const layer = overlay ? yield* drawLayer(draft, overlay, colorGrade, playUs, settings, scratch) : undefined;
 
   return {
     toSource: scratch.to,
@@ -551,16 +626,13 @@ export function* composeFrame(
     transitionParams: plan.transitionParams,
     timeSec: playUs / US_PER_SEC,
     beatPulse: computeBeatPulse(playUs, activeAudio?.beatMap ?? null),
-    colorGrade:
-      lut || plan.main?.gradeOverride
-        ? { ...draft.colorGrade, ...plan.main?.gradeOverride, ...(lut ? { lutId: lut } : {}) }
-        : draft.colorGrade,
+    colorGrade,
     colorWheels: draft.colorWheels,
     hsl: draft.hsl,
     chromaKey: draft.chromaKey,
     activeEffects: draft.trackControls.effects.hidden
       ? []
-      : draft.effects.filter((fx) => playUs >= fx.startUs && playUs <= fx.startUs + fx.durationUs),
+      : draft.effects.filter((fx) => playUs >= fx.startUs && playUs < fx.startUs + fx.durationUs),
     compareSplitX: -1,
     rigTransform: to.transform,
     rigAnchor: to.anchor,
@@ -570,10 +642,14 @@ export function* composeFrame(
     fromMotionVel: from.vel,
     shutter: to.shutter,
     fromShutter: from.shutter,
+    // Clips that never heard of the switch keep their mirrored edges
+    open: Boolean(to.shutter) && plan.to?.mirrorEdges === false,
+    fromOpen: Boolean(from.shutter) && plan.from?.mirrorEdges === false,
+    layer,
   };
 }
 
-/** Stickers and captions that sit above the graded picture. Behind-subject items never appear here. */
+/** Stickers and captions that sit above the graded picture. Items behind the subject or in the shot never appear here. */
 export function drawTopOverlay(
   ctx: CanvasRenderingContext2D,
   draft: DraftDocument,
@@ -586,11 +662,11 @@ export function drawTopOverlay(
   ctx.clearRect(0, 0, width, height);
   if (!draft.trackControls.stickers.hidden) {
     const tucksCursor = Boolean(plan.main?.mask?.stickersBehindSubject);
-    const top = draft.stickers.filter((s) => !isBehindSubjectSticker(s, tucksCursor));
-    renderStickers(ctx, top, playUs, draft.fps, width, height);
+    const top = draft.stickers.filter((s) => !s.inScene && !isBehindSubjectSticker(s, tucksCursor));
+    renderStickers(ctx, top, playUs, draft.fps, width, height, pictureOf(draft));
   }
   if (settings.captionsEnabled && !draft.trackControls.text.hidden) {
-    const top = draft.captions.filter((c) => !c.behindSubject);
+    const top = draft.captions.filter((c) => !c.inScene && !c.behindSubject);
     if (top.length === 0) return;
     if (textCanvas.width !== width || textCanvas.height !== height) {
       textCanvas.width = width;

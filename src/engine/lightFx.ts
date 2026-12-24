@@ -3,16 +3,19 @@ import type { StickerOverlay } from "./types";
 
 /**
  * "light-fx" stickers. The label picks the look, with optional numbers after colons:
- *   dust:seed            glowing dust at three depths
+ *   dust:seed:size:mix   glowing dust at three depths; size 0.5 = fine specks, mix 0 = no large ones; takes a colour
  *   line                 tapering light trail that draws itself across the frame
  *   swoosh:from:to:rx:ry crescent of light travelling round an ellipse (degrees, px at 720p)
  *   burst                star streaks flying out of the centre over a dark sky
  *   halftone             dot screen that dissolves after a cut
  *   eye-streak           thin horizontal lens streak
  *   prism-orb            soft white ball with a rainbow rim
- *   bars                 letterbox, its height follows the path's scale
+ *   bars                 letterbox, its height follows the path's scale and curves with its bend
+ *   warp:seed:size       star field flying outwards from x,y; the path's scale is the distance flown,
+ *                        so the streaks get longer the faster it changes
  *   edge-line            glowing line opening along the top and bottom edge, then fading
- *   plate:w:h:deg         glowing white slab, the flash frame before a word lands (px at 720p)
+ *   plate:w:h:deg:glow    white slab, the flash frame before a word lands (px at 720p; glow 0 = clean edges)
+ *   glow:radius           soft light around x,y, for eyes, lamps and glints (px at 720p); takes a colour
  *   title-glow:off        black card with a soft teal light behind the title, dark after `off` seconds
  *   night                lifts blacks to deep navy; use on the behind-subject layer
  */
@@ -25,7 +28,7 @@ const rand = (n: number) => {
 };
 
 /** Position and scale along a sticker's motion path at `sec` after its start */
-export function stickerPose(st: StickerOverlay, sec: number): { x: number; y: number; scale: number } {
+export function stickerPose(st: StickerOverlay, sec: number): { x: number; y: number; scale: number; bend?: number } {
   const path = st.path;
   if (!path?.length) return { x: st.xPercent, y: st.yPercent, scale: st.scale };
   if (sec <= path[0].at) return path[0];
@@ -34,7 +37,8 @@ export function stickerPose(st: StickerOverlay, sec: number): { x: number; y: nu
     const b = path[i];
     if (sec > b.at) continue;
     const t = (sec - a.at) / Math.max(1e-6, b.at - a.at);
-    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, scale: a.scale + (b.scale - a.scale) * t };
+    const mix = (from: number, to: number) => from + (to - from) * t;
+    return { x: mix(a.x, b.x), y: mix(a.y, b.y), scale: mix(a.scale, b.scale), bend: mix(a.bend ?? 0, b.bend ?? 0) };
   }
   return path[path.length - 1];
 }
@@ -63,6 +67,63 @@ function drawSwoosh(ctx: CanvasRenderingContext2D, progress: number, nums: numbe
   for (const blur of [26, 9]) {
     ctx.shadowBlur = blur * s;
     ctx.fill();
+  }
+}
+
+/** Letterbox bars; `bend` curves their inner edges the way a clip's lens bend would */
+function drawBars(ctx: CanvasRenderingContext2D, bar: number, bend: number, w: number, h: number): void {
+  ctx.fillStyle = "#000000";
+  if (Math.abs(bend) < 0.001) {
+    ctx.fillRect(0, 0, w, bar);
+    ctx.fillRect(0, h - bar, w, bar);
+    return;
+  }
+  const edge = 0.5 - bar / h;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(-1, h * (0.5 + side * 0.51));
+    for (let i = 0; i <= 48; i++) {
+      const cx = ((i / 48 - 0.5) * w) / h;
+      let y = edge;
+      for (let k = 0; k < 4; k++) y = edge / (1 + bend * (cx * cx + y * y));
+      ctx.lineTo((i / 48) * w, h * (0.5 + side * y));
+    }
+    ctx.lineTo(w + 1, h * (0.5 + side * 0.51));
+    ctx.fill();
+  }
+}
+
+/** Stars rushing past the camera. `from` and `to` are the distance flown when the shutter opens and closes */
+function drawWarp(ctx: CanvasRenderingContext2D, seed: number, size: number, soft: number, color: string | undefined, from: number, to: number, x: number, y: number, w: number, h: number): void {
+  const s = h / 720;
+  const reach = Math.hypot(w, h) * 0.62;
+  const span = Math.min(0.5, Math.abs(to - from));
+  const base = ctx.globalAlpha;
+  ctx.lineCap = "round";
+  const HARD_EDGE = [[0, 1]];
+  const SOFT_EDGE = [[2.4, 0.3], [1.2, 0.35], [0, 0.35]];
+  for (let i = 0; i < 420; i++) {
+    const near = (((rand(i * 3.1 + seed) + to) % 1) + 1) % 1;
+    const r = reach * near ** 1.7;
+    if (r < 16 * s) continue;
+    const tail = reach * Math.max(0, near - span) ** 1.7;
+    const angle = rand(i * 7.7 + seed + 0.5) * Math.PI * 2;
+    const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+    const width = (0.7 + 3.4 * near ** 1.6 * (0.35 + rand(i + seed * 2.3))) * s * size;
+    // Light spread along a streak makes it dimmer than the point it comes from
+    const light = clamp01((near - 0.05) * 6) * clamp01((1 - near) * 9) * Math.min(1, 0.42 + (3 * width) / Math.max(1, r - tail));
+    const strength = base * light * (0.45 + 0.55 * rand(i * 1.9 + seed));
+    ctx.strokeStyle = color ?? (i % 3 ? "#cfe9ea" : "#8fd3dc");
+    ctx.beginPath();
+    ctx.moveTo(x + cos * Math.min(tail, r - width * 0.4), y + sin * Math.min(tail, r - width * 0.4));
+    ctx.lineTo(x + cos * r, y + sin * r);
+    // A near star is out of focus: wider, dimmer and without an edge
+    const blur = soft * near;
+    for (const [wide, share] of blur > 0.05 ? SOFT_EDGE : HARD_EDGE) {
+      ctx.lineWidth = width * (1 + wide * blur);
+      ctx.globalAlpha = (strength * share) / (1 + 0.8 * blur);
+      ctx.stroke();
+    }
   }
 }
 
@@ -262,15 +323,29 @@ export function drawLightFx(ctx: CanvasRenderingContext2D, st: StickerOverlay, s
       ctx.scale(pose.scale, pose.scale);
       return drawSwoosh(ctx, progress, nums, s);
     case "plate": {
-      const [pw = 260, ph = 150, deg = 0] = nums;
+      const [pw = 260, ph = 150, deg = 0, glow = 34] = nums;
       ctx.translate(x, y);
       ctx.rotate((deg * Math.PI) / 180);
       ctx.fillStyle = "#ffffff";
       ctx.shadowColor = "rgba(150, 255, 240, 0.8)";
-      ctx.shadowBlur = 34 * s;
+      ctx.shadowBlur = glow * s;
       ctx.beginPath();
-      ctx.roundRect((-pw / 2) * s, (-ph / 2) * s, pw * s, ph * s, 7 * s);
+      ctx.roundRect((-pw / 2) * s, (-ph / 2) * s, pw * s, ph * s, glow ? 7 * s : 0);
       ctx.fill();
+      return;
+    }
+    case "glow": {
+      const radius = (nums[0] ?? 46) * s * pose.scale * 6;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, Math.max(1, radius));
+      const color = st.colorHex ?? "#ffffff";
+      for (let i = 0; i <= 24; i++) {
+        const k = i / 24;
+        const strength = Math.min(0.875, Math.exp(-6 * k)) * (1 - k ** 4);
+        g.addColorStop(k, color + Math.round(255 * strength).toString(16).padStart(2, "0"));
+      }
+      ctx.globalCompositeOperation = "screen";
+      ctx.fillStyle = g;
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
       return;
     }
     case "title-glow": {
@@ -306,12 +381,13 @@ export function drawLightFx(ctx: CanvasRenderingContext2D, st: StickerOverlay, s
       ctx.fillRect(0, 0, w, h);
       return;
     }
-    case "bars": {
-      const bar = h * 0.026 * pose.scale;
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(0, 0, w, bar);
-      ctx.fillRect(0, h - bar, w, bar);
-      return;
+    case "bars":
+      return drawBars(ctx, h * 0.026 * pose.scale, pose.bend ?? 0, w, h);
+    case "warp": {
+      // The first frame has nothing behind it, so its streaks take the speed it leaves with
+      const step = 1 / 45;
+      const before = sec < step ? 2 * pose.scale - stickerPose(st, sec + step).scale : stickerPose(st, sec - step).scale;
+      return drawWarp(ctx, nums[0] ?? 0, nums[1] ?? 1, nums[2] ?? 0, st.colorHex, before, pose.scale, x, y, w, h);
     }
     case "edge-line": {
       const open = smooth(clamp01(progress / 0.42));
@@ -353,6 +429,6 @@ export function drawLightFx(ctx: CanvasRenderingContext2D, st: StickerOverlay, s
       return;
     }
     default:
-      return drawGlowDust(ctx, sec, w, h, pose.scale, nums[0] ?? 0);
+      return drawGlowDust(ctx, sec, w, h, pose.scale, nums[0] ?? 0, nums[1], st.colorHex, nums[2]);
   }
 }

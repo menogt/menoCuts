@@ -86,25 +86,38 @@ export const clipSchema = z
     opacity: unit.optional(),
     flip_h: z.boolean().optional(),
     flip_v: z.boolean().optional(),
-    crop: z.object({ top: unit, right: unit, bottom: unit, left: unit }).partial().strict().optional(),
+    crop: z.object({ top: unit, right: unit, bottom: unit, left: unit }).partial().strict().optional().describe("Share cut off each side, for example the footage's own black bars. mirror_edges starts at the cropped edge"),
     keyframes: z
       .array(
         z.object({
-          at: time.describe("Seconds after the clip starts"),
+          at: z.number().min(-3600).max(3600).describe("Seconds after the clip starts. Up to 0.5 s before it or after its end is fine: a transition still shows the clip there, and the camera keeps moving"),
           scale: z.number().min(0.05).max(12).optional(),
           x: z.number().min(-4).max(4).optional(),
           y: z.number().min(-4).max(4).optional(),
           rotation: z.number().min(-720).max(720).optional(),
           opacity: unit.optional(),
-          bend: z.number().min(-2).max(2).optional().describe("Lens bend, 0 = flat, -0.4 = edges bulge out, 0.4 = pinch. Needs mirror_edges or motion_blur"),
-          blur: z.number().min(0).max(200).optional().describe("Defocus: lens radius in px at 720p, 0 = sharp, 8 = soft, 40 = unreadable. Needs mirror_edges or motion_blur"),
+          bend: z.number().min(-2).max(2).optional().describe("Lens bend, 0 = flat, -0.4 = edges bulge out, 0.4 = pinch. V1 clips need mirror_edges or motion_blur"),
+          stretch: z.number().min(-0.6).max(0.6).optional().describe("Squash and stretch: 0.07 = 7 % taller and that much narrower, -0.07 = flatter and wider. V1 clips need mirror_edges or motion_blur, also for bow"),
+          bow: z.number().min(-1).max(1).optional().describe("Arc through the picture: 0.15 = the sides curl up, -0.15 = they hang down"),
+          bow_x: z.number().min(-1).max(1).optional().describe("The same arc on its side: 0.15 = top and bottom lean to the left"),
+          blur: z.number().min(0).max(200).optional().describe("Defocus: lens radius in px at 720p, 0 = sharp, 8 = soft, 40 = unreadable. V1 clips need mirror_edges or motion_blur"),
+          luma: unit.optional().describe("V2: only what is brighter than this shows, 0 = everything. Going from 1 to 0 in about 0.2 s draws a character in from the light on its edges"),
         }).strict()
       )
       .max(200).optional()
       .describe("Camera move. Replaces the clip's keyframes; [] removes them. Fields left out use the clip's own value"),
+    luma_soft: z.number().min(0.05).max(1).optional().describe("How wide the edge of the luma keys is. Default 0.55 = a soft veil, 0.2 = the light on hands and edges appears first and stays crisp"),
     keyframe_flow: z.enum(["ease", "spline"]).optional().describe("ease settles on each key; spline moves through them without stopping"),
     mirror_edges: z.boolean().optional().describe("Fill outside the picture with its mirror image, so rotation and shake never show black corners. V1 clips"),
-    motion_blur: z.number().min(0).max(1.5).optional().describe("Real blur along the keyframed camera move: the part of a frame the shutter is open. 0.5 = film look, 1 = heavy. V1 clips without card or motion; with a cutout only on its own background (original, dim-bg)"),
+    motion_blur: z.number().min(0).max(1.5).optional().describe("Real blur along the keyframed camera move: the part of a frame the shutter is open. 0.5 = film look, 1 = heavy. Clips without card or motion; a V1 clip with a cutout only on its own background (original, dim-bg)"),
+    nest: z
+      .object({
+        x: unit, y: unit, ratio: z.number().min(0.05).max(0.95).optional(), copies: z.number().int().min(1).max(12).optional().describe("Default 6"),
+        depths: z.array(z.number().min(-20).max(20)).min(1).max(12).optional().describe("Instead of ratio and copies, a real tunnel: how far each copy stands behind the clip's own place, nearest first. 1 = as far as the camera is away at scale 1, negative = in front, so [-0.5, -0.25, 0, 0.25, 0.5, 0.75] is an even tunnel. Raising `scale` flies through the copies"),
+        turn: z.number().min(-180).max(180).optional(),
+      })
+      .strict().optional()
+      .describe("V2 cutout: copies of the picture inside each other around the point x, y (0..1 of the picture), each `ratio` times the size of the one before, larger ones in front. Shrink the clip with keyframes and the zoom never ends: a hand through a hand, an eye in an eye"),
     transition: z
       .object({
         kind: names(TRANSITION_KINDS),
@@ -125,7 +138,9 @@ export const clipSchema = z
     cutout: z
       .object({
         background: names(MASK_BG_MODES), matte: z.string().describe("Media id or name of a white-on-black matte video in step with the footage"),
-        rim_glow: z.number().min(0).max(3).describe("Light around the outline. 1 = soft halo, 2 to 3 = burning outline"), rim_color: hex, feather: unit, defocus: z.number().min(0).max(40),
+        rim_glow: z.number().min(0).max(3).describe("Light around the outline. 1 = soft halo, 2 to 3 = burning outline"), rim_color: hex,
+        rim_reach: z.number().min(1).max(120).describe("One wide soft glow that reaches this far, px at 720p, 30 to 50 = light behind the character. Without it the light is a thin bright edge"),
+        feather: unit, defocus: z.number().min(0).max(40),
         reveal_original_at: time.describe("Seconds after the clip starts when the real background returns"),
         overlays_behind: z.boolean().describe("Stickers go behind the character"),
       })
@@ -136,22 +151,53 @@ export const clipSchema = z
       .strict().optional()
       .describe("Pin the picture to four moving corners as a glowing 3D card. quad = x,y of top left, top right, bottom right, bottom left, 0..1"),
     grade: gradeSchema.optional().describe("Colour for this clip instead of the project's"),
-    lut: z.string().max(120).optional().describe("Colour table: one from list_options, or an added .cube file"),
+    lut: z.string().max(120).optional().describe("Colour table: one from list_options, or an added .cube file. A V2 clip without its own grade or lut takes the V1 clip's"),
+    lut_keys: z.array(z.object({ at: z.number().min(-600).max(600).describe("Seconds after the clip starts"), lut: z.string().max(120) }).strict()).max(40).optional()
+      .describe("Colour tables over time instead of one lut, each fading into the next: a hard, dark look on the cut that settles into the clip's normal one within 0.1 to 0.3 s. Two at the same moment switch at once. [] removes them"),
     window: quad.optional().describe("Split screen: show the clip only inside these corners, x,y of top left, top right, bottom right, bottom left, 0..1. The camera moves inside it. Works with mirror_edges, not with motion_blur or blur keys"),
-    remove: z.array(z.enum(["motion", "cutout", "card", "grade", "lut", "window", "speed_curve", "transition"])).max(8).optional().describe("Take these off the clip"),
+    remove: z.array(z.enum(["motion", "cutout", "card", "grade", "lut", "window", "nest", "speed_curve", "transition"])).max(9).optional().describe("Take these off the clip"),
     volume: z.number().min(0).max(2).optional().describe("The clip's own sound. Default 0"),
   })
   .strict();
 export type ClipInput = z.infer<typeof clipSchema>;
 
+const wallPlace = z
+  .object({
+    corners: z.array(z.array(z.number().min(-200).max(300)).length(9)).min(1).max(60).describe("[seconds after the line starts, x, y of the top left corner of the letter's front, x, y top right, x, y bottom right, x, y bottom left], in percent of the frame. One entry stands still, more entries move it smoothly"),
+    depth: pair.optional().describe("Where the back edge lies from the front edge, [x, y] in percent of the frame. 0.5 to 2 looks solid"),
+    face: z.array(z.object({ at: time, color: hex }).strict()).min(1).max(40).optional().describe("Colour of the front over time: let a light wander from letter to letter"),
+  })
+  .strict();
+const frameNumbers = z.array(z.number().int().min(0).max(300)).max(40);
+const slamMove = z
+  .object({
+    from: pair.describe("Width and height in the first frame, as parts of the final size. [1.8, 1] shoots together from the sides, [0.8, 2.2] is squashed into place from above"),
+    pivot: pair.describe("The point of the word that stays still, 0..1 from its left and its top. Default the middle"),
+    settle: z.number().min(0.03).max(3).describe("Seconds until it stands still. Default 0.4"),
+    hide: frameNumbers.describe("Frames without the word, 30 per second, 0 = its first: single missing frames make it blink"),
+    flash: frameNumbers.describe("Frames in which the whole word is red"),
+    wave: z.object({ amount: z.number().min(0).max(2), period: z.number().min(0.05).max(5), peak: z.number().min(-2).max(2), scale: pair }).strict()
+      .describe("Glitch of the first frame: rows shifted sideways by a sine (amount, period and the height of its peak in letter heights), and the word's size in that frame"),
+    smear: z.boolean().describe("Motion blur on the first frame"),
+    type: z.number().min(0.01).max(1).describe("Seconds per character: letters fade in one by one and nothing moves. For long captions"),
+    fade: z.number().min(0.03).max(5).describe("Seconds of fading at the end"),
+    dim: pair.describe("[brightness at the start, seconds until it is full]"),
+    shadow: z.enum(["hard", "soft"]),
+  })
+  .partial().strict();
 const popLine = z
   .object({
     text: z.string().min(1).max(80),
     at: time.describe("Seconds after the text starts"),
     x: z.number().min(-50).max(150), y: z.number().min(-50).max(150),
     size: z.number().min(8).max(500).describe("px at 720p"),
-    look: z.enum(["glow", "neon", "sticker", "block", "wire", "chrome", "tube", "metal3d", "emblem3d", "cinema", "ice"]).describe("cinema = film title or subtitle whose letters fade in left to right (use a serif font), ice = condensed cyan-white title with a glow, letters appear in random order, emblem3d = solid gold letters that fall into place, light wanders over them until one stays lit, sticker = dark outline, block = black slabs, wire = star points, chrome = dark metal, tube = purple serif neon, metal3d = solid 3D letters that swing in and turn"),
+    look: z.enum(["glow", "neon", "sticker", "block", "wire", "chrome", "tube", "metal3d", "emblem3d", "wall3d", "cinema", "ice", "slam"]).describe("slam = a whole word that snaps into its size on a hit, see `slam` (use a condensed font), wall3d = solid letters standing on a wall in any perspective, see `places`; use it with in_scene and behind_subject, cinema = film title or subtitle whose letters fade in left to right (use a serif font), ice = condensed cyan-white title with a glow, letters appear in random order, emblem3d = solid gold letters that fall into place, light wanders over them until one stays lit, sticker = dark outline, block = black slabs, wire = star points, chrome = dark metal, tube = purple serif neon, metal3d = solid 3D letters that swing in and turn"),
     font: z.string().max(80).describe("An added font. Add .otf, .ttf or .woff2 files with import_media"),
+    places: z.array(wallPlace).min(1).max(40).describe("wall3d: one place for the whole word, or one for every letter that is not a space (for a curved wall, or light that differs from letter to letter)"),
+    sides: z.array(hex).length(3).describe("wall3d: colours of the dark sides, of the sides facing down, and of the thin bright edge"),
+    soft: z.number().min(0).max(40).describe("wall3d: how far out of focus the letters are, px at 720p"),
+    corners: z.array(z.number().min(-200).max(300)).length(8).describe("slam: x, y of the word's top left, top right, bottom right, bottom left corner in percent of the frame, for a word in slight perspective. Without it the word stands straight at x, y"),
+    slam: slamMove.describe("slam: how the word comes and goes"),
     swing: z.number().min(0).max(2).describe("metal3d, emblem3d: how much it swings and turns. Default 1, 0 = still"),
     grow: z.number().min(0.2).max(4), drift: pair.describe("Movement over the text's life, [x, y] in percent of the frame"),
     colors: z.string().max(80).regex(/^[wgtpbsr]*$/).describe("One letter per character: w white, g green, t teal, p pink, b blue, s sky, r red"),
@@ -159,7 +205,7 @@ const popLine = z
     arcRadius: z.number().min(20).max(2000).describe("Curve the line around a circle at x,y"),
     underline: pair.describe("Light bar under the line, [from, to] as 0..1 of its width"),
   })
-  .partial({ grow: true, drift: true, colors: true, tilt: true, wobble: true, stagger: true, arcRadius: true, underline: true, font: true, swing: true })
+  .partial({ grow: true, drift: true, colors: true, tilt: true, wobble: true, stagger: true, arcRadius: true, underline: true, font: true, swing: true, places: true, sides: true, soft: true, corners: true, slam: true })
   .strict();
 
 export const textSchema = z
@@ -167,7 +213,7 @@ export const textSchema = z
     id: id.optional(),
     text: z.string().min(1).max(300).optional(),
     start: time.optional(),
-    duration: z.number().min(0.05).max(3600).optional(),
+    duration: z.number().min(0.03).max(3600).optional().describe("One frame is 0.033"),
     style: names(CAPTION_STYLES).optional().describe("pop-letters animates letter by letter and also takes `lines`"),
     x: z.number().min(0).max(100).optional().describe("Percent of the frame"),
     y: z.number().min(0).max(100).optional().describe("Percent of the frame"),
@@ -177,6 +223,7 @@ export const textSchema = z
     accents: z.array(z.string()).max(20).optional().describe("Words drawn in the accent colour"),
     word_times: z.array(time).max(60).optional().describe("Start of each word in seconds after the text starts. Default: evenly spread"),
     behind_subject: z.boolean().optional().describe("Needs a cutout on the clip below"),
+    in_scene: z.boolean().optional().describe("The text stands in the V1 shot: x, y and size count on the clip's picture, and it moves, zooms, turns and blurs with the clip's camera, in the clip's colours. With behind_subject it is a title on the wall behind the character"),
     lines: z.array(popLine).max(12).optional().describe("Exact layout for pop-letters. [] goes back to automatic layout"),
   })
   .strict();
@@ -187,6 +234,11 @@ export const effectSchema = z
     id: id.optional(), kind: names(EFFECT_KINDS).optional(), start: time.optional(),
     duration: z.number().min(0.03).max(3600).optional(), intensity: unit.optional(),
     speed: z.number().min(0.1).max(3).optional(), on_beat: z.boolean().optional().describe("Pulse with the music"),
+    strength: z
+      .array(z.object({ at: time, value: unit }).strict())
+      .max(60).optional()
+      .describe("Strength over time: seconds after its start and the share of intensity, straight lines between. One effect can pulse on every hit. fade-black with it is a dimmer, 1 = black. [] removes it"),
+    before_colors: z.boolean().optional().describe("true = works on V1's picture before its colour grade and table, so the colours sit on top of the effect. Default: over everything except stickers and text"),
   })
   .strict();
 export type EffectInput = z.infer<typeof effectSchema>;
@@ -199,10 +251,12 @@ export const stickerSchema = z
     scale: z.number().min(0.05).max(6).optional(), opacity: unit.optional(),
     label: z.string().max(80).optional().describe("Words on the sticker. For light-fx it picks the look, see list_options"),
     layer: z.enum(["top", "behind-subject"]).optional(), color: hex.optional(),
+    media: z.string().optional().describe("picture: an imported image, such as a cut-out PNG or a logo. It lies on top of everything, bars included, and scale 1 makes it as high as the frame"),
+    in_scene: z.boolean().optional().describe("Stands in the V1 shot and moves, zooms and blurs with the clip's camera, like dust in the air of the room"),
     snap_open_at: time.optional().describe("cinema-bars: timeline second at which the bars open"),
     path: z
-      .array(z.object({ at: time, x: z.number(), y: z.number(), scale: z.number().min(0).max(10) }).strict())
-      .max(60).optional().describe("light-fx: motion path, seconds after the start and percent of the frame"),
+      .array(z.object({ at: time, x: z.number(), y: z.number(), scale: z.number().min(0).max(60), bend: z.number().min(-2).max(2).optional() }).strict())
+      .max(60).optional().describe("light-fx and picture: motion path, seconds after the start and percent of the frame. bend curves the bars look like a clip's lens bend"),
   })
   .strict();
 export type StickerInput = z.infer<typeof stickerSchema>;
@@ -212,13 +266,22 @@ export const soundSchema = z
     id: id.optional(), media: z.string().optional(), start: time.optional(), source_start: time.optional(),
     duration: z.number().min(0.03).max(3600).optional(), volume: z.number().min(0).max(2).optional(),
     fade_in: z.number().min(0).max(30).optional(), fade_out: z.number().min(0).max(30).optional(),
+    speed: z.number().min(0.5).max(2).optional(),
   })
   .strict();
 export type SoundInput = z.infer<typeof soundSchema>;
 
+function imageNamed(draft: DraftDocument, key: string): string {
+  const found = findMedia(draft.materials.videos, key);
+  if (found.kind !== "image") throw new EditError(`A picture sticker needs an image, and "${found.name}" is a video. Put videos on V2`);
+  return found.id;
+}
+
 function findMedia<T extends { id: string; name: string }>(list: T[], key: string): T {
   const hits = list.filter((m) => m.id === key);
-  if (!hits.length) hits.push(...list.filter((m) => m.name.toLowerCase() === key.toLowerCase()));
+  // Imported files lose their ending, so "coin.png" and even its full path mean "coin"
+  const short = key.split(/[\\/]/).pop()!.replace(/\.[a-z0-9]{2,4}$/i, "");
+  for (const name of [key, short]) if (!hits.length) hits.push(...list.filter((m) => m.name.toLowerCase() === name.toLowerCase()));
   if (hits.length === 1) return hits[0];
   if (hits.length > 1) throw new EditError(`Two media files are named "${key}". Use the id: ${hits.map((m) => m.id).join(", ")}`);
   const known = list.map((m) => `"${m.name}" (${m.id})`).join(", ");
@@ -240,6 +303,8 @@ function noRepeats(inputs: Array<{ id?: string }>) {
   const ids = inputs.flatMap((i) => i.id ?? []);
   const twice = ids.find((x, i) => ids.indexOf(x) !== i);
   if (twice) throw new EditError(`The id "${twice}" is in this call twice. Nothing was changed`);
+  // Ids made up for the other items of this call must not meet these
+  for (const x of ids) counter = Math.max(counter, Number(/-(\d{1,9})$/.exec(x)?.[1] ?? 0));
 }
 
 let counter = 0;
@@ -319,10 +384,13 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
   }
 
   if (input.keyframes) {
+    // A clip cut in two keeps the camera keys of the whole clip, and those may come back
+    const known = seg.keyframes.map((k) => k.offsetUs);
+    const far = (at: number) => (at < -501_000 || at > durationUs + 501_000) && !known.some((k) => Math.abs(k - at) < 2_000);
     seg.keyframes = [...input.keyframes]
       .sort((a, b) => a.at - b.at)
       .map((k, i): TransformKeyframe => {
-        if (us(k.at) > durationUs + 1000) throw new EditError(`${label}: a keyframe at ${k.at} s is after the clip ends (${sec(durationUs)} s)`);
+        if (far(us(k.at))) throw new EditError(`${label}: a keyframe at ${k.at} s is ${k.at < 0 ? "before the clip starts" : `after the clip ends (${sec(durationUs)} s)`}`);
         return {
           id: `${seg.id}-k${i}`,
           offsetUs: us(k.at),
@@ -332,7 +400,11 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
           rotationDeg: k.rotation ?? seg.rotationDeg,
           opacity: k.opacity ?? seg.opacity,
           ...(k.bend ? { bend: k.bend } : {}),
+          ...(k.stretch ? { stretch: k.stretch } : {}),
+          ...(k.bow ? { bow: k.bow } : {}),
+          ...(k.bow_x ? { bowX: k.bow_x } : {}),
           ...(k.blur ? { blur: k.blur } : {}),
+          ...(k.luma ? { luma: k.luma } : {}),
         };
       });
   }
@@ -351,7 +423,16 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
     else if (part === "speed_curve") {
       seg.speedCurve = "none";
       delete seg.speedGraph;
-    } else delete seg[({ motion: "motionRig", cutout: "mask", card: "cornerPin", grade: "gradeOverride", lut: "lutOverride", window: "window" } as const)[part]];
+    } else if (part === "lut") {
+      delete seg.lutOverride;
+      delete seg.lutKeys;
+    } else delete seg[({ motion: "motionRig", cutout: "mask", card: "cornerPin", grade: "gradeOverride", window: "window", nest: "nest" } as const)[part]];
+  }
+  if (input.nest) {
+    if (trackIndex === 0) throw new EditError(`${label}: nest works on V2, over a V1 clip that shows between the copies`);
+    const { x, y, ratio, copies, depths, turn } = input.nest;
+    if ((ratio === undefined) === (depths === undefined)) throw new EditError(`${label}: nest takes either ratio or depths`);
+    seg.nest = { x, y, ratio: ratio ?? 1, copies: depths?.length ?? copies ?? 6, ...(depths ? { depths } : {}), ...(turn ? { turnDeg: turn } : {}) };
   }
   if (input.motion) {
     const m = input.motion;
@@ -369,7 +450,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
       ...(seg.mask ?? { bgMode: "dim-bg", rimGlow: 0.5, rimColor: "#54fce2", feather: 0.2 }),
       kind: "ai-matte",
       ...defined({
-        bgMode: c.background, rimGlow: c.rim_glow, rimColor: c.rim_color, feather: c.feather, defocus: c.defocus,
+        bgMode: c.background, rimGlow: c.rim_glow, rimColor: c.rim_color, rimReach: c.rim_reach, feather: c.feather, defocus: c.defocus,
         revealOriginalAtSec: c.reveal_original_at, stickersBehindSubject: c.overlays_behind,
         matteMaterialId: c.matte === undefined ? undefined : findMedia(draft.materials.videos, c.matte).id,
       }),
@@ -381,8 +462,15 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
       keys: [...input.card.keys].sort((a, b) => a.at - b.at) as NonNullable<VideoSegment["cornerPin"]>["keys"],
     };
   }
+  if (input.luma_soft !== undefined) seg.lumaSoft = input.luma_soft;
   if (input.grade) seg.gradeOverride = input.grade;
+  if (input.lut && input.lut_keys?.length) throw new EditError(`${label}: use lut or lut_keys, not both`);
   if (input.lut) seg.lutOverride = input.lut;
+  if (input.lut || input.lut_keys) delete seg.lutKeys;
+  if (input.lut_keys?.length) {
+    delete seg.lutOverride;
+    seg.lutKeys = [...input.lut_keys].sort((a, b) => a.at - b.at).map((k) => ({ offsetUs: us(k.at), lutId: k.lut }));
+  }
   if (input.window) seg.window = input.window as NonNullable<VideoSegment["window"]>;
   return seg;
 }
@@ -452,8 +540,14 @@ export function setTexts(draft: DraftDocument, inputs: TextInput[], replace: boo
     const clip: KineticCaptionClip = {
       ...(old ?? { id: t.id ?? newId("text", next.captions), style: "zyper-cinematic", xPercent: 50, yPercent: 72, align: "center", fontSizePx: 72 }),
       startUs, durationUs, words,
-      ...defined({ style: t.style, xPercent: t.x, yPercent: t.y, fontSizePx: t.size, align: t.align, font: t.font, behindSubject: t.behind_subject }),
+      ...defined({ style: t.style, xPercent: t.x, yPercent: t.y, fontSizePx: t.size, align: t.align, font: t.font, behindSubject: t.behind_subject, inScene: t.in_scene }),
     };
+    for (const line of t.lines ?? []) {
+      const letters = line.text.replaceAll(" ", "").length;
+      const places = line.places?.length ?? 1;
+      if (places !== 1 && places !== letters) throw new EditError(`"${line.text}" has ${letters} letters but ${places} places. Give one place for the whole word, or one per letter`);
+      if (line.places && line.look !== "wall3d") throw new EditError(`"${line.text}": places need the look "wall3d"`);
+    }
     if (t.lines ? !t.lines.length : t.text !== undefined) delete clip.pop;
     else if (t.lines) Object.assign(clip, { pop: t.lines, style: "pop-letters" });
     return clip;
@@ -478,7 +572,8 @@ export function setOverlays(draft: DraftDocument, effects: EffectInput[], sticke
       }),
       kind, name: meta.name, startUs,
       durationUs: e.duration !== undefined ? endAfter(startUs, us(e.duration)) : (old?.durationUs ?? Math.max(30_000, end - startUs)),
-      ...defined({ intensity: e.intensity, speed: e.speed, beatReactive: e.on_beat }),
+      ...defined({ intensity: e.intensity, speed: e.speed, beatReactive: e.on_beat, underGrade: e.before_colors }),
+      ...(e.strength && { strength: e.strength.length ? e.strength.map((k) => ({ atUs: us(k.at), value: k.value })).sort((a, b) => a.atUs - b.atUs) : undefined }),
     } as DraftDocument["effects"][number];
   });
   const st = stickers.map((s) => {
@@ -496,7 +591,7 @@ export function setOverlays(draft: DraftDocument, effects: EffectInput[], sticke
       durationUs: s.duration !== undefined ? endAfter(startUs, us(s.duration)) : (old?.durationUs ?? Math.max(30_000, end - startUs)),
       ...defined({
         xPercent: s.x, yPercent: s.y, scale: s.scale, opacity: s.opacity, labelText: s.label, layer: s.layer, colorHex: s.color,
-        path: s.path, snapOpenAtUs: s.snap_open_at === undefined ? undefined : us(s.snap_open_at),
+        path: s.path, inScene: s.in_scene, materialId: s.media === undefined ? undefined : imageNamed(next, s.media), snapOpenAtUs: s.snap_open_at === undefined ? undefined : us(s.snap_open_at),
       }),
     } as DraftDocument["stickers"][number];
   });
@@ -513,15 +608,16 @@ export function setSounds(draft: DraftDocument, inputs: SoundInput[], replace: b
     const material = findMedia(next.materials.audios, a.media ?? need(old?.materialId, "A new sound needs media"));
     const seg = old ?? createDefaultAudioSegment(a.id ?? newId("sound", next.audioSegments), material.id, material.durationUs, 0);
     const from = a.source_start !== undefined ? us(a.source_start) : seg.sourceRange.startUs;
-    const left = material.durationUs - from;
+    const speed = a.speed ?? (old?.materialId === material.id ? old.speed : 1);
+    const left = Math.round((material.durationUs - from) / speed);
     if (left <= 0) throw new EditError(`source_start is past the end of "${material.name}" (${sec(material.durationUs)} s)`);
     const wanted = a.duration !== undefined ? us(a.duration) : old ? seg.targetRange.durationUs : left;
     if (wanted > left + 40_000) throw new EditError(`"${material.name}" has only ${sec(left)} s left after ${sec(from)} s`);
     const durationUs = Math.min(wanted, left);
     if (material.kind !== "sfx" && material.kind !== "voiceover") next.activeAudioId = material.id;
     return {
-      ...seg, materialId: material.id, speed: 1,
-      sourceRange: { startUs: from, durationUs },
+      ...seg, materialId: material.id, speed,
+      sourceRange: { startUs: from, durationUs: Math.round(durationUs * speed) },
       targetRange: { startUs: a.start !== undefined ? us(a.start) : seg.targetRange.startUs, durationUs },
       ...defined({ volume: a.volume, fadeInUs: a.fade_in === undefined ? undefined : us(a.fade_in), fadeOutUs: a.fade_out === undefined ? undefined : us(a.fade_out) }),
     };
@@ -584,10 +680,11 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
     flip_h: s.flipH, flip_v: s.flipV,
     crop: Object.values(s.crop).some(Boolean) ? s.crop : undefined,
     keyframes: full
-      ? s.keyframes.map((k) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity), ...(k.bend ? { bend: round(k.bend) } : {}), ...(k.blur ? { blur: round(k.blur) } : {}) }))
+      ? s.keyframes.map((k) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity), ...(k.bend ? { bend: round(k.bend) } : {}), ...(k.stretch ? { stretch: round(k.stretch) } : {}), ...(k.bow ? { bow: round(k.bow) } : {}), ...(k.bowX ? { bow_x: round(k.bowX) } : {}), ...(k.blur ? { blur: round(k.blur) } : {}), ...(k.luma ? { luma: round(k.luma) } : {}) }))
       : s.keyframes.length ? `${s.keyframes.length} keys` : undefined,
-    keyframe_flow: s.keyframes.length ? s.keyframeInterpolation : undefined,
+    keyframe_flow: s.keyframes.length ? s.keyframeInterpolation : undefined, luma_soft: s.lumaSoft,
     mirror_edges: s.mirrorEdges || undefined, motion_blur: s.motionBlur || undefined,
+    nest: s.nest && trim({ x: s.nest.x, y: s.nest.y, ...(s.nest.depths ? { depths: s.nest.depths } : { ratio: s.nest.ratio, copies: s.nest.copies }), turn: s.nest.turnDeg }),
     transition: s.transitionIn.kind === "none" ? undefined
       : trim({ kind: s.transitionIn.kind, duration: sec(s.transitionIn.durationUs), center_x: p?.centerX, center_y: p?.centerY, angle: p?.angleDeg, feather: p?.feather, prism: p?.prism }),
     motion: s.motionRig && trim({
@@ -596,10 +693,11 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
       swing: s.motionRig.swingDeg, swing_hz: s.motionRig.swingFreqHz, blur: s.motionRig.velocityBlur,
     }),
     cutout: s.mask?.kind === "ai-matte"
-      ? trim({ background: s.mask.bgMode, matte: matte?.name, rim_glow: s.mask.rimGlow, rim_color: s.mask.rimColor, feather: s.mask.feather, defocus: s.mask.defocus, reveal_original_at: s.mask.revealOriginalAtSec, overlays_behind: s.mask.stickersBehindSubject })
+      ? trim({ background: s.mask.bgMode, matte: matte?.name, rim_glow: s.mask.rimGlow, rim_color: s.mask.rimColor, rim_reach: s.mask.rimReach, feather: s.mask.feather, defocus: s.mask.defocus, reveal_original_at: s.mask.revealOriginalAtSec, overlays_behind: s.mask.stickersBehindSubject })
       : undefined,
     card: s.cornerPin && (full ? s.cornerPin : `${s.cornerPin.keys.length} keys`),
     grade: s.gradeOverride, lut: s.lutOverride === "none" ? undefined : s.lutOverride, window: s.window,
+    lut_keys: s.lutKeys && (full ? s.lutKeys.map((k) => ({ at: sec(k.offsetUs), lut: k.lutId })) : `${s.lutKeys.length} keys`),
     volume: s.muted ? undefined : s.volume,
   });
 }
@@ -612,13 +710,13 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
     clips: pick(draft.videoSegments).map((s) => describeClip(draft, s, full)),
     texts: pick(draft.captions).map((c) => trim({
       id: c.id, text: c.words.map((w) => w.text).join(" "), start: sec(c.startUs), duration: sec(c.durationUs), style: c.style,
-      x: c.xPercent, y: c.yPercent, size: c.fontSizePx, align: c.align, behind_subject: c.behindSubject,
+      x: c.xPercent, y: c.yPercent, size: c.fontSizePx, font: c.font, align: c.align, behind_subject: c.behindSubject, in_scene: c.inScene,
       accents: c.words.filter((w) => w.accent).map((w) => w.text), lines: full ? c.pop : undefined,
       word_times: full ? c.words.map((w) => sec(w.startUs - c.startUs)) : undefined,
     })),
-    effects: pick(draft.effects).map((e) => ({ id: e.id, kind: e.kind, start: sec(e.startUs), duration: sec(e.durationUs), intensity: round(e.intensity), speed: e.speed, on_beat: e.beatReactive })),
-    stickers: pick(draft.stickers).map((s) => trim({ id: s.id, kind: s.kind, label: s.labelText, start: sec(s.startUs), duration: sec(s.durationUs), x: s.xPercent, y: s.yPercent, scale: s.scale, opacity: s.opacity, layer: s.layer, color: s.colorHex, path: full ? s.path : undefined, snap_open_at: s.snapOpenAtUs === undefined ? undefined : sec(s.snapOpenAtUs) })),
-    sounds: pick(draft.audioSegments).map((a) => ({ id: a.id, media: draft.materials.audios.find((m) => m.id === a.materialId)?.name, start: sec(a.targetRange.startUs), duration: sec(a.targetRange.durationUs), source_start: sec(a.sourceRange.startUs), volume: a.volume, fade_in: sec(a.fadeInUs), fade_out: sec(a.fadeOutUs) })),
+    effects: pick(draft.effects).map((e) => ({ id: e.id, kind: e.kind, start: sec(e.startUs), duration: sec(e.durationUs), intensity: round(e.intensity), speed: e.speed, on_beat: e.beatReactive, before_colors: e.underGrade || undefined, ...(e.strength && { strength: e.strength.map((k) => ({ at: sec(k.atUs), value: round(k.value) })) }) })),
+    stickers: pick(draft.stickers).map((s) => trim({ id: s.id, kind: s.kind, label: s.labelText, start: sec(s.startUs), duration: sec(s.durationUs), x: s.xPercent, y: s.yPercent, scale: s.scale, opacity: s.opacity, layer: s.layer, in_scene: s.inScene, media: s.materialId, color: s.colorHex, path: full ? s.path : undefined, snap_open_at: s.snapOpenAtUs === undefined ? undefined : sec(s.snapOpenAtUs) })),
+    sounds: pick(draft.audioSegments).map((a) => ({ id: a.id, media: draft.materials.audios.find((m) => m.id === a.materialId)?.name, start: sec(a.targetRange.startUs), duration: sec(a.targetRange.durationUs), source_start: sec(a.sourceRange.startUs), speed: a.speed === 1 ? undefined : a.speed, volume: a.volume, fade_in: sec(a.fadeInUs), fade_out: sec(a.fadeOutUs) })),
   };
   if (ids) return items;
   const { lutId, lutIntensity, ...grade } = draft.colorGrade;
@@ -665,10 +763,13 @@ export function describeBeats(draft: DraftDocument, media?: string) {
 
 const LIGHT_FX = {
   "wall-star:<deg>": "hollow star painted on the wall under it, keeping the wall's texture and shadows. Use layer behind-subject and a path that follows the wall; scale 1 = 100 px radius at 720p",
-  "dust:<seed>": "glowing dust at three depths", line: "light trail that draws itself across the frame",
+  "dust:<seed>:<size>:<mix>": "glowing dust at three depths; size 0.5 = fine specks, scale = how many. mix 1 = small ones and big soft ones, 0.2 = all about the same size, like sparks in the air. Takes a color", line: "light trail that draws itself across the frame",
   "swoosh:<from>:<to>:<rx>:<ry>": "crescent of light round an ellipse (degrees, px at 720p)", burst: "star streaks flying out of the centre",
   halftone: "dot screen that dissolves after a cut", "eye-streak": "thin horizontal lens streak", "prism-orb": "soft white ball with a rainbow rim",
-  bars: "letterbox. scale 1 = 2.6 % of the frame height; animate it with path, where scale 0 = open", "edge-line": "glowing line that opens along the top and bottom edge of the frame, then fades; takes color", "plate:<w>:<h>:<deg>": "glowing white slab, one or two frames before a word lands (px at 720p)",
+  bars: "letterbox. scale 1 = 2.6 % of the frame height; animate it with path, where scale 0 = open and bend curves it with a lens hit",
+  "warp:<seed>:<size>:<soft>": "stars rushing past the camera out of x, y. In path, scale is the distance flown: 0 to 1 passes every star once, and the streaks grow with the speed. soft 0 to 2 puts the near ones out of focus; takes color",
+ "edge-line": "glowing line that opens along the top and bottom edge of the frame, then fades; takes color", "plate:<w>:<h>:<deg>:<glow>": "glowing white slab, one or two frames before a word lands (px at 720p; glow 0 = clean edges)",
+  "glow:<radius>": "soft light around x, y that falls off with the radius (px at 720p), for a glowing eye, a lamp or a glint; takes color, follows path",
   "title-glow:<off>": "black card with a soft teal light behind a title", night: "deep navy blacks; use layer behind-subject",
 };
 

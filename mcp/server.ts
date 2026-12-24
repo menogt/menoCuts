@@ -8,8 +8,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import type { DraftDocument } from "../src/engine/types";
-import { Editor, type SavedProject } from "./editor";
+import { readProjectFile } from "../src/engine/projectFile";
+import { Editor } from "./editor";
 import { findCuts, frames, localFile, videoLength } from "./footage";
+import { findMedia, placeFor, placeOf } from "./project";
 import {
   clipSchema, deleteItems, describeBeats, describeMedia, describeProject, EditError, effectSchema, finish, gradeSchema,
   listOptions, onFrame, OPTION_KINDS, setClips, setOverlays, setSounds, setTexts, soundSchema, stickerSchema, textSchema, warnings,
@@ -29,20 +31,29 @@ Good to know:
 - Slow footage with speed_keys: fast into the beat, slow on the pose, fast out. To hold the first or last frame of a shot, give that stretch a rate of 0.02 instead of running past the cut.
 - Dense keyframes copied from a reference need keyframe_flow "spline".
 - A cutout needs a matte: pass a matte video, or call make_cutouts (slow, seconds to minutes per clip).
-- A flash or blur on a cut is a short transition (flash-cut, bokeh-defocus, whip-pan...). For the usual AMV hit, put hit-flash and hit-blur (0.1 to 0.3 s) on the cut or beat and end a rush-blur on the next cut, all in set_overlays.
-- Cuts that hit hard are camera moves, not only effects. Give both clips mirror_edges and motion_blur (about 0.5 to 1) and dense keyframes: the old shot zooms or swings away in its last 2 or 3 frames, the new one lands rotated 10 to 30 degrees, zoomed in and with bend around -0.4, and is upright and sharp by its 4th frame. Add warp-rush into the cut and warp-hit after it for turbulence. Vary direction and strength; leave quiet cuts quiet.
+- A flash or blur on a cut is a short transition (flash-cut, bokeh-defocus, whip-pan...). For the usual AMV hit, put hit-flash and hit-blur (0.1 to 0.3 s) on the cut or beat and end a rush-blur on the next cut, all in set_overlays. An effect with \`strength\` points rises, falls or pulses as you draw it.
+- Cuts that hit hard are camera moves, not only effects. Give both clips mirror_edges and motion_blur (about 0.5 to 1) and dense keyframes: the old shot zooms or swings away in its last 2 or 3 frames, the new one lands rotated 10 to 30 degrees, zoomed in and with bend around -0.4, and is upright and sharp by its 4th frame. A stretch of 0.05 to 0.08 and a bow of about 0.15 on the first keys, back to 0 over 8 to 10 frames, make the hit elastic. Add warp-rush into the cut and warp-hit after it for turbulence. Vary direction and strength; leave quiet cuts quiet.
 - One-frame glitches sell a hard cut: cold-flash on the last frame before it, frame-smear on the first frames after it; for a big accent frame-tear, then frame-invert, one frame each (0.03 s).
 - Matching a reference's colour exactly: fit a .cube table from matching frames, add it with import_media and name it in lut (lut_strength 1).
+- Many edits have a second look for the hit: the first frame after a cut is darker, harder or washed with light and settles within 2 to 8 frames. Give the clip lut_keys, the hit table at 0 and its normal one at 0.1 to 0.3 s.
 - Colour bursts: ink-reveal on a hit lets colour explode out of a grey picture, ink-close takes it away before the cut, heat-reveal brings it back in the bright areas first. blood-rush pours red through bright skin.
 - Titles and subtitles of a film scene: pop-letters lines with the look cinema and a serif font, about 30 px, typed in time with the voice. ice is a cold condensed title that can stand behind the character.
+- Words that hit with the voice or a drum: pop-letters lines with the look slam and a condensed font, one line per word, each starting on its hit. Let words come from different directions ([1.8, 1], [0.8, 2.2], [1, 0.5]), leave out one single frame right after the hit, and make the key word red and larger.
+- A character can land on the old shot before the cut: put the next clip on V2 for its last 3 to 8 frames with a cutout on a transparent background, its own lut, motion_blur and the pose the shot starts with, and let luma fall from 1 to 0 so the light on its edges comes first. V1 keeps its own camera and blur underneath.
+- A title on the wall: text with in_scene and behind_subject on a clip with a cutout on its original background. It moves with the shot, so nothing has to be tracked. For solid letters use the look wall3d and read the four corners of the word off a frame; give every letter its own corners when the wall is curved, and its own face colours to let a light wander over the word.
+- Smooth shakes: few keys, one curve per move, keyframe_flow "spline". Keys every 1 to 2 frames only in the first 4 frames after a cut, then every 4 to 10. A key on every frame copies measuring errors and looks jittery.
+- Footage with its own black bars: crop them away on every clip. mirror_edges then mirrors the picture, not the bars.
+- Something that flies in front of everything, bars included, or a logo: a picture sticker with a path.
 - Split screen: give each clip a window (four corners, slanted if you like), one on V1 and one on V2, with mirror_edges and their own keyframes.
 - Soft dissolves: blur keyframes that rise at the end of one clip and fall at the start of the next, with a cross-dissolve on the cut.
 - An animated letterbox is a light-fx sticker "bars" with a path: scale 1 = 2.6 % of the frame height, 0 = open.
 - For a title with weight use the look metal3d or emblem3d (solid 3D letters). Add a bold font file with import_media and name it in font.
-- Clip colour cannot be animated. For a colour change inside a shot, split the clip and give each part its own grade.
+- Colour tables can fade inside a clip (lut_keys), its grade sliders cannot: for those, split the clip and give each part its own grade.
+- An old tape or film look sits in the footage, not on top of it: tape-bleed with before_colors, and the colour table fitted with it. before_colors works for every effect in set_overlays.
 - Your own ids ("s01") make a long edit easier to change later.
 - Check a transition by viewing frames just before, on and just after the cut.
-- save_project often; cutouts made by make_cutouts are not stored in the file.`;
+- save_project often; cutouts made by make_cutouts are not stored in the file.
+- A person's project file opens with open_project. If media is missing, pass media_folder.`;
 
 const isFontFile = (file: string) => /\.(otf|ttf|woff2?)$/i.test(file);
 const editor = new Editor();
@@ -147,12 +158,19 @@ tool("import_media", "Import video, image, audio, font (.otf, .ttf, .woff2) and 
     const files = paths.map(localFile);
     const fonts: string[] = [];
     const luts: string[] = [];
+    const failed: string[] = [];
     for (const file of files) {
-      if (isFontFile(file)) fonts.push(await editor.importFont(file));
-      else if (/\.cube$/i.test(file)) luts.push(await editor.importLut(file));
-      else await editor.importFile(file);
+      try {
+        if (isFontFile(file)) fonts.push(await editor.importFont(file));
+        else if (/\.cube$/i.test(file)) luts.push(await editor.importLut(file));
+        else await editor.importFile(file);
+      } catch (err) {
+        if (!(err instanceof EditError)) throw err;
+        failed.push(`${path.basename(file)}: ${err.message}`);
+      }
     }
-    return [text({ media: describeMedia(await editor.draft()), ...(fonts.length ? { fonts_added: fonts } : {}), ...(luts.length ? { luts_added: luts } : {}) })];
+    if (failed.length === files.length) throw new EditError(failed.join(" | "));
+    return [text({ media: describeMedia(await editor.draft()), ...(fonts.length ? { fonts_added: fonts } : {}), ...(luts.length ? { luts_added: luts } : {}), ...(failed.length ? { not_imported: failed } : {}) })];
   });
 
 tool("get_beats", "Beats, downbeats, tempo and loudness of a song.",
@@ -225,7 +243,7 @@ const replaceAll = z.boolean().optional().describe("true: whatever is not in thi
 tool("set_clips", "Add or change video clips. Clips on one track may not overlap. The whole call is rejected if any clip is wrong.",
   { clips: z.array(clipSchema).min(1).max(200), replace_all: replaceAll },
   async ({ clips, replace_all = false }) => {
-    await knownLuts(clips.map((c) => c.lut));
+    await knownLuts(clips.flatMap((c) => [c.lut, ...(c.lut_keys ?? []).map((k) => k.lut)]));
     const before = await editor.draft();
     const after = await editor.change((d) => setClips(d, clips, replace_all), `Agent: set ${clips.length} clip(s)`);
     return report(after, `${clips.length} clip(s) set`, newIds(before.videoSegments, after.videoSegments));
@@ -332,8 +350,8 @@ tool("export_video", "Export the finished MP4, then use wait_for_job. Takes from
     const file = outputFile(target, ".mp4", overwrite);
     if (!(await editor.draft()).durationUs) throw new EditError("The timeline is empty");
     startJob("Export", async (state) => {
-      await editor.export(file, resolution, fps, state);
-      return `Saved ${file} (${(await videoLength(file)).toFixed(2)} s)`;
+      const missing = await editor.export(file, resolution, fps, state);
+      return `Saved ${file} (${(await videoLength(file)).toFixed(2)} s)${missing ? `. ${missing}` : ""}`;
     });
     return [text("Started. Call wait_for_job")];
   });
@@ -350,29 +368,44 @@ tool("wait_for_job", "Wait for an export or cutouts. Returns the result, or the 
     return [text(current.state === "done" ? current.result : `${current.name} is still running: ${current.progress.replace(/\.+$/, "")}. Call wait_for_job again`)];
   }, { readOnly: true, duringJob: true });
 
-tool("save_project", "Save the timeline to a .json file. It points at the media files, so keep those where they are.",
-  { path: z.string().describe("Full path ending in .json"), overwrite: z.boolean().optional() },
-  async ({ path: target, overwrite = false }) => {
+tool("save_project", "Save the whole edit to a project file. A person can open the same file in the editor (project name > Open file). Media stays outside: keep the files, or put them beside the project file and move the folder as one.",
+  {
+    path: z.string().describe("Full path ending in .json"),
+    overwrite: z.boolean().optional(),
+    share: z.boolean().optional().describe("Leave out where files are on this computer. For passing the project on; media is then found by name and content"),
+  },
+  async ({ path: target, overwrite = false, share = false }) => {
     const file = outputFile(target, ".json", overwrite);
-    const saved = await editor.save();
-    const clean = { ...saved, draft: { ...saved.draft, materials: { videos: [], audios: [] } } };
-    writeFileSync(file, JSON.stringify(clean, null, 1));
-    const unknown = describeMedia(saved.draft).filter((m) => !saved.files[m.id]);
-    return [text({ saved: file, ...(unknown.length ? { check: [`Not imported by an agent, so not saved: ${unknown.map((m) => m.name).join(", ")}`] } : {}) })];
+    const project = await editor.save();
+    const place = (m: { path?: string }) => ({ ...m, path: m.path && !share ? placeFor(m.path, file) : undefined });
+    writeFileSync(file, JSON.stringify({ ...project, media: project.media.map(place), fonts: project.fonts.map(place) } as typeof project, null, 1));
+    const unknown = project.media.filter((m) => !m.path && !m.data);
+    return [text({ saved: file, ...(unknown.length && !share ? { check: [`Not imported by an agent, so put these beside the project file: ${unknown.map((m) => m.file).join(", ")}`] } : {}) })];
   });
 
-tool("open_project", "Open a file made by save_project. Replaces the current timeline; undo brings it back.",
-  { path: z.string() },
-  async ({ path: target }) => {
-    let saved: SavedProject;
+tool("open_project", "Open a project file made by save_project or saved by a person in the editor. It replaces the open project and cannot be undone, so save_project first if that one matters.",
+  {
+    path: z.string(),
+    media_folder: z.string().optional().describe("Also look here for media that is not where it was. The project file's own folder is always searched"),
+  },
+  async ({ path: target, media_folder }) => {
+    const file = localFile(target);
+    let read: ReturnType<typeof readProjectFile>;
     try {
-      saved = JSON.parse(readFileSync(localFile(target), "utf8"));
+      read = readProjectFile(readFileSync(file, "utf8"));
     } catch (err) {
-      throw err instanceof EditError ? err : new EditError("That file is not a menoCuts agent project");
+      throw new EditError(err instanceof Error ? err.message : "That file is not a menoCuts project");
     }
-    if (saved?.format !== "menocuts-agent-project" || saved.version !== 1) throw new EditError("That file is not a menoCuts agent project");
-    const notes = await editor.restore(saved);
-    return [text({ opened: saved.draft.name, ...(notes.length ? { check: notes } : {}) })];
+    const { project, notes } = read;
+    const found = await findMedia(project, file, media_folder && localFile(media_folder));
+    const local = <T extends { path?: string }>(list: T[], fits: (file: string) => boolean) =>
+      list.map((item) => ({ ...item, path: [placeOf(item.path, file)].find((p) => p && fits(p)) ?? undefined }));
+    const more = await editor.show(
+      { ...project, fonts: local(project.fonts, isFontFile), luts: local(project.luts, (f) => /\.cube$/i.test(f)) },
+      found.places
+    );
+    const check = [...notes, ...more, ...(found.changed.length ? [`Not the same file as when the project was saved, so look at its clips: ${found.changed.join(", ")}`] : [])];
+    return [text({ opened: project.draft.name, ...(check.length ? { check } : {}) })];
   });
 
 const stop = () => void editor.close().finally(() => process.exit(0));

@@ -10,6 +10,7 @@ import {
 import {
   US_PER_SEC,
   type ChromaKeyParams,
+  type ClipNest,
   type ColorGradeParams,
   type ColorWheelsParams,
   type EffectInstance,
@@ -72,6 +73,7 @@ const TRANSITION_CODE: Record<TransitionKind, number> = {
   "mask-foreground-wipe": 36,
   "silk-leak": 37,
   "light-streaks": 38,
+  "mask-iris-close": 39,
 };
 
 const EFFECT_CODE: Record<EffectKind, number> = {
@@ -129,7 +131,18 @@ const EFFECT_CODE: Record<EffectKind, number> = {
   "fade-black": 51,
   "whip-out": 52,
   "blood-rush": 53,
+  "channel-slip": 54,
+  "edge-blur": 55,
+  "row-shred": 56,
+  "dot-lattice": 57,
+  "tape-bleed": 58,
 };
+
+/** The colours of one picture. While one colour table fades into another it also names that one and how far it has come in */
+export interface FrameGrade extends ColorGradeParams {
+  nextLutId?: string;
+  lutMix?: number;
+}
 
 export interface RenderFrameInput {
   toSource: TexImageSource;
@@ -138,7 +151,7 @@ export interface RenderFrameInput {
   transitionProgress: number; // 0..1
   timeSec: number;
   beatPulse: number; // 0..1
-  colorGrade: ColorGradeParams;
+  colorGrade: FrameGrade;
   colorWheels: ColorWheelsParams;
   hsl: HslParams;
   chromaKey: ChromaKeyParams;
@@ -154,17 +167,56 @@ export interface RenderFrameInput {
   fromRigTransform?: [number, number, number, number];
   fromRigAnchor?: [number, number];
   fromMotionVel?: [number, number, number, number];
-  /** Where the clip's own camera stands when the shutter closes, and its lens bend at open and close */
+  /** Where the clip's own camera stands when the shutter closes, and the shape of its lens at open and close */
   shutter?: CameraShutter;
   fromShutter?: CameraShutter;
   transitionParams?: TransitionParams;
+  /** Black outside the picture instead of its mirror image */
+  open?: boolean;
+  fromOpen?: boolean;
+  /** The V2 clip with its own camera, blur and colours, over the graded V1 picture and under the effects */
+  layer?: FrameLayer;
 }
+
+export interface FrameLayer {
+  /** Transparent where nothing covers V1 */
+  source: TexImageSource;
+  transform: [number, number, number, number];
+  shutter: CameraShutter;
+  mirror: boolean;
+  /** Only what is brighter than this shows, 0 = everything */
+  luma: number;
+  /** How wide the edge between shown and hidden is */
+  lumaSoft: number;
+  nest?: ClipNest;
+  colorGrade: FrameGrade;
+}
+
+export type Warp = [stretch: number, bow: number, bowX: number];
 
 export interface CameraShutter {
   transform: [number, number, number, number];
   bend: [number, number];
+  /** Stretch, arc and arc on its side at open and close */
+  warp?: [Warp, Warp];
   /** Defocus radius as a fraction of the frame height */
   defocus?: number;
+}
+
+/** Every copy of a nested picture, nearest first: its size against the clip's own pose and its turn in radians */
+export function nestCopies(nest: ClipNest, scale: number): Array<{ size: number; turn: number }> {
+  const step = ((nest.turnDeg ?? 0) * Math.PI) / 180;
+  if (!nest.depths) return Array.from({ length: Math.max(1, Math.round(nest.copies)) }, (_, i) => ({ size: nest.ratio ** i, turn: i * step }));
+  // Twice as far away is half as big. A copy the camera has passed is gone
+  return nest.depths.flatMap((depth, i) => (1 + depth * scale > 0.02 ? [{ size: 1 / (1 + depth * scale), turn: i * step }] : []));
+}
+
+/** Straight lines between the points, held before the first and after the last */
+export function strengthAt(points: Array<{ atUs: number; value: number }>, us: number): number {
+  const next = points.findIndex((p) => p.atUs >= us);
+  if (next <= 0) return (next ? points[points.length - 1] : points[0])?.value ?? 1;
+  const [a, b] = [points[next - 1], points[next]];
+  return a.value + ((b.value - a.value) * (us - a.atUs)) / Math.max(1, b.atUs - a.atUs);
 }
 
 const PATH_POINTS = 64;
@@ -270,11 +322,12 @@ interface ProgramEntry {
 function rigMatrix(
   rig: [number, number, number, number] | undefined,
   anchor: [number, number] | undefined,
-  aspect: number
+  aspect: number,
+  smallest = 0.22
 ): { m: [number, number, number, number]; b: [number, number] } {
   const [dx, dy, scale, rot] = rig ?? [0, 0, 1, 0];
   const [ax, ay] = anchor ?? [0.5, 0.5];
-  const s = Math.max(0.22, scale);
+  const s = Math.max(smallest, scale);
   const ca = Math.cos(-rot) / s;
   const sa = Math.sin(-rot) / s;
   const m: [number, number, number, number] = [ca, sa * aspect, -sa / aspect, ca];
@@ -308,6 +361,7 @@ export class PingPongCompositor {
 
   private texFrom!: WebGLTexture;
   private texTo!: WebGLTexture;
+  private texLayer!: WebGLTexture;
   private fbos!: [WebGLFramebuffer, WebGLFramebuffer];
   private fboTex!: [WebGLTexture, WebGLTexture];
   private fboWidth = 0;
@@ -348,6 +402,7 @@ export class PingPongCompositor {
 
     this.texFrom = create2DTexture(gl, gl.MIRRORED_REPEAT);
     this.texTo = create2DTexture(gl, gl.MIRRORED_REPEAT);
+    this.texLayer = create2DTexture(gl, gl.CLAMP_TO_EDGE);
 
     const fbo0 = gl.createFramebuffer();
     const fbo1 = gl.createFramebuffer();
@@ -558,7 +613,9 @@ export class PingPongCompositor {
     this.ensureSize(w, h);
     let complete = true;
 
+    const nowUs = input.timeSec * US_PER_SEC;
     const enabledFx = input.activeEffects
+      .map((fx) => (fx.strength ? { ...fx, intensity: fx.intensity * strengthAt(fx.strength, nowUs - fx.startUs) } : fx))
       .filter((fx) => fx.enabled && fx.intensity > 0.001)
       .sort((a, b) => a.zOrder - b.zOrder);
 
@@ -599,35 +656,51 @@ export class PingPongCompositor {
     }
 
     const aspect = w / Math.max(1, h);
-    const to = rigMatrix(input.rigTransform, input.rigAnchor, aspect);
-    const from = rigMatrix(input.fromRigTransform, input.fromRigAnchor, aspect);
-    const drawPlain = (side: "from" | "to") => {
-      const rig = side === "from" ? from : to;
-      const anchor = (side === "from" ? input.fromRigAnchor : input.rigAnchor) ?? [0.5, 0.5];
-      const mv = (side === "from" ? input.fromMotionVel : input.motionVel) ?? [0, 0, 0, 0];
+    // Keyframes may shrink a picture to almost nothing, the ready-made rigs stop earlier
+    const to = rigMatrix(input.rigTransform, input.rigAnchor, aspect, input.shutter ? 0.02 : undefined);
+    const from = rigMatrix(input.fromRigTransform, input.fromRigAnchor, aspect, input.fromShutter ? 0.02 : undefined);
+    const drawPlain = (side: "from" | "to" | "layer") => {
+      const layer = side === "layer" ? input.layer : undefined;
+      const rig = layer ? rigMatrix(layer.transform, undefined, aspect, 0.02) : side === "from" ? from : to;
+      const anchor = (layer ? undefined : side === "from" ? input.fromRigAnchor : input.rigAnchor) ?? [0.5, 0.5];
+      const mv = (layer ? undefined : side === "from" ? input.fromMotionVel : input.motionVel) ?? [0, 0, 0, 0];
       gl.useProgram(plain.prog);
-      gl.uniform1i(this.loc(plain, "u_tex"), side === "from" ? 0 : 1);
+      gl.uniform1i(this.loc(plain, "u_tex"), side === "to" ? 1 : 0);
+      gl.uniform1i(this.loc(plain, "u_open"), (layer ? !layer.mirror : side === "from" ? input.fromOpen : input.open) ? 1 : 0);
+      gl.uniform2f(this.loc(plain, "u_luma"), layer?.luma ?? 0, layer?.lumaSoft ?? 0.55);
+      const nest = layer?.nest;
+      const copies = nest ? nestCopies(nest, (layer.transform[2] + layer.shutter.transform[2]) / 2) : [{ size: 1, turn: 0 }];
+      gl.uniform1i(this.loc(plain, "u_copies"), copies.length);
+      gl.uniform2f(this.loc(plain, "u_nest"), nest?.x ?? 0.5, nest?.y ?? 0.5);
+      if (copies.length) gl.uniform3fv(this.loc(plain, "u_copy[0]"), copies.flatMap(({ size, turn }) => [size, Math.cos(turn), Math.sin(turn)]));
       gl.uniformMatrix2fv(this.loc(plain, "u_m"), false, rig.m);
       gl.uniform2f(this.loc(plain, "u_b"), rig.b[0], rig.b[1]);
       gl.uniform2f(this.loc(plain, "u_anchor"), anchor[0], anchor[1]);
       gl.uniform4f(this.loc(plain, "u_motionVel"), mv[0], mv[1], mv[2], mv[3]);
-      const shutter = side === "from" ? input.fromShutter : input.shutter;
-      const close = shutter ? rigMatrix(shutter.transform, undefined, aspect) : rig;
+      const shutter = layer ? layer.shutter : side === "from" ? input.fromShutter : input.shutter;
+      const close = shutter ? rigMatrix(shutter.transform, undefined, aspect, 0.02) : rig;
       gl.uniform1i(this.loc(plain, "u_shutter"), shutter ? 1 : 0);
       gl.uniformMatrix2fv(this.loc(plain, "u_m2"), false, close.m);
       gl.uniform2f(this.loc(plain, "u_b2"), close.b[0], close.b[1]);
       gl.uniform2f(this.loc(plain, "u_bend"), shutter?.bend[0] ?? 0, shutter?.bend[1] ?? 0);
+      gl.uniform3f(this.loc(plain, "u_warp"), ...(shutter?.warp?.[0] ?? ([0, 0, 0] as const)));
+      gl.uniform3f(this.loc(plain, "u_warp2"), ...(shutter?.warp?.[1] ?? ([0, 0, 0] as const)));
       gl.uniform2f(this.loc(plain, "u_frame"), w, h);
       const soft = (shutter?.defocus ?? 0) * h;
       gl.uniform1f(this.loc(plain, "u_defocus"), soft);
-      if (soft > 2) {
-        // Wide blurs read a smaller copy of the picture, so few samples still look smooth
-        gl.activeTexture(side === "from" ? gl.TEXTURE0 : gl.TEXTURE1);
+      const way = shutter ? Math.max(...[[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => {
+        const at = (r: typeof rig, i: 0 | 1) => r.m[i] * x + r.m[i + 2] * y + r.b[i];
+        return Math.hypot((at(close, 0) - at(rig, 0)) * w, (at(close, 1) - at(rig, 1)) * h);
+      })) : 0;
+      const small = soft > 0.6 || copies.length > 1 || way > 64;
+      if (small) {
+        // Wide blurs, long streaks and nested copies read a smaller copy of the picture, so few samples still look smooth
+        gl.activeTexture(side === "to" ? gl.TEXTURE1 : gl.TEXTURE0);
         gl.generateMipmap(gl.TEXTURE_2D);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      if (soft > 2) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      if (small) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     };
     const mixPlain = (side: "from" | "to", alpha: number) => {
       gl.enable(gl.BLEND);
@@ -688,40 +761,101 @@ export class PingPongCompositor {
 
     if (!grade) return false;
 
+    const runEffect = ({ fx, program }: (typeof passes)[number], from: WebGLTexture | null, into: WebGLFramebuffer | null) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, into);
+      gl.useProgram(program.prog);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, from);
+      gl.uniform1i(this.loc(program, "u_inputTex"), 0);
+      gl.uniform1f(this.loc(program, "u_intensity"), fx.intensity);
+      gl.uniform1f(this.loc(program, "u_speed"), fx.speed);
+      gl.uniform1f(this.loc(program, "u_time"), input.timeSec);
+      gl.uniform1f(this.loc(program, "u_beatPulse"), fx.beatReactive ? input.beatPulse : 0);
+      gl.uniform2f(this.loc(program, "u_resolution"), w, h);
+      gl.uniform1i(this.loc(program, "u_beatReactive"), fx.beatReactive ? 1 : 0);
+      gl.uniform1f(
+        this.loc(program, "u_fxPhase"),
+        fx.strength && fx.kind === "fade-black" ? 1 : Math.max(0, Math.min(1, (nowUs - fx.startUs) / Math.max(1, fx.durationUs)))
+      );
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    // Effects under the colours work on V1's picture first, back and forth between the two buffers
+    let at = 0;
+    for (const pass of passes.filter((p) => p.fx.underGrade)) {
+      runEffect(pass, this.fboTex[at], this.fbos[1 - at]);
+      at = 1 - at;
+    }
+    const over = passes.filter((p) => !p.fx.underGrade);
+
     // PASS 1: Unified Color Grade + 3D LUT + Wheels + 8-Band HSL + Grain + ChromaKey
-    const writeGradeToScreen = passes.length === 0;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, writeGradeToScreen ? null : this.fbos[1]);
-    gl.useProgram(grade.prog);
+    const graded = over.length === 0 ? null : this.fbos[1 - at];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, graded);
+    this.drawGrade(grade, input, input.colorGrade, false, this.fboTex[at]);
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.fboTex[0]);
-    gl.uniform1i(this.loc(grade, "u_inputTex"), 0);
-
-    const lutTex =
-      this.lutTextures.get(input.colorGrade.lutId) ?? this.lutTextures.get("none") ?? null;
-    if (lutTex) {
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_3D, lutTex);
-      gl.uniform1i(this.loc(grade, "u_lutTex"), 1);
+    if (input.layer) {
+      // PASS 1b: the V2 clip through its own camera, then graded on top of V1
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.texLayer);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, input.layer.source);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbos[at]);
+      drawPlain("layer");
+      gl.bindFramebuffer(gl.FRAMEBUFFER, graded);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this.drawGrade(grade, input, input.layer.colorGrade, true, this.fboTex[at]);
+      gl.disable(gl.BLEND);
     }
 
-    const c = computeColorUniforms(input.colorGrade);
+    // PASS 2..N: the other effects, back and forth again, the last one onto the screen
+    over.forEach((pass, i) => {
+      at = 1 - at;
+      runEffect(pass, this.fboTex[at], i === over.length - 1 ? null : this.fbos[1 - at]);
+    });
+
+    // never let an export keep a frame drawn on a dead context
+    if (wait && gl.isContextLost()) throw new Error("WebGL context lost while rendering this frame.");
+    return complete;
+  }
+
+  /** Grade the picture in `from` into the bound target; a layer keeps its see-through parts */
+  private drawGrade(grade: ProgramEntry, input: RenderFrameInput, colorGrade: FrameGrade, layer: boolean, from: WebGLTexture | null): void {
+    const gl = this.gl;
+    gl.useProgram(grade.prog);
+    gl.uniform1i(this.loc(grade, "u_layer"), layer ? 1 : 0);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, from);
+    gl.uniform1i(this.loc(grade, "u_inputTex"), 0);
+
+    const table = (id: string) => this.lutTextures.get(id) ?? this.lutTextures.get("none") ?? null;
+    const { lutId, nextLutId = lutId, lutMix = 0 } = colorGrade;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_3D, table(lutId));
+    gl.uniform1i(this.loc(grade, "u_lutTex"), 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_3D, table(nextLutId));
+    gl.uniform1i(this.loc(grade, "u_lutNext"), 2);
+    gl.uniform1f(this.loc(grade, "u_lutMix"), lutMix);
+
+    const c = computeColorUniforms(colorGrade);
     gl.uniform3fv(this.loc(grade, "u_wbRowR"), c.wbRowR);
     gl.uniform3fv(this.loc(grade, "u_wbRowG"), c.wbRowG);
     gl.uniform3fv(this.loc(grade, "u_wbRowB"), c.wbRowB);
     gl.uniform1f(this.loc(grade, "u_brightnessExp"), c.brightnessExp);
     gl.uniform1f(this.loc(grade, "u_contrastGain"), c.contrastGain);
-    gl.uniform1f(this.loc(grade, "u_saturation"), input.colorGrade.saturation);
+    gl.uniform1f(this.loc(grade, "u_saturation"), colorGrade.saturation);
     gl.uniform1f(this.loc(grade, "u_shadowExp"), c.shadowExp);
     gl.uniform1f(this.loc(grade, "u_highlightExp"), c.highlightExp);
     gl.uniform1f(this.loc(grade, "u_bwSlope"), c.bwSlope);
     gl.uniform1f(this.loc(grade, "u_bwBias"), c.bwBias);
-    gl.uniform1f(this.loc(grade, "u_fade"), input.colorGrade.fade);
-    gl.uniform1f(this.loc(grade, "u_vignette"), input.colorGrade.vignette);
-    gl.uniform1f(this.loc(grade, "u_grain"), input.colorGrade.grain);
+    gl.uniform1f(this.loc(grade, "u_fade"), colorGrade.fade);
+    gl.uniform1f(this.loc(grade, "u_vignette"), colorGrade.vignette);
+    gl.uniform1f(this.loc(grade, "u_grain"), colorGrade.grain);
     gl.uniform1f(
       this.loc(grade, "u_lutIntensity"),
-      input.colorGrade.lutId === "none" ? 0 : input.colorGrade.lutIntensity
+      lutId === "none" && nextLutId === "none" ? 0 : colorGrade.lutIntensity
     );
     gl.uniform1f(this.loc(grade, "u_time"), input.timeSec);
 
@@ -765,38 +899,6 @@ export class PingPongCompositor {
     );
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-    if (!writeGradeToScreen) {
-      // PASS 2..N: Ping-Pong EffectPackage Chain
-      let readIdx = 1;
-      for (let i = 0; i < passes.length; i++) {
-        const { fx, program } = passes[i];
-        const writeIdx = 1 - readIdx;
-
-        gl.bindFramebuffer(gl.FRAMEBUFFER, i === passes.length - 1 ? null : this.fbos[writeIdx]);
-        gl.useProgram(program.prog);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, this.fboTex[readIdx]);
-        gl.uniform1i(this.loc(program, "u_inputTex"), 0);
-        gl.uniform1f(this.loc(program, "u_intensity"), fx.intensity);
-        gl.uniform1f(this.loc(program, "u_speed"), fx.speed);
-        gl.uniform1f(this.loc(program, "u_time"), input.timeSec);
-        gl.uniform1f(this.loc(program, "u_beatPulse"), fx.beatReactive ? input.beatPulse : 0);
-        gl.uniform2f(this.loc(program, "u_resolution"), w, h);
-        gl.uniform1i(this.loc(program, "u_beatReactive"), fx.beatReactive ? 1 : 0);
-        gl.uniform1f(
-          this.loc(program, "u_fxPhase"),
-          Math.max(0, Math.min(1, (input.timeSec * US_PER_SEC - fx.startUs) / Math.max(1, fx.durationUs)))
-        );
-
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        readIdx = writeIdx;
-      }
-    }
-
-    // never let an export keep a frame drawn on a dead context
-    if (wait && gl.isContextLost()) throw new Error("WebGL context lost while rendering this frame.");
-    return complete;
   }
 
   public dispose(): void {
@@ -809,6 +911,7 @@ export class PingPongCompositor {
     this.programs.clear();
     gl.deleteTexture(this.texFrom);
     gl.deleteTexture(this.texTo);
+    gl.deleteTexture(this.texLayer);
     this.fboTex.forEach((t) => gl.deleteTexture(t));
     this.fbos.forEach((f) => gl.deleteFramebuffer(f));
     this.lutTextures.forEach((t) => gl.deleteTexture(t));

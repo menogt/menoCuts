@@ -18,6 +18,7 @@ import {
 } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
+import { mayLeave, takeProjectFile } from "./projectStore";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
 
@@ -347,8 +348,10 @@ export function TimelinePanel() {
       appendVideoToTimeline(matId, 0);
       return;
     }
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      void importMediaFiles(e.dataTransfer.files, { autoAddToTimeline: true });
+    if (e.dataTransfer.files.length > 0 && !takeProjectFile(e.dataTransfer.files)) {
+      void importMediaFiles(e.dataTransfer.files, { autoAddToTimeline: true }).then(({ errors }) => {
+        if (errors.length) useEditorStore.getState().setStatusNotice(errors.join(" | "));
+      });
     }
   };
 
@@ -834,7 +837,7 @@ export function TimelinePanel() {
             <span className="hidden sm:inline text-hairline">|</span>
             <button
               type="button"
-              onClick={triggerLoadDemoProject}
+              onClick={() => mayLeave() && triggerLoadDemoProject()}
               className="px-3 py-1 rounded border border-hairline bg-elevated text-xs text-ink hover:border-red-brand transition-colors"
             >
               Load Demo Clips

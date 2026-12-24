@@ -3,17 +3,19 @@
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
 import { parseCubeLut } from "@/engine/colorMath";
 import { addedFonts, addFont } from "@/engine/fonts";
+import { readProjectFile, type ProjectFile } from "@/engine/projectFile";
 import { US_PER_SEC, type DraftDocument } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { importMediaFiles } from "./fileImporter";
 import { mediaRuntime } from "./mediaRuntime";
+import { currentProjectFile, presentProjectFile, useProjects } from "./projectStore";
 
 /**
  * What the menoCuts MCP server (see mcp/) needs from the page. It works on the open project,
  * so every agent edit shows up in the editor and in its undo history.
  */
 export interface AgentBridge {
-  version: 1;
+  version: 2;
   /** Text shown while a cutout is being made */
   progress: string;
   getDraft: () => DraftDocument;
@@ -29,10 +31,14 @@ export interface AgentBridge {
   luts: () => string[];
   makeCutout: (segmentId: string) => Promise<string>;
   hasGeneratedMatte: (id: string) => boolean;
+  /** The whole edit; the MCP server adds where the files are */
+  saveProject: () => Promise<ProjectFile>;
+  /** Replaces the open project. `order` says which of the files belongs to which media item */
+  openProject: (project: ProjectFile, files: FileList, order: Record<string, number>) => Promise<string[]>;
 }
 
 const bridge: AgentBridge = {
-  version: 1,
+  version: 2,
   progress: "",
   getDraft: () => useEditorStore.getState().draft,
 
@@ -109,6 +115,23 @@ const bridge: AgentBridge = {
   },
 
   hasGeneratedMatte: (id) => mediaRuntime.isGeneratedMatte(id),
+
+  saveProject: currentProjectFile,
+
+  openProject: async (content, files, order) => {
+    const { project, notes } = readProjectFile(content);
+    const { cutouts, fonts, tables } = await presentProjectFile(project, async (m) => (m.id in order ? files[order[m.id]] : undefined));
+    const { missing } = useProjects.getState();
+    useEditorStore.getState().setStatusNotice(`Agent opened "${project.draft.name}"`);
+    return [
+      ...notes,
+      ...(missing.length ? [`Not found or not readable, their clips stay empty: ${missing.map((m) => m.file).join(", ")}`] : []),
+      ...(project.draft.captionsEnabled === false ? ["All texts are switched off in this project (the CC button in the editor), so none of them shows"] : []),
+      ...(cutouts.length ? [`These clips need make_cutouts again: ${cutouts.join(", ")}`] : []),
+      ...(fonts.length ? [`Import these fonts, until then their titles use the standard one: ${fonts.join(", ")}`] : []),
+      ...(tables.length ? [`Import the .cube files of these colour tables, until then the colours are not right: ${tables.join(", ")}`] : []),
+    ];
+  },
 };
 
 /** Only on this computer, or in a browser the MCP server opened */

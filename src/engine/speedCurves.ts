@@ -17,12 +17,11 @@ const LINEAR: Ease = [0, 0, 1, 1];
 const SMOOTH: Ease = [0.4, 0, 0.6, 1];
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-/** CSS-style cubic-bezier easing: solve x(s) = t by bisection, return y(s). */
-export function cubicBezierEase(e: Ease, t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  const axis = (a: number, b: number, s: number) =>
-    3 * a * s * (1 - s) * (1 - s) + 3 * b * s * s * (1 - s) + s * s * s;
+const axis = (a: number, b: number, s: number) =>
+  3 * a * s * (1 - s) * (1 - s) + 3 * b * s * s * (1 - s) + s * s * s;
+
+/** The place s on the curve where x(s) = t, by bisection */
+function placeOnEase(e: Ease, t: number): number {
   let lo = 0;
   let hi = 1;
   for (let i = 0; i < 24; i++) {
@@ -30,7 +29,14 @@ export function cubicBezierEase(e: Ease, t: number): number {
     if (axis(e[0], e[2], mid) < t) lo = mid;
     else hi = mid;
   }
-  return axis(e[1], e[3], (lo + hi) / 2);
+  return (lo + hi) / 2;
+}
+
+/** CSS-style cubic-bezier easing: solve x(s) = t, return y(s). */
+export function cubicBezierEase(e: Ease, t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return axis(e[1], e[3], placeOnEase(e, t));
 }
 
 /** Editable key lists behind each preset. Twixtor's 0.4 knee keeps its mean rate at ~1, so 4.3x and 0.08x are the real speeds. */
@@ -139,6 +145,43 @@ export function sampleSpeedGraph(keys: SpeedGraphKey[], u: number): { w: number;
   return {
     w: table.progress[i] + (table.progress[i + 1] - table.progress[i]) * f,
     rate: table.rate[i] + (table.rate[i + 1] - table.rate[i]) * f,
+  };
+}
+
+/** The piece of an easing curve between two places s on it, as an easing of its own */
+function easePart(e: Ease, from: number, to: number): Ease {
+  const handles = (a: number, b: number) => {
+    const slope = (s: number) => a * (1 - s) * (1 - s) + 2 * (b - a) * s * (1 - s) + (1 - b) * s * s;
+    const stretch = (to - from) / Math.max(1e-9, axis(a, b, to) - axis(a, b, from));
+    return [slope(from) * stretch, 1 - slope(to) * stretch];
+  };
+  const [x, y] = [handles(e[0], e[2]), handles(e[1], e[3])];
+  return [x[0], y[0], x[1], y[1]];
+}
+
+/** A graph cut in two at `u` (0..1). Each part runs like the whole did there; `share` of the source lies before the cut */
+export function splitSpeedGraph(keys: SpeedGraphKey[], u: number): { before: SpeedGraphKey[]; after: SpeedGraphKey[]; share: number } {
+  const next = Math.max(1, keys.findIndex((k, i) => i === keys.length - 1 || u <= k.u));
+  const [a, b] = [keys[next - 1], keys[next]];
+  const ease = a.ease ?? SMOOTH;
+  const cut = placeOnEase(ease, clamp((u - a.u) / Math.max(1e-6, b.u - a.u), 0, 1));
+  // A piece of a strong S curve can need handles outside 0..1. With a key where the slope turns, they stay inside
+  const turns = [[ease[0], ease[2]], [ease[1], ease[3]]].map(([p, q]) => (2 * p - q) / (1 + 3 * (p - q))).sort((s, t) => s - t);
+  const places = (from: number, to: number) => {
+    const fits = easePart(ease, from, to).every((v) => v > -1e-6 && v < 1 + 1e-6);
+    return [from, ...(fits ? [] : turns.filter((s) => s > from && s < to)), to];
+  };
+  const keysAt = (stops: number[]) =>
+    stops.map((s, i): SpeedGraphKey => ({
+      u: s === cut ? u : a.u + (b.u - a.u) * axis(ease[0], ease[2], s),
+      rate: a.rate + (b.rate - a.rate) * axis(ease[1], ease[3], s),
+      ...(i < stops.length - 1 && { ease: easePart(ease, s, stops[i + 1]) }),
+    }));
+  const after = keysAt(places(cut, 1)).slice(0, -1).filter((k) => b.u - k.u > 1e-6);
+  return {
+    before: [...keys.slice(0, next - 1), ...keysAt(places(0, cut))].map((k) => ({ ...k, u: k.u / u })),
+    after: [...after, ...keys.slice(next)].map((k) => ({ ...k, u: (k.u - u) / (1 - u) })),
+    share: sampleSpeedGraph(keys, u).w,
   };
 }
 

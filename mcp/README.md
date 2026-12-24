@@ -68,11 +68,13 @@ Then ask for an edit, for example:
 - `make_cutouts` runs in the browser and is slow. The first use downloads a 44 MB model. Its results are not stored by `save_project`; a matte video is.
 - `MENOCUTS_HEADLESS=1` hides the window.
 - If Chrome's window is closed, the next call opens a new one and restores the edit.
+- `save_project` and the editor's own **Save file** write the same project file, so a person can open an agent's project (project name > Open file) and an agent a person's (`open_project`). Media files stay outside; colour tables and what was recorded or frozen in the app are inside. Media is looked for where it was, then beside the project file and in `media_folder`, by name and content, so renamed files are found too.
 
 ## Code
 
 - `server.ts`: tools and the guide agents receive
 - `timeline.ts`: the agent's format and its conversion to the editor's document
 - `editor.ts`: drives the Chrome window through `src/components/agentBridge.ts`
+- `project.ts`: finds a project's media on this computer (the file format is in `src/engine/projectFile.ts`)
 - `footage.ts`: ffmpeg
 - Test: `npm run mcp:test -- --out qc-out/mcp` with the app running

@@ -12,14 +12,25 @@ import {
   BUILT_IN_LUT_IDS, CAPTION_STYLES, EFFECT_KINDS, MASK_BG_MODES, MASK_KINDS, RIG_IN_PRESETS, RIG_OUT_PRESETS,
   SPEED_CURVES, STICKER_KINDS, TRANSITION_CATALOG, TRANSITION_KINDS,
 } from "@/engine/catalog";
-import { createBuiltInLuts } from "@/engine/colorMath";
-import { STICKER_CATALOG } from "@/engine/overlays";
+import { inPieces, MIN_PLAY_RATE, planClipSound, rateSteps, SOUND_RATE, stretchLength, stretchSound, stretchSteps, toSoundRate, type ClipSound } from "@/engine/clipSound";
+import { createBuiltInLuts, tablesAt } from "@/engine/colorMath";
+import { stickerPose } from "@/engine/lightFx";
+import { evaluateMaskPath } from "@/engine/masking";
+import { evaluateSegmentTransform, STICKER_CATALOG } from "@/engine/overlays";
+import { fromBase64, isMadeHere, matchMedia, mediaPrint, packLut, portableDraft, readProjectFile, toBase64, toProjectFile, unpackLut, usedMedia } from "@/engine/projectFile";
+import { slamScales } from "@/engine/slamText";
+import { effectFragSource } from "@/engine/shaders";
 import { evaluateSpeedCurve, sampleSpeedGraph, sanitizeSpeedGraph, SPEED_GRAPH_PRESETS } from "@/engine/speedCurves";
+import { nestCopies, strengthAt } from "@/engine/compositor";
+import { spline } from "@/engine/spline";
 import {
   createDefaultAudioSegment, createDefaultAudioSettings, createDefaultChromaKey, createDefaultColorGrade,
   createDefaultColorWheels, createDefaultHsl, createDefaultSegmentFields, createDefaultTrackControls, US_PER_SEC,
   type DraftDocument, type EditOp, type SpeedGraphKey, type VideoSegment,
 } from "@/engine/types";
+import { mapPoint, squareToQuad } from "@/engine/wallText";
+import { useEditorStore } from "@/store/useEditorStore";
+import { describeProject, setClips, setOverlays, setTexts, textSchema } from "../../mcp/timeline";
 import { parseArgs } from "./args";
 
 let failures = 0;
@@ -106,10 +117,26 @@ for (const [name, list, kinds] of [
   check(`${name} covers every kind once`, r.ok, r.detail);
 }
 
+// An effect needs its own number in the compositor and a shader body behind it
+const codeTable = /const EFFECT_CODE[^{]*\{([^}]+)\}/.exec(readFileSync(path.join(process.cwd(), "src/engine/compositor.ts"), "utf8"))?.[1] ?? "";
+const effectCodes = [...codeTable.matchAll(/"([^"]+)": (\d+)/g)].map((m) => ({ kind: m[1], code: Number(m[2]) }));
+const numbered = same(EFFECT_KINDS, effectCodes.map((e) => e.kind));
+const bodiless = effectCodes.filter(({ code }) => {
+  try {
+    return !effectFragSource(code).includes(`// ${code}: `);
+  } catch {
+    return true;
+  }
+}).map((e) => e.kind);
+check("every effect has its own shader", numbered.ok && !bodiless.length && new Set(effectCodes.map((e) => e.code)).size === effectCodes.length, [numbered.detail, ...bodiless].join(", "));
+
 // ---- LUTs ----
 const luts = createBuiltInLuts();
 const lutCheck = same(BUILT_IN_LUT_IDS, luts.map((l) => l.id));
 check("BUILT_IN_LUT_IDS matches createBuiltInLuts()", lutCheck.ok, lutCheck.detail);
+const fading = [["hit", 0], ["hit", 100], ["calm", 300], ["calm", 500], ["end", 500]].map(([lutId, ms]) => ({ lutId: String(lutId), offsetUs: Number(ms) * 1000 }));
+const faded = [-50, 50, 200, 300, 400, 500, 900].map((ms) => Object.values(tablesAt(fading, ms * 1000)).join(" ")).join(", ");
+check("colour tables fade into each other over time", faded === "hit, hit, hit calm 0.5, calm, calm, end, end", faded);
 const filmic = luts.find((l) => l.id === "zyper-filmic");
 if (filmic?.data) {
   const n = filmic.size;
@@ -294,11 +321,218 @@ for (const bpm of [100, 128, 172]) {
   }
 }
 
+// ---- V2 layers and items that stand in the shot, through the MCP tools ----
+{
+  const over = {
+    id: "over", media: "mat-2", track: "V2" as const, start: 9, duration: 1, motion_blur: 0.5, cutout: { background: "transparent" as const },
+    keyframes: [{ at: 0, luma: 1, scale: 2 }, { at: 0.5, luma: 0.4 }, { at: 1, scale: 1 }], keyframe_flow: "spline" as const, luma_soft: 0.2,
+    nest: { x: 0.4, y: 0.5, ratio: 0.58, copies: 7, turn: -4 },
+  };
+  let draft = setClips(fixture(), [over], false);
+  const seg = draft.videoSegments.find((s) => s.id === "over")!;
+  const lumaAt = (sec: number) => evaluateSegmentTransform(seg, (9 + sec) * US_PER_SEC).luma;
+  check("luma keys fall smoothly to everything visible", lumaAt(0) === 1 && Math.abs(lumaAt(0.5) - 0.4) < 1e-6 && lumaAt(0.75) < 0.4 && lumaAt(1) === 0, [0, 0.5, 0.75, 1].map(lumaAt).join(" "));
+  const hit = setClips(draft, [{ id: "over", keyframes: [{ at: 0, stretch: 0.08, bow: 0.16, bow_x: -0.1 }, { at: 0.5, stretch: 0.02 }, { at: 1 }], keyframe_flow: "ease" }], false);
+  const shape = (sec: number) => {
+    const t = evaluateSegmentTransform(hit.videoSegments.find((s) => s.id === "over")!, (9 + sec) * US_PER_SEC);
+    return [t.stretch, t.bow, t.bowX].map((v) => Math.round(v * 1000) / 1000).join(" ");
+  };
+  const through = setClips(draft, [{ id: "over", keyframes: [{ at: -0.25, x: 0 }, { at: 1.25, x: 0.6 }], keyframe_flow: "spline" }], false).videoSegments.find((s) => s.id === "over")!;
+  const passing = [-0.25, 0, 0.5, 1, 1.25].map((sec) => Math.round(evaluateSegmentTransform(through, (9 + sec) * US_PER_SEC).xOffset * 1000) / 1000).join(" ");
+  check("the camera keeps moving through the transitions at both ends", passing === "0 0.1 0.3 0.5 0.6", passing);
+  let farKey = "";
+  try {
+    setClips(draft, [{ id: "over", keyframes: [{ at: 9.2 }] }], false);
+  } catch (e) {
+    farKey = String(e);
+  }
+  check("a key far outside its clip is refused", /after the clip ends/.test(farKey), farKey);
+  check("squash, stretch and arcs settle along the keys", shape(0) === "0.08 0.16 -0.1" && shape(0.25) === "0.05 0.08 -0.05" && shape(0.5) === "0.02 0 0" && shape(1) === "0 0 0", [0, 0.25, 0.5, 1].map(shape).join(" | "));
+  const hitKeys = JSON.stringify((describeProject(hit, ["over"]) as { clips: Array<Record<string, unknown>> }).clips[0].keyframes);
+  check("squash, stretch and arcs read back", hitKeys.includes('"stretch":0.08,"bow":0.16,"bow_x":-0.1') && !hitKeys.includes('"bow":0,'), hitKeys);
+  const told = describeProject(draft, ["over"]) as { clips: Array<Record<string, unknown>> };
+  check("a layer reads back as it was written", JSON.stringify(told.clips[0].nest) === JSON.stringify(over.nest) && JSON.stringify(told.clips[0].keyframes).includes('"luma":0.4') && told.clips[0].luma_soft === 0.2, JSON.stringify(told.clips[0]));
+  const sizes = (depths: number[], scale: number) => nestCopies({ x: 0.5, y: 0.5, ratio: 1, copies: 1, depths }, scale).map((c) => Math.round(c.size * 1000) / 1000).join(" ");
+  check("copies at equal distances shrink like in a real tunnel, and the camera passes them", sizes([-0.5, 0, 1], 1) === "2 1 0.5" && sizes([-0.5, 0, 1], 2) === "1 0.333", `${sizes([-0.5, 0, 1], 1)} / ${sizes([-0.5, 0, 1], 2)}`);
+  check("nest can be taken off again", !setClips(draft, [{ id: "over", remove: ["nest"] }], false).videoSegments.find((s) => s.id === "over")!.nest);
+  let refused = "";
+  try { setClips(draft, [{ id: "seg-0", nest: over.nest }], false); } catch (e) { refused = String(e); }
+  check("nest is refused on V1", refused.includes("V2"), refused);
+  draft = setTexts(draft, [{ id: "wall", text: "MENO", start: 1, duration: 1, in_scene: true, behind_subject: true }], false);
+  draft = setOverlays(draft, [], [{ id: "bars", kind: "light-fx", label: "bars", in_scene: true, start: 0, duration: 2, path: [{ at: 0, x: 50, y: 50, scale: 4, bend: -0.04 }, { at: 1, x: 50, y: 50, scale: 4 }] }], false);
+  const both = describeProject(draft, ["wall", "bars"]) as { texts: Array<Record<string, unknown>>; stickers: Array<Record<string, unknown>> };
+  check("texts and stickers can stand in the shot", both.texts[0].in_scene === true && both.stickers[0].in_scene === true);
+  draft = setOverlays(draft, [{ id: "dim", kind: "fade-black", start: 1, duration: 2, strength: [{ at: 1, value: 1 }, { at: 0, value: 0 }] }], [], false);
+  const dim = draft.effects.find((e) => e.id === "dim")!.strength!;
+  check("an effect's strength follows its points", strengthAt(dim, 500_000) === 0.5 && strengthAt(dim, 5e6) === 1 && strengthAt(dim, -1) === 0, JSON.stringify(dim));
+  const under = setOverlays(draft, [{ id: "tape", kind: "tape-bleed", start: 0, duration: 2, before_colors: true }], [], false);
+  const said = (describeProject(under, ["tape", "dim"]) as { effects: Array<Record<string, unknown>> }).effects;
+  check("an effect can work under the colours, and says so", under.effects.find((e) => e.id === "tape")?.underGrade === true && said.find((e) => e.id === "tape")?.before_colors === true && said.find((e) => e.id === "dim")?.before_colors === undefined, JSON.stringify(said));
+  const mixed = setTexts(draft, [{ id: "text-900", text: "A", start: 0, duration: 1 }, { text: "B", start: 1, duration: 1 }], false);
+  check("ids made up in a call never meet the ones given in it", mixed.captions.filter((c) => ["A", "B"].includes(c.words[0].text)).length === 2 && new Set(mixed.captions.map((c) => c.id)).size === mixed.captions.length, mixed.captions.map((c) => c.id).join());
+  check("an effect can be made constant again", !setOverlays(draft, [{ id: "dim", strength: [] }], [], false).effects.find((e) => e.id === "dim")!.strength);
+  check("the bend of the bars runs along their path", Math.abs(stickerPose(draft.stickers.find((s) => s.id === "bars")!, 0.5).bend! + 0.02) < 1e-9);
+}
+
+// ---- letters on a wall ----
+{
+  const quad = [100, 80, 420, 20, 460, 300, 90, 260];
+  const m = squareToQuad(quad);
+  const far = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y], i) => Math.hypot(mapPoint(m, x, y)[0] - quad[i * 2], mapPoint(m, x, y)[1] - quad[i * 2 + 1]));
+  check("a letter's front lands on its four corners", Math.max(...far) < 1e-6, far.join(", "));
+  const path = [[0, 0, 5], [1, 10, 5], [2, 11, 5], [3, 30, 5]];
+  const seen = Array.from({ length: 61 }, (_, i) => spline(path, i / 20));
+  check("a curve goes through its keys and never turns back", path.every(([at, v]) => Math.abs(spline(path, at)[0] - v) < 1e-9) && seen.every((v, i) => !i || v[0] > seen[i - 1][0]) && seen.every((v) => Math.abs(v[1] - 5) < 1e-9));
+  const base: DraftDocument = {
+    id: "w", name: "w", revision: 0, fps: 30, aspectRatio: "16:9", durationUs: 0,
+    materials: { videos: [], audios: [] }, videoSegments: [], audioSegments: [], activeAudioId: null,
+    audioSettings: createDefaultAudioSettings(), colorGrade: createDefaultColorGrade(), colorWheels: createDefaultColorWheels(),
+    hsl: createDefaultHsl(), chromaKey: createDefaultChromaKey(), effects: [], stickers: [], captions: [], markers: [],
+    trackControls: createDefaultTrackControls(),
+  };
+  const place = { corners: [[0, 10, 10, 20, 10, 20, 30, 10, 30]] };
+  const title = (places: Array<typeof place>, look: "wall3d" | "glow" = "wall3d") => {
+    try {
+      setTexts(base, [{ text: "GO UP", start: 0, duration: 1, lines: [{ text: "GO UP", at: 0, x: 50, y: 50, size: 60, look, places }] }], false);
+      return "";
+    } catch (e) {
+      return String(e);
+    }
+  };
+  check("a wall title takes one place or one per letter", title([place]) === "" && title([place, place, place, place]) === "", title([place]));
+  const withImage: DraftDocument = { ...base, materials: { ...base.materials, videos: [{ id: "coin", name: "coin.png", kind: "image" } as DraftDocument["materials"]["videos"][number], { id: "raw", name: "raw.mp4", kind: "video" } as DraftDocument["materials"]["videos"][number]] } };
+  const pictured = setOverlays(withImage, [], [{ id: "p", kind: "picture", media: "coin.png", start: 0, duration: 1, path: [{ at: 0, x: 0, y: 0, scale: 0.2 }] }], false);
+  let refused = "";
+  try {
+    setOverlays(withImage, [], [{ id: "p", kind: "picture", media: "raw", start: 0, duration: 1 }], false);
+  } catch (e) {
+    refused = String(e);
+  }
+  check("a picture sticker takes an image and refuses a video", pictured.stickers[0].materialId === "coin" && refused.includes("is a video"), refused);
+  const slam = textSchema.safeParse({ text: "LOST", start: 0, duration: 1, lines: [{ text: "LOST", at: 0, x: 50, y: 50, size: 100, look: "slam", corners: [10, 10, 40, 10, 40, 30, 10, 30], slam: { from: [1.8, 0.5], hide: [1], smear: true } }] });
+  const sizes = [0, 0.1, 0.4].map((sec) => slamScales({ from: [1.8, 0.5], settle: 0.4 }, sec)[0]);
+  check("a slam word starts at its first size and settles at its own", slam.success && sizes[0].join() === "1.8,0.5" && sizes[1][0] < 1.4 && sizes[1][0] > 1 && sizes[2].join() === "1,1", `${slam.error?.message} ${sizes.join(" ")}`);
+  check("a wrong number of places is explained", title([place, place]).includes("4 letters but 2 places") && title([place], "glow").includes("wall3d"), title([place, place]));
+}
+
+// ---- the video clips' own sound in the export ----
+{
+  const range = (start: number, sec: number) => ({ startUs: start * US_PER_SEC, durationUs: sec * US_PER_SEC });
+  /** Clips on an empty timeline, each the fixture's 10 s clip with changes */
+  const plan = (clips: Array<Partial<VideoSegment>>, edit?: (draft: DraftDocument) => void) => {
+    const draft = fixture();
+    draft.videoSegments = clips.map((change, i) => ({ ...draft.videoSegments[0], id: `c${i}`, ...change }));
+    edit?.(draft);
+    return planClipSound(draft);
+  };
+  const tell = (sounds: ClipSound[]) =>
+    sounds.map((s) => `${s.startSec}-${s.endSec}s plays ${s.sourceAt(s.startSec)}-${s.sourceAt(s.endSec)}s at ${s.gain}`).join(", ") || "silent";
+  for (const [name, sounds, want] of [
+    ["a clip plays as it is", plan([{}]), "0-10s plays 0-10s at 1"],
+    ["a trimmed clip starts at its trim point", plan([{ sourceRange: range(4, 2), targetRange: range(3, 2) }]), "3-5s plays 4-6s at 1"],
+    ["the sound ends with the timeline", plan([{}], (d) => { d.durationUs = 6 * US_PER_SEC; }), "0-6s plays 0-6s at 1"],
+    ["half volume", plan([{ volume: 0.5 }]), "0-10s plays 0-10s at 0.5"],
+    ["a muted clip is silent", plan([{ muted: true }]), "silent"],
+    ["a muted track is silent", plan([{}], (d) => { d.trackControls.v1.muted = true; }), "silent"],
+    ["a hidden track is silent", plan([{}], (d) => { d.trackControls.v1.hidden = true; }), "silent"],
+    ["the audio track's mute leaves clips alone", plan([{}], (d) => { d.trackControls.audio.muted = true; }), "0-10s plays 0-10s at 1"],
+    ["a picture has no sound", plan([{}], (d) => { d.materials.videos[0].kind = "image"; }), "silent"],
+    ["double speed", plan([{ speed: 2, sourceRange: range(0, 20) }]), "0-10s plays 0-20s at 1"],
+    ["a frozen clip is silent", plan([{ speed: 0.05 }]), "silent"],
+    ["a V2 clip sounds over V1", plan([{}, { trackIndex: 1, sourceRange: range(7, 2), targetRange: range(5, 2) }]), "0-10s plays 0-10s at 1, 5-7s plays 7-9s at 1"],
+    ["V2 has its own mute", plan([{}, { trackIndex: 1, targetRange: range(5, 2) }], (d) => { d.trackControls.v2.muted = true; }), "0-10s plays 0-10s at 1"],
+    ["where clips overlap, the one on show is heard", plan([{ sourceRange: range(1, 9), targetRange: range(6, 9) }, {}]), "0-10s plays 0-10s at 1, 10-15s plays 5-10s at 1"],
+    ["a transition cuts the sound at the cut", plan([{}, { targetRange: range(10, 10), transitionIn: { kind: TRANSITION_KINDS[1], durationUs: US_PER_SEC } }]), "0-10s plays 0-10s at 1, 10-20s plays 0-10s at 1"],
+    // What "Extract Audio to Track" leaves behind: the clip muted and its sound on the audio track
+    ["an extracted clip is not mixed twice", plan([{ muted: true }, { targetRange: range(10, 10) }], (d) => { d.audioSegments.push(createDefaultAudioSegment("x", "audio-ext-1", 10 * US_PER_SEC)); }), "10-20s plays 0-10s at 1"],
+  ] as Array<[string, ClipSound[], string]>) check(`clip sound: ${name}`, tell(sounds) === want, tell(sounds));
+
+  const ramp = { ...fixture().videoSegments[0], id: "c0", speedCurve: "xenoz-twixtor" as const };
+  const ramped = plan([ramp]);
+  const at = (sec: number) => evaluateSpeedCurve(ramp, sec * US_PER_SEC);
+  const quiet = Array.from({ length: 1000 }, (_, i) => i / 100).filter((sec) => !ramped.some((s) => sec >= s.startSec && sec < s.endSec));
+  check("clip sound: a speed graph is silent only while it nearly stands still", ramped.length === 2 && quiet.length > 200 && quiet.every((sec) => at(sec).instantaneousRate < MIN_PLAY_RATE), tell(ramped));
+  check("clip sound: a speed graph's sound stays with the picture", ramped.every((s) => [0, 0.5, 1].every((u) => { const sec = s.startSec + u * (s.endSec - s.startSec); return Math.abs(s.sourceAt(sec) - at(sec).sourceSec) < 1e-6; })), tell(ramped));
+
+  const tone = (hz: number, sec: number, rate = SOUND_RATE) => Float32Array.from({ length: sec * rate }, (_, i) => Math.sin((2 * Math.PI * hz * i) / rate));
+  const measure = (sound: Float32Array, from: number, to: number) => {
+    const part = sound.subarray(from * SOUND_RATE, to * SOUND_RATE);
+    return { hz: part.filter((v, i) => i > 0 && part[i - 1] < 0 && v >= 0).length / (to - from), level: Math.sqrt((2 * part.reduce((n, v) => n + v * v, 0)) / part.length) };
+  };
+  const source = [tone(440, 20)];
+  for (const [name, clip, gain] of [["at double speed", { speed: 2 }, 1], ["at half speed and half volume", { speed: 0.5, volume: 0.5 }, 0.5]] as Array<[string, Partial<VideoSegment>, number]>) {
+    const { hz, level } = measure(stretchSound(source, 0, plan([clip])[0])[0], 1, 9);
+    check(`clip sound: 440 Hz stays 440 Hz ${name}`, Math.abs(hz - 440) < 2 && Math.abs(level - gain) < 0.03 * gain, `${hz} Hz, level ${level.toFixed(3)}`);
+  }
+  const whole = stretchSound(source, 0, plan([{}])[0])[0];
+  const halves = new Float32Array(whole.length);
+  for (const s of plan([{ targetRange: range(0, 4) }, { sourceRange: range(4, 6), targetRange: range(4, 6) }])) stretchSound(source, 0, s)[0].forEach((v, i) => { halves[Math.round(s.startSec * SOUND_RATE) + i] += v; });
+  check("clip sound: a split clip sounds like the whole one", halves.every((v, i) => Math.abs(v - whole[i]) < 1e-5));
+  const [got, want] = [toSoundRate(tone(5000, 1, 44_100), 44_100), tone(5000, 1)];
+  const off = want.reduce((worst, v, i) => (i < 100 || i > want.length - 100 ? worst : Math.max(worst, Math.abs(v - got[i]))), 0);
+  check("clip sound: 44.1 kHz keeps its pitch and level at 48 kHz", got.length === want.length && off < 0.002, `${got.length} samples, off by ${off}`);
+}
+
+// ---- cutting a clip ----
+{
+  const draft = fixture();
+  const us = (sec: number) => Math.round(sec * US_PER_SEC);
+  const whole: VideoSegment = {
+    ...draft.videoSegments[0],
+    animIn: "zoom-in", animOut: "fade-out", keyframeInterpolation: "spline",
+    keyframes: [[0, 1, 0], [3, 1.5, 0.2], [4.6, 1.1, -0.1], [9, 1.3, 0.3]].map(([at, scale, xOffset]) => ({ id: `k${at}`, offsetUs: us(at), scale, xOffset, yOffset: 0, rotationDeg: 0, opacity: 1 })),
+    lutKeys: Object.entries({ 0: "a", 1: "b", 3.5: "b", 4.5: "c", 6: "c", 7: "d" }).map(([at, lutId]) => ({ offsetUs: us(Number(at)), lutId })).sort((a, b) => a.offsetUs - b.offsetUs),
+    speedCurve: "custom", speedGraph: [{ u: 0, rate: 0.2, ease: [0.87, 0, 0.13, 1] }, { u: 1, rate: 4 }],
+    cornerPin: { border: 8, keys: [{ at: 6, quad: [0, 0, 1, 0, 1, 1, 0, 1] }] },
+    mask: {
+      kind: "path", bgMode: MASK_BG_MODES[0], rimGlow: 0, rimColor: "#ffffff", feather: 0, revealOriginalAtSec: 4.7,
+      pathKeyframes: [1, 8].map((at) => ({ offsetUs: us(at), points: [{ x: at / 10, y: 0.2 }, { x: 0.9, y: 0.5 }, { x: 0.4, y: at / 10 }] })),
+    },
+  };
+  draft.videoSegments[0] = whole;
+  const look = (clip: VideoSegment, sec: number) => {
+    const local = us(sec) - clip.targetRange.startUs;
+    const { lutId, nextLutId, lutMix = 0 } = tablesAt(clip.lutKeys!, local);
+    const outline = evaluateMaskPath(clip.mask!.pathKeyframes!, local).flatMap((p) => [p.x, p.y]);
+    const moments = [clip.mask!.revealOriginalAtSec!, clip.cornerPin!.keys[0].at].map((at) => local / US_PER_SEC - at);
+    return { tables: `${lutId} ${nextLutId}`, values: [...Object.values(evaluateSegmentTransform(clip, us(sec))), lutMix, ...outline, ...moments], source: evaluateSpeedCurve(clip, us(sec)).sourceSec };
+  };
+  const partAt = (sec: number) => useEditorStore.getState().draft.videoSegments.find((s) => us(sec) < s.targetRange.startUs + s.targetRange.durationUs)!;
+  useEditorStore.getState().openDraft(structuredClone(draft));
+  // The first cut goes through a fade between two tables, the second one through a table that stays
+  const different = [4, 5].map((cut) => {
+    useEditorStore.getState().splitSegmentAt(partAt(cut).id, us(cut));
+    return [0.1, 1.5, 3, 3.9, 3.99, 4, 4.3, 4.6, 4.8, 4.99, 5, 5.2, 6.5, 8, 9.9].filter((sec) => {
+      const [want, got] = [look(whole, sec), look(partAt(sec), sec)];
+      return got.tables !== want.tables || Math.abs(got.source - want.source) > 0.003 || got.values.some((v, i) => !(Math.abs(v - want.values[i]) < 1e-6));
+    }).join(" ");
+  });
+  const parts = [0, 4, 5].map(partAt);
+  check("a clip cut in pieces looks like the whole one at every moment", new Set(parts).size === 3 && different.join("") === "", different.join(" | "));
+  const tables = parts.map((p) => p.lutKeys!.map((k) => `${k.lutId}${k.offsetUs / US_PER_SEC}`).join(" ")).join(" | ");
+  check("each piece keeps all camera keys and the colour tables it still needs", parts.every((p) => p.keyframes.length === 4) && tables === "a0 b1 b3.5 c4.5 c6 d7 | b-0.5 c0.5 c2 d3 | c0 c1 d2", tables);
+}
+
 const junk = validateOps(
   [{ op: "launch_missiles" }, "nonsense", { op: "set_transitions", payload: { kind: "not-a-transition" } }, { op: "set_lut", payload: { lutId: "zyper-filmic", lutIntensity: 99 } }],
   { durationUs: 30 * US_PER_SEC }
 );
 check("malformed model ops are dropped or clamped", junk.ops.every((o) => o.op !== ("launch_missiles" as EditOp["op"])) && junk.errors.length >= 2 && junk.ops.every((o) => Number(o.payload.lutIntensity ?? 0) <= 1), JSON.stringify(junk));
+
+/** The export pauses while it calculates a long clip, and that must not be heard */
+async function soundInPieces() {
+  const song = Float32Array.from({ length: 10 * 44_100 }, (_, i) => Math.sin(i / 7) * 0.5 + Math.sin(i / 90) * 0.4);
+  const clip: ClipSound = { materialId: "m", startSec: 0.5, endSec: 6.5, gain: 1, sourceAt: (sec) => (sec - 0.5) * 1.3 };
+  const whole = stretchSound([toSoundRate(song, 44_100)], 0, clip)[0];
+  const shares: number[] = [];
+  const cancel = new AbortController();
+  const source = [await inPieces(rateSteps(song, 44_100), cancel.signal, (share) => shares.push(share))];
+  const [pieces] = await inPieces(stretchSteps(source, 0, clip, [new Float32Array(stretchLength(clip))]), cancel.signal);
+  check("clip sound: calculated in pieces it stays the same", shares.length > 1 && pieces.length === whole.length && pieces.every((v, i) => v === whole[i]), `${shares.length} pauses`);
+  const stopped = inPieces(rateSteps(song, 44_100), cancel.signal).then(() => "finished", (err: Error) => err.name);
+  cancel.abort();
+  check("clip sound: Cancel stops the calculation", (await stopped) === "AbortError", await stopped);
+}
 
 async function placeholders() {
   const draft = fixture();
@@ -311,6 +545,108 @@ async function placeholders() {
   check("section names are not used as titles", plain?.heroText === "ZYPER" && !plain.dropText && !plain.outroText, JSON.stringify(plain));
   const quoted = await ask('End on the word "OUTRO"');
   check("a quoted section name is kept", quoted?.outroText === "OUTRO", JSON.stringify(quoted));
+}
+
+async function projectFiles() {
+  const draft = fixture();
+  const lut = { id: "cube:My look", name: "My look", size: 5, category: "Custom .cube", description: "", data: new Uint8Array(5 ** 3 * 4).map((_, i) => (i % 4 === 3 ? 255 : (i * 37) % 256)) };
+  draft.colorGrade.lutId = lut.id;
+  draft.materials.videos[0].objectUrl = "blob:http://localhost/abc";
+  draft.materials.videos[0].thumbnailUrl = "data:image/jpeg;base64,AAAA";
+  draft.captions = [{ id: "t", startUs: 0, durationUs: 1e6, style: "metal-3d", yPercent: 50, fontSizePx: 40, words: [], font: "Big Font" } as unknown as DraftDocument["captions"][number]];
+  const media = [{ id: draft.materials.videos[0].id, file: "raw.mp4", size: 10, print: "a-1" }];
+  const written = await toProjectFile(draft, media, [lut, { ...lut, id: "cube:Not used" }]);
+  const text = JSON.stringify(written);
+  const { project, notes } = readProjectFile(text);
+  check("a project file gives the same edit back", JSON.stringify(project.draft) === JSON.stringify(portableDraft(draft)) && !notes.length && JSON.stringify(project.media) === JSON.stringify(media), notes.join("; "));
+  check("a project file holds no page addresses or previews", !/blob:|data:image/.test(text));
+  check("a project file names its fonts and used colour tables", project.fonts.map((f) => f.name).join() === "Big Font" && project.luts.map((l) => l.id).join() === lut.id);
+  const table = await unpackLut(project.luts[0]);
+  check("a colour table survives the file unchanged", table !== null && table.data!.every((v, i) => v === lut.data[i]) && table.data!.length === lut.data.length);
+  check("a damaged colour table is refused", (await unpackLut({ ...(await packLut(lut)), size: 6 })) === null && (await unpackLut({ id: "x", name: "x", size: 5, data: "%%%" })) === null);
+  const onClips = fixture();
+  onClips.videoSegments[0].lutOverride = lut.id;
+  onClips.videoSegments[1].lutKeys = [{ offsetUs: 0, lutId: "cube:Hit" }];
+  const along = (await toProjectFile(onClips, media, [lut, { ...lut, id: "cube:Hit" }, { ...lut, id: "cube:Not used" }])).luts.map((l) => l.id).join();
+  check("a colour table that only one clip uses goes along", along === `${lut.id},cube:Hit`, along);
+  const voice = new Uint8Array(20_000).map((_, i) => i * 7);
+  const [chosen, recorded] = readProjectFile(JSON.stringify({ ...written, media: [...media, { id: "vo-1", file: "vo-1.webm", size: voice.length, print: "", data: toBase64(voice) }] })).project.media;
+  check("a recording comes back out of the project file", !isMadeHere(chosen) && isMadeHere(recorded) && fromBase64(recorded.data!)!.join() === voice.join() && fromBase64("%%%") === null);
+
+  const old = readProjectFile({ format: "menocuts-agent-project", version: 1, draft: { ...draft, materials: { videos: [], audios: [] } }, files: { [media[0].id]: "D:\\clips\\raw.mp4" }, luts: { "cube:My look": "D:\\clips\\My look.cube" }, fonts: { "Big Font": "D:\\Big Font.ttf" } }).project;
+  check("project files from older agents still open", old.media[0].file === "raw.mp4" && old.media[0].path === "D:\\clips\\raw.mp4" && old.luts[0].path!.endsWith(".cube") && old.fonts[0].path!.endsWith(".ttf") && old.draft.videoSegments.length === draft.videoSegments.length);
+
+  const refuses = (content: unknown, why: RegExp) => {
+    try {
+      readProjectFile(content);
+      return false;
+    } catch (err) {
+      return why.test(String(err));
+    }
+  };
+  check("files that are no project are refused", ["", "{", "[]", '{"a":1}', null].every((c) => refuses(c, /not a menoCuts project/)) && refuses({ ...written, draft: 5 }, /no edit/) && refuses({ ...written, version: 2 }, /newer menoCuts/));
+  const damaged = readProjectFile({
+    ...written,
+    draft: {
+      ...draft, fps: "fast", colorGrade: { ...draft.colorGrade, contrast: "much" },
+      videoSegments: [...draft.videoSegments, { id: "broken" }, { ...draft.videoSegments[0], id: "odd", scale: null, trackIndex: 9, transitionIn: { kind: "from-the-future", durationUs: 5 } }],
+      effects: [{ id: "e", kind: "from-the-future", startUs: 0, durationUs: 5 }],
+      materials: { ...draft.materials, videos: [{ ...draft.materials.videos[0], objectUrl: "https://example.com/tracker.mp4" }, { ...draft.materials.videos[0], id: "far", objectUrl: "//example.com/a.mp4" }] },
+    },
+  });
+  const odd = damaged.project.draft.videoSegments.at(-1)!;
+  check("a damaged project opens with what is usable", damaged.project.draft.fps === 30 && damaged.project.draft.colorGrade.contrast === 0 && odd.scale === 1 && odd.trackIndex === 0 && odd.transitionIn.kind === "none" && damaged.project.draft.videoSegments.length === draft.videoSegments.length + 1 && !damaged.project.draft.effects.length, JSON.stringify(odd));
+  check("it says what was left out", damaged.notes.length === 3 && damaged.notes.some((n) => /1 clip could not/.test(n)) && damaged.notes.some((n) => /effect from-the-future/.test(n)), damaged.notes.join("; "));
+  check("a project cannot load media from another site", !/example\.com/.test(JSON.stringify(damaged.project)));
+  // Each of these stopped the preview or the whole page before
+  const risky = readProjectFile({
+    ...written,
+    draft: {
+      ...draft, durationUs: 1e300,
+      videoSegments: [{ ...draft.videoSegments[0], keyframes: [null, { offsetUs: 0, scale: "big" }], cornerPin: {}, speedGraph: [null] }, { ...draft.videoSegments[0], id: "far", targetRange: { startUs: 1e300, durationUs: 1 } }],
+      captions: [{ ...draft.captions[0], words: [null], pop: {} }],
+      materials: {
+        videos: ["/\\example.com/a.mp4", "/\t/example.com/a.mp4", "/xenoz-assets/a.mp4"].map((objectUrl, i) => ({ ...draft.materials.videos[0], id: `v${i}`, objectUrl })),
+        audios: [{ id: "s", name: "s", durationUs: 1, beatMap: {} }],
+      },
+    },
+  });
+  const { videoSegments: [left, ...far], captions: [title], materials, durationUs } = risky.project.draft;
+  check(
+    "a damaged project cannot stop the drawing",
+    JSON.stringify(left.keyframes.map((k) => k.scale)) === "[1]" && !left.cornerPin && !left.speedGraph && !far.length && !title.words.length && !title.pop && !materials.audios.length &&
+      durationUs === 30 * US_PER_SEC && materials.videos.map((m) => m.objectUrl ?? "").join() === ",,/xenoz-assets/a.mp4" && risky.notes.some((n) => /settings could not be read/.test(n)),
+    JSON.stringify([left.keyframes, left.cornerPin, left.speedGraph, far, title, materials.audios, durationUs, materials.videos.map((m) => m.objectUrl), risky.notes])
+  );
+
+  const bytes = new Uint8Array(3 * 1024 * 1024).map((_, i) => (i * 31) >> 3);
+  const print = (change?: number) => {
+    const copy = bytes.slice();
+    if (change !== undefined) copy[change] ^= 1;
+    return mediaPrint(new Blob([copy]));
+  };
+  const prints = await Promise.all([print(), print(), print(5), print(700_000), print(1.5 * 1024 * 1024), print(bytes.length - 5), mediaPrint(new Blob([bytes.subarray(1)])), mediaPrint(new Blob([])), mediaPrint(new Blob([bytes.subarray(0, 9)]))]);
+  check("a media fingerprint knows a file again and tells changed ones apart", prints[0] === prints[1] && new Set(prints).size === prints.length - 1, prints.join(" "));
+  const parts: number[][] = [];
+  const film = { size: 5e9, slice: (from: number, to: number) => { parts.push([from, to]); return new Blob([new Uint8Array(to - from)]); } } as unknown as Blob;
+  await mediaPrint(film);
+  check("a very large file is read in parts, from its first to its last byte", parts.length === 64 && parts[0][0] === 0 && parts[63][1] === film.size && parts.every(([from, to], i) => to - from < 1e6 && (!i || from > parts[i - 1][1])), parts.join(" "));
+
+  const want = [{ id: "a", file: "Raw.mp4", size: 10, print: "p1" }, { id: "b", file: "Raw.mp4", size: 10, print: "p1" }, { id: "c", file: "song.wav", size: 5, print: "p2" }, { id: "d", file: "old.png", size: 0, print: "" }, { id: "e", file: "gone.mp4", size: 1, print: "p9" }];
+  const have = [{ file: "song.wav", size: 6, print: "p3" }, { file: "renamed.mp4", size: 10, print: "p1" }, { file: "OLD.png", size: 77, print: "p4" }];
+  check("media is found by content first, then by name", JSON.stringify(matchMedia(want, have)) === JSON.stringify([
+    { id: "a", index: 1, same: true }, { id: "b", index: 1, same: true }, { id: "c", index: 0, same: false }, { id: "d", index: 2, same: true },
+  ]), JSON.stringify(matchMedia(want, have)));
+  const cameras = [{ id: "a", file: "C0001.MP4", size: 10, print: "p1" }, { id: "b", file: "C0001.MP4", size: 11, print: "p2" }];
+  const found = [[10, "p1"], [11, "p3"], [12, "p3"]].map(([size, seen]) => matchMedia(cameras, [{ file: "C0001.MP4", size: Number(size), print: String(seen) }]).map((m) => m.id + m.same).join()).join(" | ");
+  check("two files of the same name are never mixed up", found === "atrue | bfalse | ", found);
+
+  const shown = fixture();
+  const image = (id: string) => ({ ...shown.materials.videos[0], id, kind: "image" as const });
+  shown.materials.videos.push(image("logo"), image("freeze-1"), { ...shown.materials.videos[0], id: "spare" });
+  shown.stickers = [{ id: "s", kind: "picture", startUs: 0, durationUs: 1e6 } as DraftDocument["stickers"][number]];
+  shown.activeAudioId = "removed song";
+  check("only media the edit shows or plays is asked for", usedMedia(shown).join() === "mat-1,mat-2,mat-3,logo,song", usedMedia(shown).join());
 }
 
 async function llm(url: string) {
@@ -328,7 +664,9 @@ async function llm(url: string) {
 
 const opts = parseArgs();
 void (async () => {
+  await soundInPieces();
   await placeholders();
+  await projectFiles();
   if (opts.llm) await llm(opts.url ?? "http://localhost:3121").catch((e) => check("LLM mode answered", false, String(e)));
   console.log(failures ? `${failures} engine check(s) failed` : "all engine checks passed");
   process.exitCode = failures ? 1 : 0;

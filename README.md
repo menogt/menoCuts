@@ -69,6 +69,12 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
 - **Master HD MP4 (Browser WebCodecs + `mediabunny`)**: Default on both cloud and local builds. Encodes deterministic locked 30/60 fps H.264 MP4 + 48 kHz stereo AAC/Opus directly on the user's browser GPU with zero server compute and zero FFmpeg install.
 - **Quick Live WebM (Fallback)**: Client-side `canvas.captureStream` + Web Audio `MediaRecorder` fallback for browsers lacking WebCodecs `VideoEncoder`.
 - **Local FFmpeg (Optional Dev Mode)**: Appears only on `localhost` via `/api/offline-export`.
+- Every mode mixes the song, voice and SFX with the clips' own sound, following each clip's trim, speed, volume and mutes (`src/engine/clipSound.ts`).
+
+### 8. Projects (`src/engine/projectFile.ts`, `src/components/projectStore.ts`)
+- **Autosave**: every change is saved in the browser (IndexedDB) within a second, media files, colour tables and cutouts included. The last project opens again after a reload. The project menu lists all projects and earlier versions; a second tab cannot overwrite an open project.
+- **Project file**: one JSON for people and AI agents (`Save file` / `Open file`, MCP `save_project` / `open_project`). Media files stay outside and are recognised by their content, so renamed or moved files are found again. Colour tables, recordings and freeze frames made in the app are inside (up to 32 MB each); AI cutouts are made again.
+- Test: `npm run project:test -- --out qc-out/project` with the app running.
 
 ---
 
@@ -156,10 +162,14 @@ src/
     LeftLibraryPanel.tsx  # Media import, Effects, Transitions, Captions, Stickers, Audio library
     AiPilotDrawer.tsx     # Shadow-Draft AI Director UI
     fileImporter.ts       # Media ingestion + Style Packs & archived study presets
+    projectStore.ts       # Autosave, project list, opening and relinking media
+    ProjectMenu.tsx       # Project name, save state, project list, missing media
   engine/
     compositor.ts         # WebGL2 ping-pong shader orchestrator
     shaders.ts            # GLSL 300 es fragment shaders (33 FX, 27 transitions, motion blur)
     browserMp4Export.ts   # WebCodecs + mediabunny H.264 MP4 exporter
+    clipSound.ts          # The clips' own sound at any speed, for the export mix
+    projectFile.ts        # The project file: write, read, repair, find media again
     clientMatting.ts      # In-browser ONNX Runtime Web + quantized IS-Net matting
     motionRig.ts          # 3-Null animation rig + circular shake + velocity math
     masking.ts            # AI matte, dark-void key, shape masks & procedural backdrops

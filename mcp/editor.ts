@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import type { AgentBridge } from "../src/components/agentBridge";
+import { readProjectFile, type ProjectFile, type ProjectLut, type ProjectMedia } from "../src/engine/projectFile";
 import type { DraftDocument } from "../src/engine/types";
 import { EditError } from "./timeline";
 
@@ -25,16 +26,16 @@ export interface Sheet {
   differences: Array<number | null>;
 }
 
-export interface SavedProject {
+/** The edit and where its files are, kept so a closed window does not lose it */
+interface Remembered {
   format: "menocuts-agent-project";
-  version: 1;
   draft: DraftDocument;
   /** Media id -> file on this computer */
   files: Record<string, string>;
   /** Font name -> file on this computer */
-  fonts?: Record<string, string>;
+  fonts: Record<string, string>;
   /** Colour table id -> .cube file on this computer */
-  luts?: Record<string, string>;
+  luts: Record<string, string>;
 }
 
 async function answers(url: string): Promise<boolean> {
@@ -47,8 +48,10 @@ export class Editor {
   private files = new Map<string, string>();
   private fontFiles = new Map<string, string>();
   private lutFiles = new Map<string, string>();
-  /** Kept so a closed window does not lose the edit */
-  private last: SavedProject | null = null;
+  /** Colour tables and media that came inside a project file */
+  private tables: ProjectLut[] = [];
+  private inside: ProjectMedia[] = [];
+  private last: Remembered | null = null;
   url = "";
 
   private async open(): Promise<Page> {
@@ -72,18 +75,19 @@ export class Editor {
     await page.addInitScript("window.__MENOCUTS_AGENT__ = true; window.__name = (f) => f;");
     try {
       await page.goto(this.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await page.waitForFunction(() => "menoCutsAgent" in window, undefined, { timeout: 20_000 });
+      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 2, undefined, { timeout: 20_000 });
     } catch {
       await this.close();
       throw new EditError(
-        `${this.url} did not open as a menoCuts build with agent support. Start this version locally (npm run build, then npm run start -- -p 3120) or set MENOCUTS_URL to a site that runs it`
+        `${this.url} did not open as a menoCuts build that fits this server. Start this version locally (npm run build, then npm run start -- -p 3120) or set MENOCUTS_URL to a site that runs it`
       );
     }
     this.page = page;
-    if (this.last && (Object.keys(this.last.files).length || this.fontFiles.size || this.lutFiles.size)) {
+    if (this.last) {
       const saved = this.last;
       this.last = null;
-      await this.restore(saved);
+      const { project } = readProjectFile({ ...saved, version: 1 });
+      await this.show({ ...project, media: [...project.media, ...this.inside], luts: [...project.luts, ...this.tables] }, new Map(Object.entries(saved.files).filter(([, file]) => existsSync(file))));
     }
     return page;
   }
@@ -102,7 +106,7 @@ export class Editor {
       // Thumbnails are big and of no use here
       return { ...d, materials: { ...d.materials, videos: d.materials.videos.map((m) => ({ ...m, thumbnailUrl: undefined })) } };
     });
-    this.last = { format: "menocuts-agent-project", version: 1, draft, files: Object.fromEntries(this.files), fonts: Object.fromEntries(this.fontFiles), luts: Object.fromEntries(this.lutFiles) };
+    this.last = { format: "menocuts-agent-project", draft, files: Object.fromEntries(this.files), fonts: Object.fromEntries(this.fontFiles), luts: Object.fromEntries(this.lutFiles) };
     return draft;
   }
 
@@ -283,8 +287,8 @@ export class Editor {
     }
   }
 
-  /** Runs the app's own Export dialog */
-  async export(file: string, res: "720p" | "1080p", fps: "30" | "60", signal: { progress: string }): Promise<void> {
+  /** Runs the app's own Export dialog. Returns what is missing from the video, if anything */
+  async export(file: string, res: "720p" | "1080p", fps: "30" | "60", signal: { progress: string }): Promise<string | null> {
     const page = await this.open();
     await page.getByRole("button", { name: "Export", exact: true }).first().click();
     await page.getByRole("button", { name: /Master HD MP4/ }).click();
@@ -292,7 +296,8 @@ export class Editor {
     await page.getByRole("button", { name: fps, exact: true }).click();
     await page.getByRole("button", { name: "Start Export" }).click();
     const link = page.getByRole("link", { name: /Download Video/ });
-    const failed = page.getByRole("alert").filter({ hasText: /\S/ });
+    const dialog = page.getByRole("dialog", { name: "Export Video" });
+    const failed = dialog.getByRole("alert").filter({ hasText: /\S/ });
     const status = page.getByText(/^Encoding frame/).first();
     const end = Date.now() + 60 * 60_000;
     while (!(await link.isVisible()) && !(await failed.first().isVisible())) {
@@ -307,52 +312,47 @@ export class Editor {
       await close();
       throw new EditError(`Export failed: ${reason}`);
     }
+    const note = dialog.getByTestId("export-warning");
+    const missing = (await note.isVisible()) ? await note.textContent() : null;
     const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
     await download.saveAs(file);
     await close();
+    return missing;
   }
 
-  async save(): Promise<SavedProject> {
-    await this.draft();
-    return this.last!;
+  /** The whole edit, with where its files are on this computer when an agent brought them in */
+  async save(): Promise<ProjectFile> {
+    const page = await this.open();
+    const project = await page.evaluate(() => (window as unknown as PageWindow).menoCutsAgent.saveProject());
+    return {
+      ...project,
+      media: project.media.map((m) => ({ ...m, path: this.files.get(m.id) })),
+      fonts: project.fonts.map((f) => ({ ...f, path: this.fontFiles.get(f.name) })),
+    };
   }
 
-  /** Imports the media again and points the saved timeline at the new ids */
-  async restore(saved: SavedProject): Promise<string[]> {
-    await this.open();
+  /** Replaces the open project. `places` says where each media item is on this computer */
+  async show(project: ProjectFile, places: Map<string, string>): Promise<string[]> {
+    const page = await this.open();
     const notes: string[] = [];
-    const ids = new Map<string, string>();
-    for (const [old, file] of Object.entries(saved.files)) {
-      if (!existsSync(file)) notes.push(`Missing file, its clips were left out: ${file}`);
-      else ids.set(old, await this.importFile(file));
-    }
-    for (const file of Object.values(saved.fonts ?? {})) {
-      if (!existsSync(file)) notes.push(`Missing font, its titles use the standard one: ${file}`);
-      else await this.importFont(file);
-    }
-    for (const file of Object.values(saved.luts ?? {})) {
-      if (!existsSync(file)) notes.push(`Missing colour table, its clips keep their own colour: ${file}`);
-      else await this.importLut(file);
-    }
-    await this.change((now) => {
-      const lost = saved.draft.videoSegments.filter((s) => s.mask?.matteMaterialId && !ids.has(s.mask.matteMaterialId)).map((s) => s.id);
-      if (lost.length) notes.push(`These clips need make_cutouts again: ${lost.join(", ")}`);
-      return {
-        ...structuredClone(saved.draft),
-        materials: now.materials,
-        activeAudioId: ids.get(saved.draft.activeAudioId ?? "") ?? null,
-        videoSegments: saved.draft.videoSegments.flatMap((s) => {
-          const materialId = ids.get(s.materialId);
-          if (!materialId) return [];
-          const mask = s.mask && { ...s.mask, matteMaterialId: ids.get(s.mask.matteMaterialId ?? "") };
-          return [{ ...s, materialId, mask }];
-        }),
-        audioSegments: saved.draft.audioSegments.flatMap((s) => {
-          const materialId = ids.get(s.materialId);
-          return materialId ? [{ ...s, materialId }] : [];
-        }),
-      };
-    }, `Agent opened "${saved.draft.name}"`);
-    return notes;
+    const bring = async (what: string, list: Array<{ name: string; path?: string }>, add: (file: string) => Promise<string>) => {
+      for (const { name, path: file } of list) if (file) await add(file).catch(() => notes.push(`${what} ${name} could not be read from ${file}`));
+    };
+    await bring("Font", project.fonts, (file) => this.importFont(file));
+    await bring("Colour table", project.luts, (file) => this.importLut(file));
+    const files = [...new Set(places.values())];
+    const order = Object.fromEntries([...places].map(([id, file]) => [id, files.indexOf(file)]));
+    const input = await page.evaluateHandle(() => Object.assign(document.createElement("input"), { type: "file", multiple: true }));
+    await input.asElement()!.setInputFiles(files);
+    const more = await page.evaluate(
+      ([el, p, which]) => (window as unknown as PageWindow).menoCutsAgent.openProject(p, (el as HTMLInputElement).files!, which),
+      [input, project, order] as const
+    );
+    await input.dispose();
+    this.files = new Map(places);
+    this.tables = project.luts.filter((l) => l.data && !l.path);
+    this.inside = project.media.filter((m) => m.data);
+    await this.draft();
+    return [...notes, ...more];
   }
 }

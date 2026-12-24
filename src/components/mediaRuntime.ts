@@ -1,12 +1,15 @@
 "use client";
 
+import { AudioSampleSink, Input, MATROSKA, MP4, OGG, QTFF, UrlSource, WEBM, type InputAudioTrack } from "mediabunny";
 import {
   analyzeAudioBeats,
   SFX_CATALOG,
   StudioAudioGraph,
   synthesizeDemoTrack,
   synthesizeSfxBuffer,
+  type PlacedSound,
 } from "@/engine/audioEngine";
+import { inPieces, MIN_PLAY_RATE, planSteps, rateSteps, SOUND_RATE, stretchLength, stretchSteps } from "@/engine/clipSound";
 import { renderDemoScene } from "@/engine/demoFootage";
 import type { BeatMap, DraftDocument, SfxKind } from "@/engine/types";
 
@@ -34,6 +37,33 @@ function captureThumbFromSource(src: CanvasImageSource, sw: number, sh: number):
   return c.toDataURL("image/jpeg", 0.72);
 }
 
+/** Waits for an event after which `ready` holds, but not for ever */
+function until(video: HTMLVideoElement, event: string, ready: () => boolean, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (ready()) finish();
+    };
+    const finish = () => {
+      window.clearTimeout(timer);
+      video.removeEventListener(event, check);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, ms);
+    video.addEventListener(event, check);
+  });
+}
+
+/** A video recorded in a browser does not say how long it is. Sent far past its end, the browser finds the end */
+async function findLength(video: HTMLVideoElement): Promise<void> {
+  if (video.duration !== Infinity) return;
+  const found = until(video, "durationchange", () => Number.isFinite(video.duration), 10_000);
+  video.currentTime = 1e7;
+  await found;
+  const back = until(video, "seeked", () => !video.seeking, 3000);
+  video.currentTime = 0;
+  await back;
+}
+
 interface ManagedVideo {
   el: HTMLVideoElement;
   pendingSeekSec: number | null;
@@ -53,8 +83,6 @@ export interface MediaFrame {
 }
 
 const MAX_LIVE_DECODERS = 3;
-/** Below this rate (or in reverse) play() can't follow, so live preview seeks frame by frame */
-const MIN_PLAY_RATE = 0.25;
 const MAX_PLAY_RATE = 8;
 
 interface GeneratedMatteEntry {
@@ -66,8 +94,53 @@ interface GeneratedMatteEntry {
   blend?: HTMLCanvasElement;
 }
 
+/** Part of a file's sound as 48 kHz channels, silent where the file has none. Null when nothing is there */
+async function readSound(
+  track: InputAudioTrack,
+  fromSec: number,
+  toSec: number,
+  signal: AbortSignal,
+  onProgress: (share: number) => void
+): Promise<Float32Array[] | null> {
+  let channels: Float32Array[] | null = null;
+  let rate = SOUND_RATE;
+  let next = NaN;
+  for await (const sample of new AudioSampleSink(track).samples(fromSec, toSec)) {
+    if (!channels) {
+      rate = sample.sampleRate;
+      const length = Math.ceil((toSec - fromSec) * rate);
+      channels = Array.from({ length: sample.numberOfChannels }, () => new Float32Array(length));
+    }
+    // Some files round their block times, and a block that is one sample off would click
+    const due = Math.round((sample.timestamp - fromSec) * rate);
+    const at = Math.abs(due - next) <= 1 ? next : due;
+    next = at + sample.numberOfFrames;
+    const frameOffset = Math.max(0, -at);
+    const frameCount = Math.min(sample.numberOfFrames, channels[0].length - at) - frameOffset;
+    if (frameCount > 0) {
+      channels.forEach((channel, planeIndex) =>
+        sample.copyTo(channel.subarray(at + frameOffset), { planeIndex, format: "f32-planar", frameOffset, frameCount })
+      );
+    }
+    onProgress((sample.timestamp - fromSec) / (toSec - fromSec) / 2);
+    sample.close();
+    // Leaving the loop stops the decoder as well
+    if (signal.aborted) break;
+  }
+  signal.throwIfAborted();
+  if (!channels) return null;
+  const count = channels.length;
+  // One after the other and in the same list, because a long song fills hundreds of megabytes
+  for (let c = 0; c < count; c++) {
+    channels[c] = await inPieces(rateSteps(channels[c], rate), signal, (share) => onProgress(0.5 + (c + share) / count / 2));
+  }
+  return channels;
+}
+
 class MediaRuntime {
   public readonly audioGraph = new StudioAudioGraph();
+  /** Goes up when another project takes over, so files that still load for the one before are not added to it */
+  public turn = 0;
   private videos = new Map<string, ManagedVideo[]>();
   private exactVideos = new Map<string, ManagedVideo>();
   private exactQueue = new Map<string, Promise<unknown>>();
@@ -75,6 +148,10 @@ class MediaRuntime {
   private imageEls = new Map<string, HTMLImageElement>();
   private generatedMattes = new Map<string, GeneratedMatteEntry>();
   private objectUrls = new Map<string, string>();
+  /** Seconds, for files whose decoders cannot tell the length themselves */
+  private lengths = new Map<string, number>();
+  /** The file behind each media item, so a project can be saved together with its media */
+  private sources = new Map<string, File>();
   private demoAudioReady = false;
   private compositeCanvas: HTMLCanvasElement | null = null;
   private offlineFrameRenderer:
@@ -131,6 +208,10 @@ class MediaRuntime {
   /** Media time of the picture each exact decoder last presented */
   private exactShown = new WeakMap<HTMLVideoElement, number>();
 
+  private lengthOf(id: string, v: HTMLVideoElement): number {
+    return Math.max(0.1, (v.duration === Infinity ? this.lengths.get(id) : v.duration) || 1);
+  }
+
   private async seekExactNow(materialId: string, targetSec: number): Promise<MediaFrame | null> {
     let entry = this.exactVideos.get(materialId);
     if (!entry) {
@@ -156,7 +237,7 @@ class MediaRuntime {
       });
 
     if (v.readyState < 2) await waitFor("loadeddata", 8000);
-    const dur = Math.max(0.1, v.duration || 1);
+    const dur = this.lengthOf(materialId, v);
     const target = Math.max(0, Math.min(dur - 0.015, targetSec));
     const onTarget = () => !v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - target) < 0.006;
 
@@ -248,16 +329,90 @@ class MediaRuntime {
     if (!objectUrl) {
       throw new Error("Only imported video files with an audio track can be extracted.");
     }
-    const resp = await fetch(objectUrl);
-    const arrayBuf = await resp.arrayBuffer();
+    const file =
+      (await this.sourceFile(videoMaterialId)) ?? new File([await fetch(objectUrl).then((r) => r.blob())], `${newAudioId}.mp4`, { type: "video/mp4" });
     const ctx = this.audioGraph.ensureContext();
-    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
     this.audioGraph.registerBuffer(newAudioId, decoded);
+    this.sources.set(newAudioId, file);
     const beatMap = analyzeAudioBeats(decoded, 4);
     return {
       durationUs: Math.round(decoded.duration * 1_000_000),
       beatMap,
     };
+  }
+
+  /**
+   * The sound the video clips make in the preview, for the export mix. Only the parts that are
+   * heard are decoded, one at a time. A file that can't be read is left out and named in `warning`.
+   */
+  public async renderClipSounds(
+    draft: DraftDocument,
+    signal: AbortSignal,
+    onProgress: (share: number) => void
+  ): Promise<{ sounds: PlacedSound[]; warning: string | null }> {
+    const plan = await inPieces(planSteps(draft), signal);
+    const total = plan.reduce((sum, clip) => sum + clip.endSec - clip.startSec, 0);
+    let done = 0;
+    const sounds: PlacedSound[] = [];
+    const unreadable: string[] = [];
+    for (const { id, name } of draft.materials.videos) {
+      const clips = plan.filter((clip) => clip.materialId === id);
+      const url = this.objectUrls.get(id);
+      if (!clips.length || !url) continue;
+      const input = new Input({
+        // Without this a dead URL is asked again for ever
+        source: new UrlSource(url, { getRetryDelay: () => null }),
+        formats: [MP4, QTFF, WEBM, MATROSKA, OGG],
+      });
+      try {
+        if (!(await input.getAudioTracks()).length) continue;
+        const [track] = await input.getAudioTracks({ filter: (t) => t.canDecode() });
+        if (!track) throw new Error("No decoder for this sound.");
+        for (const clip of clips) {
+          // A little more on both sides, for the fade-out and the search for look-alike spots. From a
+          // whole second, or the decoded blocks fall between two samples and tick where they meet
+          const fromSec = Math.floor(clip.sourceAt(clip.startSec) - 0.1);
+          const part = (from: number, to: number) => (share: number) =>
+            onProgress((done + (from + (to - from) * share) * (clip.endSec - clip.startSec)) / total);
+          const source = await readSound(track, fromSec, clip.sourceAt(clip.endSec) + 0.1, signal, part(0, 0.6));
+          if (source) {
+            const buffer = new AudioBuffer({ length: stretchLength(clip), numberOfChannels: source.length, sampleRate: SOUND_RATE });
+            const out = source.map((_, c) => buffer.getChannelData(c));
+            await inPieces(stretchSteps(source, fromSec, clip, out), signal, part(0.6, 1));
+            sounds.push({ startSec: Math.round(clip.startSec * SOUND_RATE) / SOUND_RATE, buffer });
+          }
+          done += clip.endSec - clip.startSec;
+        }
+      } catch (err) {
+        signal.throwIfAborted();
+        console.warn(`The sound of "${name}" could not be read:`, err);
+        unreadable.push(`"${name}"`);
+      } finally {
+        input.dispose();
+      }
+    }
+    const warning = unreadable.length
+      ? `The sound of ${unreadable.join(", ")} could not be read, so it is missing from this video.`
+      : null;
+    return { sounds, warning };
+  }
+
+  /** Everything that is heard in the edit, the same for every kind of export. Fails with an AbortError when `signal` stops it */
+  public async renderSound(
+    draft: DraftDocument,
+    signal: AbortSignal,
+    onProgress: (share: number) => void
+  ): Promise<{ buffer: AudioBuffer; warning: string | null }> {
+    const clips = await this.renderClipSounds(draft, signal, onProgress);
+    const buffer = await this.audioGraph.renderOfflineAudioBuffer(
+      draft.audioSegments,
+      draft.durationUs,
+      draft.trackControls.audio.muted,
+      draft.audioSettings,
+      clips.sounds
+    );
+    return { buffer, warning: clips.warning };
   }
 
   /** Start capturing live microphone voiceover */
@@ -296,12 +451,12 @@ class MediaRuntime {
     this.micRecorder = null;
     this.micStream = null;
 
-    const blob = new Blob(this.micChunks, { type: rec.mimeType || "audio/webm" });
+    const file = new File(this.micChunks, `${newAudioId}.webm`, { type: rec.mimeType || "audio/webm" });
     this.micChunks = [];
-    const arrayBuf = await blob.arrayBuffer();
     const ctx = this.audioGraph.ensureContext();
-    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
     this.audioGraph.registerBuffer(newAudioId, decoded);
+    this.sources.set(newAudioId, file);
     const beatMap = analyzeAudioBeats(decoded, 1);
     return {
       durationUs: Math.max(300_000, Math.round(decoded.duration * 1_000_000)),
@@ -325,9 +480,9 @@ class MediaRuntime {
     file: File
   ): Promise<{ durationUs: number; beatMap: BeatMap }> {
     const ctx = this.audioGraph.ensureContext();
-    const arrayBuf = await file.arrayBuffer();
-    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
     this.audioGraph.registerBuffer(id, decoded);
+    this.sources.set(id, file);
     const beatMap = analyzeAudioBeats(decoded, 4);
     return {
       durationUs: Math.round(decoded.duration * 1_000_000),
@@ -354,6 +509,7 @@ class MediaRuntime {
         settled = true;
         this.snapshotVideoFrame(entry);
         this.objectUrls.set(id, objectUrl);
+        this.lengths.set(id, video.duration);
         // Second decoder is warmed up front so the first transition has a live handle
         this.videos.set(id, [entry, this.createDecoder(objectUrl)]);
         resolve({
@@ -364,7 +520,16 @@ class MediaRuntime {
         });
       };
 
-      video.onloadeddata = () => {
+      const fail = (reason: string) => {
+        if (settled) return;
+        settled = true;
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error(reason));
+      };
+
+      video.onloadeddata = async () => {
+        await findLength(video);
+        if (video.duration === Infinity) return fail("It does not say how long it is. Convert it to MP4, then import that file.");
         const seekTarget = Math.min(0.4, (video.duration || 1) * 0.12);
         const onInitSeek = () => {
           video.removeEventListener("seeked", onInitSeek);
@@ -376,6 +541,8 @@ class MediaRuntime {
           finish(thumb);
         };
         video.addEventListener("seeked", onInitSeek);
+        // A file with a damaged index may never get there; its first frame will do
+        window.setTimeout(() => settled || onInitSeek(), 3000);
         try {
           video.currentTime = seekTarget;
         } catch {
@@ -384,13 +551,7 @@ class MediaRuntime {
         }
       };
 
-      video.onerror = () => {
-        if (!settled) {
-          settled = true;
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error("Could not decode the selected video file."));
-        }
-      };
+      video.onerror = () => fail("Could not decode the selected video file.");
     });
   }
 
@@ -510,7 +671,7 @@ class MediaRuntime {
     const entry = this.acquireDecoder(materialId, owner, targetSec);
     if (!entry) return null;
     const v = entry.el;
-    const dur = Math.max(0.1, v.duration || 1);
+    const dur = this.lengthOf(materialId, v);
     const clampedTarget = Math.max(0, Math.min(dur - 0.02, targetSec));
     // play() on an ended element restarts from zero, so the tail is seek-driven too
     const seekDriven = playbackRate < MIN_PLAY_RATE || clampedTarget > dur - 0.08;
@@ -636,6 +797,34 @@ class MediaRuntime {
     this.generatedMattes.set(id, entry);
   }
 
+  public generatedMatte(id: string): GeneratedMatteEntry | undefined {
+    return this.generatedMattes.get(id);
+  }
+
+  public keepSource(id: string, file: File): void {
+    this.sources.set(id, file);
+  }
+
+  /** Null for media that came with the app or was never loaded */
+  public async sourceFile(id: string): Promise<File | null> {
+    const known = this.sources.get(id);
+    if (known) return known;
+    const url = this.objectUrls.get(id);
+    if (!url?.startsWith("blob:")) return null;
+    const blob = await fetch(url).then((r) => r.blob());
+    const file = new File([blob], `${id}.${blob.type.split("/")[1]?.replace("jpeg", "jpg") || "mp4"}`, { type: blob.type });
+    this.sources.set(id, file);
+    return file;
+  }
+
+  /** Frees everything of the open project, before another one opens */
+  public closeProject(): void {
+    for (const id of new Set([...this.videos.keys(), ...this.imageEls.keys(), ...this.generatedMattes.keys()])) this.disposeMedia(id);
+    this.sources.clear();
+    this.audioGraph.closeProject();
+    this.demoAudioReady = false;
+  }
+
   public isGeneratedMatte(id: string | undefined): boolean {
     if (!id) return false;
     return this.generatedMattes.has(id);
@@ -681,6 +870,9 @@ class MediaRuntime {
     this.exactQueue.delete(id);
     this.imageEls.delete(id);
     this.generatedMattes.delete(id);
+    this.sources.delete(id);
+    this.lengths.delete(id);
+    this.audioGraph.dropBuffer(id);
     const url = this.objectUrls.get(id);
     if (url) {
       URL.revokeObjectURL(url);

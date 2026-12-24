@@ -17,6 +17,7 @@ import { useEditorStore, type LeftTabId } from "@/store/useEditorStore";
 import { FontControls } from "./inspector/FontControls";
 import { BeatDipPanel } from "./inspector/BeatDipControls";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
+import { mayLeave, takeProjectFile } from "./projectStore";
 import { mediaRuntime } from "./mediaRuntime";
 
 const CAPTION_STYLES: Array<{ id: CaptionStylePreset; label: string; desc: string }> = [
@@ -151,7 +152,7 @@ export function LeftLibraryPanel() {
   ];
 
   const handleFiles = async (files: FileList | File[]) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || takeProjectFile(files)) return;
     setErrorMsg(null);
     setBusyMsg(`Importing ${files.length} file${files.length > 1 ? "s" : ""}...`);
     const { errors } = await importMediaFiles(files, { autoAddToTimeline: true });
@@ -347,7 +348,7 @@ export function LeftLibraryPanel() {
                 </p>
                 <button
                   type="button"
-                  onClick={triggerLoadDemoProject}
+                  onClick={() => mayLeave() && triggerLoadDemoProject()}
                   className="w-full p-3 rounded border border-hairline bg-void hover:border-muted/70 hover:bg-elevated text-left transition-colors space-y-1"
                 >
                   <p className="text-xs font-semibold text-ink">Load Demo Project</p>
@@ -383,10 +384,8 @@ export function LeftLibraryPanel() {
                         </span>
                         <button
                           type="button"
-                          onClick={() => {
-                            mediaRuntime.disposeMedia(v.id);
-                            removeVideoMaterial(v.id);
-                          }}
+                          // Its media stays loaded until the project closes, so undo brings the clips back
+                          onClick={() => removeVideoMaterial(v.id)}
                           aria-label={`Delete ${v.name}`}
                           title="Delete from project"
                           className="absolute top-1 right-1 w-5 h-5 rounded bg-void/90 border border-hairline text-[11px] font-mono text-muted hover:text-red-text hover:border-red-brand flex items-center justify-center"
@@ -463,7 +462,7 @@ export function LeftLibraryPanel() {
                 </p>
                 <button
                   type="button"
-                  onClick={triggerLoadDemoProject}
+                  onClick={() => mayLeave() && triggerLoadDemoProject()}
                   className="px-3 py-1.5 rounded border border-hairline bg-surface text-xs text-ink hover:border-muted"
                 >
                   Load Demo 124 BPM Track

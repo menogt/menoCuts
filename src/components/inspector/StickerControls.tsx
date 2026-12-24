@@ -15,6 +15,7 @@ export function StickerControls({ st, draft }: { st: StickerOverlay; draft: Draf
   );
   const thumb = draft.materials.videos.find((m) => m.id === under?.materialId)?.thumbnailUrl;
   const layer: OverlayLayer = st.layer ?? "top";
+  const images = draft.materials.videos.filter((m) => m.kind === "image");
   const setSnap = (us: number | undefined) => undoable(() => updateSticker(st.id, { snapOpenAtUs: us }));
 
   return (
@@ -43,6 +44,25 @@ export function StickerControls({ st, draft }: { st: StickerOverlay; draft: Draf
           </p>
         )}
       </div>
+
+      <label className="flex items-center justify-between gap-2 text-xs text-muted">
+        Move with the clip&apos;s camera
+        <input type="checkbox" checked={Boolean(st.inScene)} onChange={(e) => undoable(() => updateSticker(st.id, { inScene: e.target.checked || undefined }))} />
+      </label>
+
+      {st.kind === "picture" && (
+        <label className="block space-y-1 text-xs text-muted">
+          Picture
+          <select className={fieldClass} value={st.materialId ?? ""} onChange={(e) => undoable(() => updateSticker(st.id, { materialId: e.target.value || undefined }))}>
+            <option value="">{images.length ? "Newest image" : "Import an image first"}</option>
+            {images.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
 
       <div className="flex items-center justify-between gap-2 text-xs">
         <label htmlFor="st-color" className="text-muted">

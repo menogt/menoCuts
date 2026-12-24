@@ -20,12 +20,17 @@ import {
 import { installAgentBridge } from "./agentBridge";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
+import { projectDrawn } from "./projectStore";
 
 function getDimensionsForAspect(ratio: AspectRatio): { width: number; height: number } {
   if (ratio === "9:16") return { width: 540, height: 960 };
   if (ratio === "1:1") return { width: 720, height: 720 };
   return { width: 960, height: 540 };
 }
+
+/** How long the preview keeps drawing at full speed after the last change, and how often it draws once it rests */
+const SETTLE_MS = 1500;
+const RESTING_MS = 250;
 
 export function PreviewCanvas() {
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -37,11 +42,8 @@ export function PreviewCanvas() {
 
   const [webglError, setWebglError] = useState<string | null>(null);
   const [choperisCompare, setChoperisCompare] = useState(false);
-  const [motionBlurEnabled, setMotionBlurEnabled] = useState(true);
   const choperisCompareRef = useRef(false);
   choperisCompareRef.current = choperisCompare;
-  const motionBlurEnabledRef = useRef(true);
-  motionBlurEnabledRef.current = motionBlurEnabled;
 
   const draft = useEditorStore((s) =>
     s.shadowProposal && s.previewingShadow ? s.shadowProposal.draft : s.draft
@@ -50,7 +52,8 @@ export function PreviewCanvas() {
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const compareSplitEnabled = useEditorStore((s) => s.compareSplitEnabled);
   const compareSplitX = useEditorStore((s) => s.compareSplitX);
-  const captionsEnabled = useEditorStore((s) => s.captionsEnabled);
+  const captionsEnabled = useEditorStore((s) => s.draft.captionsEnabled !== false);
+  const motionBlurEnabled = useEditorStore((s) => s.draft.motionBlurEnabled !== false);
   const shadowProposal = useEditorStore((s) => s.shadowProposal);
   const previewingShadow = useEditorStore((s) => s.previewingShadow);
 
@@ -59,7 +62,7 @@ export function PreviewCanvas() {
   const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
   const setCompareSplitEnabled = useEditorStore((s) => s.setCompareSplitEnabled);
   const setCompareSplitX = useEditorStore((s) => s.setCompareSplitX);
-  const toggleCaptionsEnabled = useEditorStore((s) => s.toggleCaptionsEnabled);
+  const toggleSwitch = useEditorStore((s) => s.toggleSwitch);
   const setPreviewingShadow = useEditorStore((s) => s.setPreviewingShadow);
   const commitShadowProposal = useEditorStore((s) => s.commitShadowProposal);
   const discardShadowProposal = useEditorStore((s) => s.discardShadowProposal);
@@ -148,6 +151,10 @@ export function PreviewCanvas() {
   useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
+    let shown: unknown[] = [];
+    let changedAt = 0;
+    let drawnAt = 0;
+    let failed: unknown = null;
 
     const drawChoperisStackedCompare = (
       targetCtx: CanvasRenderingContext2D,
@@ -233,8 +240,8 @@ export function PreviewCanvas() {
       const settings: FrameSettings = {
         width,
         height,
-        captionsEnabled: state.captionsEnabled,
-        motionBlur: motionBlurEnabledRef.current,
+        captionsEnabled: state.draft.captionsEnabled !== false,
+        motionBlur: state.draft.motionBlurEnabled !== false,
       };
       const plan = planFrame(active, playUs);
       const input = await driveAsync(composeFrame(active, plan, playUs, settings, scratch), (r) =>
@@ -276,14 +283,11 @@ export function PreviewCanvas() {
       mediaRuntime.setOfflineExportActive(false);
     };
 
-    const tick = (now: number) => {
+    const draw = (now: number) => {
       const dtSec = Math.min(0.08, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
 
-      if (mediaRuntime.isOfflineExportActive()) {
-        rafId = requestAnimationFrame(tick);
-        return;
-      }
+      if (mediaRuntime.isOfflineExportActive()) return;
 
       const state = useEditorStore.getState();
       const active = state.getActiveDraft();
@@ -312,6 +316,14 @@ export function PreviewCanvas() {
       const ovCanvas = overlayCanvasRef.current;
       const scratch = scratchRef.current;
 
+      // A still picture is not drawn 60 times a second: full speed while something changes and shortly after,
+      // then slowly, for video frames, fonts and shaders that arrive late
+      const showing = [state, playUs, comp, choperisCompareRef.current];
+      if (state.isPlaying || showing.some((value, i) => value !== shown[i])) changedAt = now;
+      shown = showing;
+      if (now - changedAt > SETTLE_MS && now - drawnAt < RESTING_MS) return;
+      drawnAt = now;
+
       if (comp && glCanvas && scratch) {
         const { width, height } = getDimensionsForAspect(active.aspectRatio);
         sizeCanvas(glCanvas, width, height);
@@ -320,8 +332,8 @@ export function PreviewCanvas() {
         const settings: FrameSettings = {
           width,
           height,
-          captionsEnabled: state.captionsEnabled,
-          motionBlur: motionBlurEnabledRef.current,
+          captionsEnabled: state.draft.captionsEnabled !== false,
+          motionBlur: state.draft.motionBlurEnabled !== false,
         };
         const plan = planFrame(active, playUs);
 
@@ -357,8 +369,23 @@ export function PreviewCanvas() {
           }
         }
       }
+      projectDrawn(active.id);
+    };
 
+    const tick = (now: number) => {
+      // Asked for first, so a picture that cannot be drawn does not stop the ones after it
       rafId = requestAnimationFrame(tick);
+      try {
+        draw(now);
+      } catch (err) {
+        const { draft: edit, setStatusNotice } = useEditorStore.getState();
+        // Said once for each state of the edit
+        if (failed !== edit) {
+          console.error("The preview could not draw this picture:", err);
+          setStatusNotice("Something at this point of the timeline cannot be drawn. Undo the last change, or delete what stands there.");
+        }
+        failed = edit;
+      }
     };
 
     rafId = requestAnimationFrame(tick);
@@ -517,7 +544,7 @@ export function PreviewCanvas() {
           </button>
           <button
             type="button"
-            onClick={() => setMotionBlurEnabled(!motionBlurEnabled)}
+            onClick={() => toggleSwitch("motionBlurEnabled")}
             aria-pressed={motionBlurEnabled}
             title="Toggle velocity-linked GPU Motion Blur (Gio AMV rule: check graphs OFF first, then turn ON)"
             className={`hidden sm:inline-block px-2 py-1 rounded border text-[11px] font-mono ${
@@ -528,7 +555,7 @@ export function PreviewCanvas() {
           </button>
           <button
             type="button"
-            onClick={toggleCaptionsEnabled}
+            onClick={() => toggleSwitch("captionsEnabled")}
             aria-pressed={captionsEnabled}
             className={`hidden sm:inline-block px-2 py-1 rounded border text-[11px] ${
               captionsEnabled ? "border-muted/50 text-ink bg-elevated" : "border-hairline text-muted hover:text-ink bg-void"

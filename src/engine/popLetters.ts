@@ -1,12 +1,15 @@
+import { drawSlam } from "./slamText";
 import { drawTitle3D } from "./text3d";
 import type { KineticCaptionClip, PopLine } from "./types";
+import { drawWallText } from "./wallText";
 
 /**
  * Letter-by-letter lyric type: every letter has its own size, tilt and colour and flies into
  * place on its own beat. Looks: glow, neon (tinted fill, bright outline), sticker (dark
  * outline), block (letters on black slabs), wire (constellation outline), chrome (dark metal
  * with a bright bevel), tube (serif neon tubing), metal3d and emblem3d (solid 3D letters, see
- * text3d.ts). cinema and ice do not fly: cinema letters fade in left to right, ice in any order.
+ * text3d.ts), wall3d (solid letters standing on a wall, see wallText.ts). cinema and ice do not
+ * fly: cinema letters fade in left to right, ice in any order. slam moves whole words, see slamText.ts.
  */
 
 const COLORS: Record<string, string> = {
@@ -368,6 +371,11 @@ export function drawPopLetters(
     const cx = ((line.x + (line.drift?.[0] ?? 0) * travel) / 100) * width;
     const cy = ((line.y + (line.drift?.[1] ?? 0) * travel) / 100) * height;
 
+    if (line.look === "wall3d") return drawWallText(ctx, line, font, lineUs / 1e6);
+    if (line.look === "slam") {
+      drawSlam(ctx, { line, font, palette: COLORS, x: cx, y: cy, size: line.size * s, age: lineUs / 1e6, left: leftUs / 1e6, width, height });
+      return;
+    }
     if (line.look === "metal3d" || line.look === "emblem3d") {
       drawTitle3D(ctx, {
         line, font, size: line.size * s, x: cx, y: cy,

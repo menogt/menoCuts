@@ -13,6 +13,12 @@ import {
  * Fade In/Out, Speed, Pitch, Stereo Pan, Noise Reduction, 3-Band EQ, and 8 Voice FX.
  */
 
+/** Finished sound at 48 kHz and where it starts in the mix */
+export interface PlacedSound {
+  startSec: number;
+  buffer: AudioBuffer;
+}
+
 export interface SfxCatalogItem {
   kind: SfxKind;
   name: string;
@@ -420,7 +426,6 @@ export class StudioAudioGraph {
   private ctx: AudioContext | null = null;
   private limiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
-  private streamDest: MediaStreamAudioDestinationNode | null = null;
 
   private buffers = new Map<string, AudioBuffer>();
   private activeChains = new Map<string, ActiveVoiceChain>();
@@ -440,18 +445,11 @@ export class StudioAudioGraph {
       this.limiter.release.value = 0.12;
 
       this.masterGain = this.ctx.createGain();
-      this.streamDest = this.ctx.createMediaStreamDestination();
 
       this.limiter.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
-      this.masterGain.connect(this.streamDest);
     }
     return this.ctx;
-  }
-
-  public getExportAudioStream(): MediaStream | null {
-    this.ensureContext();
-    return this.streamDest?.stream ?? null;
   }
 
   public registerBuffer(id: string, buf: AudioBuffer): void {
@@ -460,6 +458,10 @@ export class StudioAudioGraph {
 
   public getBuffer(id: string): AudioBuffer | undefined {
     return this.buffers.get(id);
+  }
+
+  public dropBuffer(id: string): void {
+    this.buffers.delete(id);
   }
 
   private disposeChain(chain: ActiveVoiceChain): void {
@@ -747,16 +749,23 @@ export class StudioAudioGraph {
     return this.activeChains.size > 0;
   }
 
+  /** Decoded songs are big, so they go when their project closes */
+  public closeProject(): void {
+    this.stop();
+    this.buffers.clear();
+  }
+
   /**
    * Render all AudioSegments with exact trim, fades, speed, pitch, pan, 3-band EQ,
    * Voice FX, noise reduction, and master limiter into a stereo 48 kHz AudioBuffer
-   * (used by WebCodecs browser MP4 export and WAV encoding).
+   * (used by WebCodecs browser MP4 export and WAV encoding), with the video clips' own sound.
    */
   public async renderOfflineAudioBuffer(
     segments: AudioSegment[],
     totalDurationUs: number,
     trackMuted: boolean,
-    masterSettings: AudioTrackSettings
+    masterSettings: AudioTrackSettings,
+    clipSounds: PlacedSound[] = []
   ): Promise<AudioBuffer> {
     const sampleRate = 48000;
     const durationSec = Math.max(0.5, totalDurationUs / US_PER_SEC);
@@ -878,30 +887,20 @@ export class StudioAudioGraph {
       }
     }
 
-    return offCtx.startRendering();
-  }
+    // As in the preview, the audio track's mute and EQ don't reach the clips. Only the limiter does
+    for (const { startSec, buffer } of clipSounds) {
+      const src = offCtx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(limiter);
+      src.start(startSec);
+    }
 
-  /**
-   * Render all AudioSegments into a lossless 48 kHz 16-bit WAV Blob
-   * for deterministic frame-by-frame local FFmpeg MP4 export.
-   */
-  public async renderOfflineWav(
-    segments: AudioSegment[],
-    totalDurationUs: number,
-    trackMuted: boolean,
-    masterSettings: AudioTrackSettings
-  ): Promise<Blob> {
-    const rendered = await this.renderOfflineAudioBuffer(
-      segments,
-      totalDurationUs,
-      trackMuted,
-      masterSettings
-    );
-    return encodeAudioBufferToWav(rendered);
+    return offCtx.startRendering();
   }
 }
 
-function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
+/** Lossless 16-bit file for the local FFmpeg export */
+export function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
   const numCh = Math.min(2, buffer.numberOfChannels);
   const sr = buffer.sampleRate;
   const len = buffer.length;

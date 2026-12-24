@@ -1,6 +1,7 @@
 "use client";
 
 import { getDisplayFontFamily } from "@/engine/captions";
+import { mediaKindOf, type MediaKind } from "@/engine/projectFile";
 import {
   createDefaultAudioSegment,
   createDefaultAudioSettings,
@@ -24,6 +25,19 @@ import {
 import { useEditorStore } from "@/store/useEditorStore";
 import { mediaRuntime } from "./mediaRuntime";
 
+/** Loads a media file under the given id. From then on the project can be saved together with it */
+export async function loadMediaFile(id: string, file: File, kind: MediaKind): Promise<{ video: VideoMaterial } | { audio: AudioMaterial }> {
+  const name = file.name.replace(/\.[^.]+$/, "");
+  if (kind === "audio") return { audio: { id, name, kind: "uploaded", ...(await mediaRuntime.loadUploadedAudio(id, file)) } };
+  const objectUrl = URL.createObjectURL(file);
+  const info =
+    kind === "image"
+      ? { ...(await mediaRuntime.registerImageElement(id, objectUrl)), durationUs: 5 * US_PER_SEC }
+      : await mediaRuntime.registerVideoElement(id, objectUrl);
+  mediaRuntime.keepSource(id, file);
+  return { video: { id, name, kind, objectUrl, accentHex: "#373e51", ...info } };
+}
+
 /**
  * Shared multi-file importer used by both the Media "+ Import" dropzone
  * and dropping files directly onto the Timeline (CapCut-style).
@@ -37,64 +51,26 @@ export async function importMediaFiles(
   let importedCount = 0;
 
   const store = useEditorStore.getState();
+  const { turn } = mediaRuntime;
+  const left = () => mediaRuntime.turn !== turn || useEditorStore.getState().draft.id !== store.draft.id;
 
-  for (const file of list) {
+  for (const [at, file] of list.entries()) {
     try {
-      if (file.type.startsWith("audio/") || /\.(mp3|wav|ogg|m4a|flac|aac)$/i.test(file.name)) {
-        const id = `audio-up-${Date.now()}-${Math.floor(Math.random() * 999)}`;
-        const { durationUs, beatMap } = await mediaRuntime.loadUploadedAudio(id, file);
-        store.addAudioMaterial({
-          id,
-          name: file.name.replace(/\.[^.]+$/, ""),
-          kind: "uploaded",
-          durationUs,
-          beatMap,
-        });
-        importedCount++;
-      } else if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name)) {
-        const id = `img-up-${Date.now()}-${Math.floor(Math.random() * 999)}`;
-        const objectUrl = URL.createObjectURL(file);
-        const { width, height, thumbnailUrl } = await mediaRuntime.registerImageElement(id, objectUrl);
-        store.addVideoMaterial(
-          {
-            id,
-            name: file.name.replace(/\.[^.]+$/, ""),
-            kind: "image",
-            objectUrl,
-            thumbnailUrl,
-            durationUs: 5 * US_PER_SEC,
-            width,
-            height,
-            accentHex: "#373e51",
-          },
-          options.autoAddToTimeline ?? true
-        );
-        importedCount++;
-      } else if (file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v|mkv)$/i.test(file.name)) {
-        const id = `vid-up-${Date.now()}-${Math.floor(Math.random() * 999)}`;
-        const objectUrl = URL.createObjectURL(file);
-        const { durationUs, width, height, thumbnailUrl } = await mediaRuntime.registerVideoElement(
-          id,
-          objectUrl
-        );
-        store.addVideoMaterial(
-          {
-            id,
-            name: file.name.replace(/\.[^.]+$/, ""),
-            kind: "video",
-            objectUrl,
-            thumbnailUrl,
-            durationUs,
-            width,
-            height,
-            accentHex: "#373e51",
-          },
-          options.autoAddToTimeline ?? true
-        );
-        importedCount++;
-      } else {
+      const kind = mediaKindOf(file);
+      if (!kind) {
         errors.push(`Unsupported file type: ${file.name}`);
+        continue;
       }
+      const id = `${{ audio: "audio", image: "img", video: "vid" }[kind]}-up-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+      const loaded = await loadMediaFile(id, file, kind);
+      if (left()) {
+        mediaRuntime.disposeMedia(id);
+        errors.push(`Not imported, because another project was opened: ${list.slice(at).map((f) => f.name).join(", ")}`);
+        break;
+      }
+      if ("audio" in loaded) store.addAudioMaterial(loaded.audio);
+      else store.addVideoMaterial(loaded.video, options.autoAddToTimeline ?? true);
+      importedCount++;
     } catch (err) {
       errors.push(
         `${file.name}: ${err instanceof Error ? err.message : "could not be decoded"}`
@@ -120,6 +96,7 @@ export function triggerLoadDemoProject(): void {
  * Optics Warp, Obsidian Cyan LUT, Xenoz Velocity curve, and Stretch-Slam / Marquee text effect.
  */
 export async function triggerLoadXenozRemakeProject(): Promise<void> {
+  const { turn } = mediaRuntime;
   const store = useEditorStore.getState();
   store.setStatusNotice("Loading Solo Leveling raw remake clips & Xenoz AMV stack...");
 
@@ -353,6 +330,7 @@ export async function triggerLoadXenozRemakeProject(): Promise<void> {
     trackControls: createDefaultTrackControls(),
   };
 
+  if (mediaRuntime.turn !== turn) return;
   store.loadCustomDraft(
     draft,
     `Loaded Solo Leveling Xenoz Remake (${videoSegments.length} cuts, Obsidian Cyan LUT, Deep Glow, S_Shake, Optics Warp).`
@@ -372,6 +350,7 @@ export async function triggerLoadXenozRemakeProject(): Promise<void> {
  *   6) Giant luminous bokeh orb wipe -> Starburst hyperspace tunnel zoom-through -> Horizontal cyan eye flare glint
  */
 export async function triggerLoadRztrcRemakeProject(): Promise<void> {
+  const { turn } = mediaRuntime;
   const store = useEditorStore.getState();
   store.setStatusNotice("Loading Apothecary Diaries study timeline & kinetic display stack...");
 
@@ -1214,6 +1193,7 @@ export async function triggerLoadRztrcRemakeProject(): Promise<void> {
     trackControls: createDefaultTrackControls(),
   };
 
+  if (mediaRuntime.turn !== turn) return;
   store.loadCustomDraft(
     draft,
     `Loaded Apothecary Diaries rztrc Remake (${videoSegments.length} cuts, Dual Emerald/Indigo LUTs, 3D Starfield Cards, Cursor Click, Starburst Tunnel).`
@@ -1231,6 +1211,7 @@ export async function triggerLoadRztrcRemakeProject(): Promise<void> {
  * - Optical Feet Stage Relighting, Hollow Outlined Drifting Thumbs-Up, Iridescent Pastel Orb + Orb-Hugging Arc Text, and zero-flash-box V2 Typography
  */
 export async function triggerLoadRztrcV2Project(): Promise<void> {
+  const { turn } = mediaRuntime;
   const store = useEditorStore.getState();
   store.setStatusNotice("Loading Apothecary Diaries rztrc Remake V2 (1:1 Frame-Matched)...");
 
@@ -2262,6 +2243,7 @@ export async function triggerLoadRztrcV2Project(): Promise<void> {
     trackControls: createDefaultTrackControls(),
   };
 
+  if (mediaRuntime.turn !== turn) return;
   store.loadCustomDraft(
     draft,
     `Loaded Apothecary Diaries rztrc Remake V2 (${videoSegments.length} cuts, 1:1 Frame-Matched Shaders, Keyframes & Typography).`
@@ -2275,6 +2257,7 @@ export async function triggerLoadRztrcV2Project(): Promise<void> {
  * using 100% original procedural demo visuals and synthesized 124 BPM audio.
  */
 export async function triggerLoadEmeraldPopPack(): Promise<void> {
+  const { turn } = mediaRuntime;
   const store = useEditorStore.getState();
   if (typeof document !== "undefined" && "fonts" in document) {
     const disp = getDisplayFontFamily().split(",")[0].trim();
@@ -2411,6 +2394,7 @@ export async function triggerLoadEmeraldPopPack(): Promise<void> {
     { id: "em-fx-shake", kind: "circular-shake", name: "Circular X/Y + Swing", enabled: true, intensity: 0.1, speed: 0.7, beatReactive: true, zOrder: 3, startUs: 0, durationUs: totalUs },
   ];
 
+  if (mediaRuntime.turn !== turn) return;
   store.loadCustomDraft(
     {
       id: "style-pack-emerald-glow-pop",
@@ -2462,6 +2446,7 @@ export async function triggerLoadEmeraldPopPack(): Promise<void> {
  * Deep Glow, Optics Warp, S_Shake, and kinetic stretch titles with zero copyrighted assets.
  */
 export async function triggerLoadObsidianVelocityPack(): Promise<void> {
+  const { turn } = mediaRuntime;
   const store = useEditorStore.getState();
   mediaRuntime.ensureDemoAudio();
   const thumbs: [string, string, string] = [
@@ -2578,6 +2563,7 @@ export async function triggerLoadObsidianVelocityPack(): Promise<void> {
     };
   };
 
+  if (mediaRuntime.turn !== turn) return;
   store.loadCustomDraft(
     {
       id: "style-pack-obsidian-velocity",

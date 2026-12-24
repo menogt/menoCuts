@@ -14,6 +14,61 @@ import {
  * starfield sky replacements, silhouette rim-aura glow, and foreground-occluded stickers.
  */
 
+/** Where the cropped picture lies on the canvas: x, y, width, height */
+function pictureRect(seg: VideoSegment, sw: number, sh: number, w: number, h: number): [number, number, number, number] {
+  const crop = seg.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
+  const cw = Math.max(2, sw * (1 - crop.left - crop.right));
+  const ch = Math.max(2, sh * (1 - crop.top - crop.bottom));
+  const fit = seg.fitMode === "cover" ? Math.max(w / cw, h / ch) : Math.min(w / cw, h / ch);
+  return [(w - cw * fit) * 0.5, (h - ch * fit) * 0.5, cw * fit, ch * fit];
+}
+
+/** The picture and its eight mirrored neighbours */
+export function drawMirrored(ctx: CanvasRenderingContext2D, seg: VideoSegment, sw: number, sh: number, w: number, h: number, draw: () => void): void {
+  const [, , dw, dh] = pictureRect(seg, sw, sh, w, h);
+  for (const ix of [-1, 0, 1]) {
+    for (const iy of [-1, 0, 1]) {
+      ctx.save();
+      ctx.translate(w * 0.5 + dw * ix, h * 0.5 + dh * iy);
+      ctx.scale(ix ? -1 : 1, iy ? -1 : 1);
+      ctx.translate(-w * 0.5, -h * 0.5);
+      draw();
+      ctx.restore();
+    }
+  }
+}
+
+/** Fills what a cropped picture leaves free of the canvas with its mirror image, so edges mirrored later start at the picture and not at black bars */
+export function fillWithMirror(ctx: CanvasRenderingContext2D, seg: VideoSegment, sw: number, sh: number, w: number, h: number): void {
+  const [x, y, dw, dh] = pictureRect(seg, sw, sh, w, h);
+  const flip = (upright: boolean, edge: number, side: 1 | -1, gap: number, size: number) => {
+    const from = side > 0 ? edge : edge - Math.min(gap, size);
+    const long = Math.min(gap, size);
+    ctx.save();
+    if (upright) {
+      ctx.translate(0, 2 * edge);
+      ctx.scale(1, -1);
+      ctx.drawImage(ctx.canvas, 0, from, w, long, 0, from, w, long);
+    } else {
+      ctx.translate(2 * edge, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(ctx.canvas, from, 0, long, h, from, 0, long, h);
+    }
+    ctx.restore();
+  };
+  // A row that is only half covered counts as outside
+  if (y > 0.5) {
+    const [top, bottom] = [Math.ceil(y - 0.01), Math.floor(y + dh + 0.01)];
+    flip(true, top, 1, top, bottom - top);
+    flip(true, bottom, -1, h - bottom, bottom - top);
+  }
+  if (x > 0.5) {
+    const [left, right] = [Math.ceil(x - 0.01), Math.floor(x + dw + 0.01)];
+    flip(false, left, 1, left, right - left);
+    flip(false, right, -1, w - right, right - left);
+  }
+}
+
 export function drawCroppedToContext(
   ctx: CanvasRenderingContext2D,
   src: CanvasImageSource,
@@ -28,11 +83,9 @@ export function drawCroppedToContext(
   const sy = sh * crop.top;
   const cw = Math.max(2, sw * (1 - crop.left - crop.right));
   const ch = Math.max(2, sh * (1 - crop.top - crop.bottom));
-
-  const fit = seg.fitMode === "cover" ? Math.max(w / cw, h / ch) : Math.min(w / cw, h / ch);
-  const dw = cw * fit;
-  const dh = ch * fit;
-  ctx.drawImage(src, sx, sy, cw, ch, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
+  // Shrinking 1080p footage without this leaves dotted lines
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(src, sx, sy, cw, ch, ...pictureRect(seg, sw, sh, w, h));
 }
 
 /**
@@ -490,10 +543,10 @@ export function compositeMaskedSubject(
     for (let left = Math.min(3, mask.rimGlow); left > 0.02; left -= 1) layers.push(Math.min(1, left));
     targetCtx.save();
     targetCtx.globalCompositeOperation = "screen";
-    for (const [radius, alpha] of layers.flatMap((gain) => [
+    for (const [radius, alpha] of layers.flatMap((gain) => (mask.rimReach ? [[mask.rimReach, gain]] : [
       [18, 0.85 * gain],
       [5, 0.8 * gain],
-    ])) {
+    ]))) {
       targetCtx.filter = `blur(${(radius * s).toFixed(2)}px)`;
       targetCtx.globalAlpha = tr.opacity * alpha;
       targetCtx.drawImage(alphaCanvas, 0, 0);

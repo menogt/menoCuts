@@ -140,6 +140,7 @@ export interface EffectInstance {
   strength?: Array<{ atUs: number; value: number }>;
   /** Works on V1's picture before the colour grade and its table, so the colours sit on top of the effect */
   underGrade?: boolean;
+  follow?: MusicFollow[];
 }
 
 export type TransitionKind =
@@ -283,7 +284,11 @@ export interface TransformKeyframe {
   blur?: number;
   /** V2: only what is brighter than this shows, 0 = everything. Falling from 1 to 0 draws the picture in from its highlights */
   luma?: number;
+  /** What a hit move added to this key, so the move can be taken off again */
+  hit?: HitOffset;
 }
+
+export type HitOffset = Partial<Record<"scale" | "xOffset" | "yOffset" | "rotationDeg" | "bend" | "stretch", number>>;
 
 export type StickerKind =
   | "rec-frame"
@@ -335,6 +340,7 @@ export interface StickerOverlay {
   snapOpenAtUs?: number;
   /** Optional tint for flares / behind-text */
   colorHex?: string;
+  follow?: MusicFollow[];
 }
 
 export interface TimelineMarker {
@@ -361,6 +367,8 @@ export interface SceneCuts {
   startUs: number;
   endUs: number;
   cutsUs: number[];
+  /** Stretches without a picture, such as black. Their edges are in `cutsUs` too */
+  blank?: TimeRangeUs[];
 }
 
 export interface VideoMaterial {
@@ -375,6 +383,14 @@ export interface VideoMaterial {
   height: number;
   accentHex: string;
   sceneCuts?: SceneCuts;
+  movement?: FootageMovement;
+}
+
+/** How much the picture changes from step to step, a byte each as base64. Hard cuts count as no movement */
+export interface FootageMovement {
+  startUs: number;
+  stepUs: number;
+  values: string;
 }
 
 export interface BeatMap {
@@ -385,6 +401,60 @@ export interface BeatMap {
   energyCurve: number[];
   waveformPeaks: number[];
   gear: 1 | 2 | 4;
+  /** Drums, sections, drops and loudness. Sounds analysed by an older version, and very short ones, have none */
+  music?: MusicData;
+}
+
+/** The rest of a song's music map, in song time like the beats */
+export interface MusicData {
+  /** One tempo fits the whole song */
+  steady: boolean;
+  /** In time order */
+  hits: MusicHit[];
+  /** In time order, from the start to the end of the song */
+  sections: MusicSection[];
+  /** Strongest first */
+  dropsUs: number[];
+  /** A byte (0..255) for every step, as base64 */
+  curves: { stepMs: number } & Record<"loud" | "low" | "mid" | "high", string>;
+  /** The beats as they were found, kept once a person has moved some */
+  found?: { bpm: number; beatsUs: number[]; downbeatsUs: number[]; dropUs: number };
+}
+
+export interface MusicHit {
+  /** Where the attack starts */
+  atUs: number;
+  band: "kick" | "snare" | "hat";
+  /** 0..1 against the loudest hits of the same band */
+  strength: number;
+}
+
+export interface MusicSection {
+  startUs: number;
+  endUs: number;
+  /** 0..1 against the loudest section */
+  energy: number;
+}
+
+/** What a value can follow: a drum, the beat, the bar, or how loud the whole song or a part of it is */
+export type MusicPart = "kick" | "snare" | "hat" | "beat" | "bar" | "loud" | "low" | "mid" | "high";
+
+export type FollowValue = "strength" | "zoom" | "shake" | "turn" | "x" | "y" | "bend" | "blur" | "size";
+
+/**
+ * One value that follows the music. Effects: strength. Clips: zoom, shake, turn, x, y, bend, blur. Text: size.
+ * Stickers: size and strength.
+ */
+export interface MusicFollow {
+  value: FollowValue;
+  part: MusicPart;
+  /**
+   * What the music adds at full level: zoom and size 0.1 = 10 % bigger, turn in degrees, x and y as shares of the
+   * frame, bend and blur as in a keyframe, shake 0..1. For strength it is how much hangs on the music, 1 = nothing without it
+   */
+  amount: number;
+  /** How long a hit takes to die away. Not used for loud, low, mid and high */
+  releaseUs?: number;
 }
 
 export type AudioVoiceEffect =
@@ -587,6 +657,8 @@ export interface VideoSegment {
   cornerPin?: CornerPin;
   /** "ease" (default) settles on every key; "spline" flows through them, for dense or tracked keys */
   keyframeInterpolation?: "ease" | "spline";
+  /** What hit moves switched on, so it goes away with them. `eased` = the keys eased before */
+  forHits?: { eased?: true; mirrorEdges?: true; motionBlur?: true };
   /** Outside the picture shows its mirror image instead of black (Motion Tile, mirror edges) */
   mirrorEdges?: boolean;
   /** Blur along the clip's own camera move, as the part of a frame the shutter stays open (0..1.5) */
@@ -618,6 +690,11 @@ export interface VideoSegment {
   mask?: ClipMaskSpec;
   /** Optional Dual-Null AMV Motion Rig (Null 1 In, Null 2 Out, Null 3 Swing/Circular Shake + Velocity Blur) */
   motionRig?: MotionRigSpec;
+  follow?: MusicFollow[];
+  /** The moment of the footage that lands on a beat, both in microseconds */
+  land?: { sourceUs: number; atUs: number };
+  /** The stretch of footage "Sync to music" may take this clip's picture from, so cutting again starts from the same footage */
+  footage?: { startUs: number; endUs: number };
 }
 
 export interface CaptionWord {
@@ -753,6 +830,7 @@ export interface KineticCaptionClip {
   /** Name of an added font, for the styles that take one (3D metal, pop letters) */
   font?: string;
   fontSizePx: number;
+  follow?: MusicFollow[];
 }
 
 export interface LutPreset {

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { encodeAudioBufferToWav } from "@/engine/audioEngine";
 import { exportBrowserMp4, isBrowserMp4Supported } from "@/engine/browserMp4Export";
+import { onThisComputer } from "@/engine/thisComputer";
 import { US_PER_SEC } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { AiPilotDrawer } from "./AiPilotDrawer";
@@ -72,9 +73,7 @@ export function StudioShell() {
   // Default to zero-server Browser WebCodecs MP4 everywhere supported; show local FFmpeg only on localhost
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const host = window.location.hostname;
-    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
-    setIsLocalHost(isLocal);
+    setIsLocalHost(onThisComputer());
     if (!isBrowserMp4Supported()) {
       setExportMode("live-webm");
     }
@@ -470,6 +469,7 @@ export function StudioShell() {
       setExportProgress(100);
       setExportState("done");
 
+      if (!onThisComputer()) return;
       // Also persist the rendered file into workspace exports/ folder
       const slug = draft.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       try {

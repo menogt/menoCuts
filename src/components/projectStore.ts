@@ -546,7 +546,7 @@ async function attach(draft: DraftDocument, want: ProjectMedia, file: File): Pro
   const video = draft.materials.videos.find((m) => m.id === want.id);
   const kind = audio ? "audio" : video ? (video.kind === "image" ? "image" : "video") : mediaKindOf(file);
   if (!kind) throw new Error(`${file.name} is not a media file`);
-  const load = loadMediaFile(want.id, file, kind);
+  const load = loadMediaFile(want.id, file, kind, audio?.beatMap);
   // A long song may take its time, and decoding it always ends
   const fresh = await (kind === "audio" ? load : unstuck(load));
   const print = await printOf(file).catch(() => "");

@@ -314,7 +314,14 @@ const has = (item: Bag, ...keys: string[]) => keys.every((key) => isNumber(item[
 const partsFit = (item: Bag, parts: Record<string, Check>) => Object.entries(parts).every(([key, usable]) => (item[key] ?? null) === null || usable(item[key]));
 
 /** What an item can do without, and what makes it usable. A wrong one would stop the drawing, so it is left out */
+/** Spelled out here, because musicFollow.ts builds on this file */
+const MUSIC_PARTS = ["kick", "snare", "hat", "beat", "bar", "loud", "low", "mid", "high"];
+const FOLLOWED = ["strength", "zoom", "shake", "turn", "x", "y", "bend", "blur", "size"];
 const CLIP_PARTS: Record<string, Check> = {
+  follow: (v) => isFollow(v),
+  land: (v) => isBag(v) && has(v, "sourceUs", "atUs"),
+  forHits: isBag,
+  footage: (v) => isBag(v) && has(v, "startUs", "endUs"),
   speedGraph: (v) => listOf(v, (k) => has(k, "u", "rate") && partsFit(k, { ease: (e) => numbers(e, 4) })),
   // Every row between the corners is drawn, and they are parts of the frame
   cornerPin: (v) => isBag(v) && listOf(v.keys, (k) => isNumber(k.at) && numbers(k.quad, 8, 100)) && Array.isArray(v.keys) && v.keys.length > 0,
@@ -330,8 +337,10 @@ const CLIP_PARTS: Record<string, Check> = {
   motionRig: isBag,
 };
 const TRANSITION_PARTS: Record<string, Check> = { params: (v) => isBag(v) && partsFit(v, { path: (path) => listOf(path, (p) => has(p, "x", "y")) }) };
-const EFFECT_PARTS: Record<string, Check> = { strength: (v) => listOf(v, (k) => has(k, "atUs", "value")), underGrade: (v) => typeof v === "boolean" };
+const isFollow: Check = (v) => listOf(v, (f) => FOLLOWED.includes(String(f.value)) && MUSIC_PARTS.includes(String(f.part)) && isNumber(f.amount) && partsFit(f, { releaseUs: (r) => isNumber(r) && Number(r) > 0 }));
+const EFFECT_PARTS: Record<string, Check> = { follow: isFollow, strength: (v) => listOf(v, (k) => has(k, "atUs", "value")), underGrade: (v) => typeof v === "boolean" };
 const STICKER_PARTS: Record<string, Check> = {
+  follow: isFollow,
   path: (v) => listOf(v, (p) => has(p, "at", "x", "y", "scale") && Math.abs(Number(p.scale)) <= 1000),
   colorHex: (v) => typeof v === "string",
 };
@@ -356,10 +365,18 @@ const LINE_PARTS: Record<string, Check> = {
   places: (v) => listOf(v, (p) => Array.isArray(p.corners) && p.corners.length > 0 && p.corners.every((c) => numbers(c, 9)) && partsFit(p, { face: (f) => listOf(f, (k) => isNumber(k.at) && typeof k.color === "string") })),
 };
 const TITLE_PARTS: Record<string, Check> = {
+  follow: isFollow,
   pop: (v) => listOf(v, (line) => typeof line.text === "string" && has(line, "at", "x", "y", "size") && partsFit(line, LINE_PARTS)),
 };
-const VIDEO_PARTS: Record<string, Check> = { sceneCuts: (v) => isBag(v) && has(v, "startUs", "endUs") && numbers(v.cutsUs) };
+const VIDEO_PARTS: Record<string, Check> = { sceneCuts: (v) => isBag(v) && has(v, "startUs", "endUs") && numbers(v.cutsUs) && partsFit(v, { blank: (b) => listOf(b, (r) => range(r)) }), movement: (v) => isBag(v) && has(v, "startUs", "stepUs") && typeof v.values === "string" };
 const isBeatMap: Check = (v) => isBag(v) && isNumber(v.bpm) && ["beatsUs", "downbeatsUs", "energyCurve", "waveformPeaks"].every((key) => numbers(v[key]));
+
+const BEAT_PARTS: Record<string, Check> = {
+  music: (v) =>
+    isBag(v) && isBag(v.curves) && Number(v.curves.stepMs) > 0 && ["loud", "low", "mid", "high"].every((key) => typeof (v.curves as Bag)[key] === "string") &&
+    numbers(v.dropsUs) && listOf(v.hits, (h) => has(h, "atUs", "strength") && ["kick", "snare", "hat"].includes(String(h.band))) && listOf(v.sections, (s) => has(s, "startUs", "endUs", "energy")) &&
+    partsFit(v, { found: (f) => isBag(f) && has(f, "bpm", "dropUs") && numbers(f.beatsUs) && numbers(f.downbeatsUs) }),
+};
 
 /** Brings an edit from a file or from the browser's database into the shape this version draws. Says what had to go */
 export function repairDraft(damaged: unknown, keepPreviews = false): { draft: DraftDocument; notes: string[] } {
@@ -447,7 +464,7 @@ export function repairDraft(damaged: unknown, keepPreviews = false): { draft: Dr
   draft.materials = {
     videos: media("videos").map((m) => fit(cleaned(m, VIDEO_PARTS), { name: "Clip", kind: "video", width: 1920, height: 1080, accentHex: "#373e51" })) as unknown as DraftDocument["materials"]["videos"],
     // Without its beats a sound is left out here, and they are found again when its file is loaded
-    audios: media("audios").filter((m) => isBeatMap(m.beatMap)).map((m) => fit(m, { name: "Sound", kind: "uploaded" })) as unknown as DraftDocument["materials"]["audios"],
+    audios: media("audios").filter((m) => isBeatMap(m.beatMap)).map((m) => fit({ ...m, beatMap: cleaned(m.beatMap as Bag, BEAT_PARTS) }, { name: "Sound", kind: "uploaded" })) as unknown as DraftDocument["materials"]["audios"],
   };
   // A file from somebody else must not make this page load something from another site
   draft.materials = portableDraft(draft, keepPreviews).materials;

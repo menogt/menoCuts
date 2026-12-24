@@ -1,8 +1,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
+import { onlyOnThisComputer } from "../thisComputer";
 
 export async function POST(request: Request) {
+  const refused = onlyOnThisComputer(request);
+  if (refused) return refused;
   try {
     const url = new URL(request.url);
     const rawName = url.searchParams.get("name") || "meno-cut-export";

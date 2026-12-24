@@ -56,13 +56,22 @@ Then ask for an edit, for example:
 
 | Step | Tools |
 | --- | --- |
-| Look at material | `import_media` (also font files and .cube colour tables), `get_beats`, `find_cuts`, `view_footage` |
+| Look at material | `import_media` (also font files and .cube colour tables), `get_beats`, `find_cuts`, `find_moments`, `view_footage` |
+| Work with the music | `sync_to_audio` (a whole cut on the song, first as a plan), `add_hits`, `fix_beats` |
 | Edit | `set_clips`, `set_text`, `set_overlays`, `set_project`, `delete_items`, `undo`, `make_cutouts` |
 | Check | `view_timeline`, `get_project`, `list_options` |
 | Finish | `export_video`, `wait_for_job`, `save_project`, `open_project` |
 
+## Edits that follow the music
+
+1. `get_beats` gives bars, beats, drops, sections and drum hits in timeline seconds. `fix_beats` corrects them when they are off.
+2. `sync_to_audio` shows a plan: which cuts, speed ramps and hits land where. Nothing is changed yet, and the same arguments always give the same plan for the same project.
+3. The same call with `apply: true` carries it out as one undo step. Look at it with `view_timeline`.
+4. Own touches: `land` in `set_clips` puts a moment from `find_moments` exactly on a beat, `add_hits` adds single hits, and `follow` makes clips, text, effects and stickers move with a drum or the loudness.
+
 ## Good to know
 
+- The first look through new footage can take a minute. The tool then answers with "Call wait_for_job", which brings the result.
 - The agent gets its own Chrome window with its own profile in `.menocuts/agent-chrome` in your home folder. Your normal browser and projects are not touched.
 - The agent can read any media file you name and writes only `.mp4` and `.json` files. It never replaces a file unless told to.
 - `make_cutouts` runs in the browser and is slow. The first use downloads a 44 MB model. Its results are not stored by `save_project`; a matte video is.
@@ -77,4 +86,5 @@ Then ask for an edit, for example:
 - `editor.ts`: drives the Chrome window through `src/components/agentBridge.ts`
 - `project.ts`: finds a project's media on this computer (the file format is in `src/engine/projectFile.ts`)
 - `footage.ts`: ffmpeg
+- Test without the app: `npx tsx scripts/qc/sync-mcp-test.ts`
 - Test: `npm run mcp:test -- --out qc-out/mcp` with the app running

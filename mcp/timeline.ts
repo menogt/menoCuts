@@ -16,19 +16,30 @@ import {
   TRANSITION_KINDS,
 } from "../src/engine/catalog";
 import { STICKER_CATALOG } from "../src/engine/overlays";
+import { endUs } from "../src/engine/aiDirectorGrid";
+import { addHits, canHit, hasHitMoves, HIT_ID, onFrameUs, removeHits } from "../src/engine/hitMoves";
+import { landOn, momentsOf, shotAround } from "../src/engine/landing";
+import { activeBeatMap, FOLLOW_VALUES, MUSIC_PARTS } from "../src/engine/musicFollow";
+import { CUT_MODES, DEFAULT_SYNC, HIT_KINDS, PACES, timelineMusic, type SyncOptions, type SyncPlan } from "../src/engine/musicSync";
 import { createBuiltInLuts } from "../src/engine/colorMath";
 import { MAX_GRAPH_KEYS, sanitizeSpeedGraph, SPEED_GRAPH_PRESETS } from "../src/engine/speedCurves";
 import {
   createDefaultAudioSegment,
   createDefaultSegmentFields,
   US_PER_SEC,
+  type AudioMaterial,
   type CaptionStylePreset,
   type ClipMaskBgMode,
   type DraftDocument,
   type KineticCaptionClip,
+  type MusicFollow,
+  type MusicHit,
   type TransformKeyframe,
+  type VideoMaterial,
   type VideoSegment,
 } from "../src/engine/types";
+
+type FootageParts = Record<string, { startUs: number; endUs: number }>;
 
 /** A mistake the agent can fix; the message says how */
 export class EditError extends Error {}
@@ -60,6 +71,27 @@ export const gradeSchema = z
   })
   .partial()
   .strict();
+
+const FOLLOW_WORDS = {
+  clip: "zoom 0.08 = 8 % closer on a full hit (up to 1), shake up to 1, turn in degrees (up to 45), x and y as parts of the frame (up to 0.5), bend up to 1, blur up to 40",
+  effect: "strength 1 = only there on the hits, 0.5 = half of it stays between them",
+  text: "size 0.1 = 10 % bigger on a full hit (up to 1)",
+  sticker: "size 0.1 = 10 % bigger on a full hit (up to 1); strength 1 = only there on the hits",
+} satisfies Record<FollowKind, string>;
+type FollowKind = keyof typeof FOLLOW_VALUES;
+const followSchema = (kind: FollowKind) => {
+  const most = Math.max(...Object.values(FOLLOW_VALUES[kind]));
+  return z
+    .array(
+      z.object({
+        value: names(Object.keys(FOLLOW_VALUES[kind])), part: names(MUSIC_PARTS), amount: z.number().min(-most).max(most),
+        release: z.number().min(0.03).max(5).optional().describe("Seconds a hit takes to die away. Not for loud, low, mid, high"),
+      }).strict()
+    )
+    .max(8).optional()
+    .describe(`Moves with the song by itself, on top of everything else. part: a drum (kick, snare, hat), beat, bar, or how loud the song (loud) or its low, mid or high sounds are. amount: ${FOLLOW_WORDS[kind]}. Replaces the item's list; [] removes it`);
+};
+type FollowInput = { value: string; part: MusicFollow["part"]; amount: number; release?: number };
 
 const quad = z.array(z.number()).length(8);
 
@@ -150,6 +182,9 @@ export const clipSchema = z
       .object({ border: z.number().min(0).max(40).optional(), keys: z.array(z.object({ at: time, quad }).strict()).min(1).max(60) })
       .strict().optional()
       .describe("Pin the picture to four moving corners as a glowing 3D card. quad = x,y of top left, top right, bottom right, bottom left, 0..1"),
+    land: z.object({ moment: time.describe("Second of the footage, see find_moments"), at: time.describe("Timeline second, inside the clip") }).strict().optional()
+      .describe("Gives the clip a speed ramp, fast then slow, that shows this moment of the footage exactly on a beat. The clip keeps its place and length. Set it again after changing the clip's time, footage or speed"),
+    follow: followSchema("clip"),
     grade: gradeSchema.optional().describe("Colour for this clip instead of the project's"),
     lut: z.string().max(120).optional().describe("Colour table: one from list_options, or an added .cube file. A V2 clip without its own grade or lut takes the V1 clip's"),
     lut_keys: z.array(z.object({ at: z.number().min(-600).max(600).describe("Seconds after the clip starts"), lut: z.string().max(120) }).strict()).max(40).optional()
@@ -224,6 +259,7 @@ export const textSchema = z
     word_times: z.array(time).max(60).optional().describe("Start of each word in seconds after the text starts. Default: evenly spread"),
     behind_subject: z.boolean().optional().describe("Needs a cutout on the clip below"),
     in_scene: z.boolean().optional().describe("The text stands in the V1 shot: x, y and size count on the clip's picture, and it moves, zooms, turns and blurs with the clip's camera, in the clip's colours. With behind_subject it is a title on the wall behind the character"),
+    follow: followSchema("text"),
     lines: z.array(popLine).max(12).optional().describe("Exact layout for pop-letters. [] goes back to automatic layout"),
   })
   .strict();
@@ -238,6 +274,7 @@ export const effectSchema = z
       .array(z.object({ at: time, value: unit }).strict())
       .max(60).optional()
       .describe("Strength over time: seconds after its start and the share of intensity, straight lines between. One effect can pulse on every hit. fade-black with it is a dimmer, 1 = black. [] removes it"),
+    follow: followSchema("effect"),
     before_colors: z.boolean().optional().describe("true = works on V1's picture before its colour grade and table, so the colours sit on top of the effect. Default: over everything except stickers and text"),
   })
   .strict();
@@ -253,6 +290,7 @@ export const stickerSchema = z
     layer: z.enum(["top", "behind-subject"]).optional(), color: hex.optional(),
     media: z.string().optional().describe("picture: an imported image, such as a cut-out PNG or a logo. It lies on top of everything, bars included, and scale 1 makes it as high as the frame"),
     in_scene: z.boolean().optional().describe("Stands in the V1 shot and moves, zooms and blurs with the clip's camera, like dust in the air of the room"),
+    follow: followSchema("sticker"),
     snap_open_at: time.optional().describe("cinema-bars: timeline second at which the bars open"),
     path: z
       .array(z.object({ at: time, x: z.number(), y: z.number(), scale: z.number().min(0).max(60), bend: z.number().min(-2).max(2).optional() }).strict())
@@ -321,6 +359,25 @@ const need = <T>(value: T | undefined, what: string): T => {
   return value;
 };
 
+/** The `follow` field of any item, ready to be spread into it */
+function followed(kind: FollowKind, list: FollowInput[] | undefined, label: string): { follow?: MusicFollow[] } {
+  if (!list) return {};
+  if (!list.length) return { follow: undefined };
+  const most: Partial<Record<string, number>> = FOLLOW_VALUES[kind];
+  return {
+    follow: list.map(({ value, part, amount, release }) => {
+      const limit = most[value]!;
+      const least = value === "strength" ? 0 : -limit;
+      if (amount < least || amount > limit) throw new EditError(`${label}: follow ${value} takes an amount from ${least} to ${limit}, not ${amount}`);
+      return { value: value as MusicFollow["value"], part, amount, ...(release ? { releaseUs: us(release) } : {}) };
+    }),
+  };
+}
+
+const describeKey = (k: TransformKeyframe) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity), ...(k.bend ? { bend: round(k.bend) } : {}), ...(k.stretch ? { stretch: round(k.stretch) } : {}), ...(k.bow ? { bow: round(k.bow) } : {}), ...(k.bowX ? { bow_x: round(k.bowX) } : {}), ...(k.blur ? { blur: round(k.blur) } : {}), ...(k.luma ? { luma: round(k.luma) } : {}) });
+/** What decides which footage a clip shows when */
+const timingOf = (s: VideoSegment) => JSON.stringify([s.materialId, s.targetRange, s.sourceRange, s.speedCurve, s.speedGraph]);
+
 function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
   const isNew = input.media !== undefined && input.start !== undefined && input.duration !== undefined;
   const old = existing(draft, draft.videoSegments, input.id, "clip", isNew, "media, start and duration");
@@ -386,12 +443,14 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
   if (input.keyframes) {
     // A clip cut in two keeps the camera keys of the whole clip, and those may come back
     const known = seg.keyframes.map((k) => k.offsetUs);
+    // A key sent back unchanged stays part of its hit move, so the move can still be taken off
+    const ofHits = new Map(seg.keyframes.filter((k) => k.hit).map((k) => [JSON.stringify(describeKey(k)), k]));
     const far = (at: number) => (at < -501_000 || at > durationUs + 501_000) && !known.some((k) => Math.abs(k - at) < 2_000);
     seg.keyframes = [...input.keyframes]
       .sort((a, b) => a.at - b.at)
       .map((k, i): TransformKeyframe => {
         if (far(us(k.at))) throw new EditError(`${label}: a keyframe at ${k.at} s is ${k.at < 0 ? "before the clip starts" : `after the clip ends (${sec(durationUs)} s)`}`);
-        return {
+        const key: TransformKeyframe = {
           id: `${seg.id}-k${i}`,
           offsetUs: us(k.at),
           scale: k.scale ?? seg.scale,
@@ -406,7 +465,14 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
           ...(k.blur ? { blur: k.blur } : {}),
           ...(k.luma ? { luma: k.luma } : {}),
         };
+        const same = ofHits.get(JSON.stringify(describeKey(key)));
+        return same ? { ...same, id: same.id.startsWith(HIT_ID) ? same.id : key.id } : key;
       });
+  }
+  // Hit moves made this clip's keys flow; without them, or when told so, it eases again
+  if (seg.forHits?.eased && (input.keyframe_flow === "ease" || !hasHitMoves(seg))) {
+    delete seg.forHits.eased;
+    seg.keyframeInterpolation = input.keyframe_flow ?? "ease";
   }
   if (input.transition) {
     const { kind, duration, center_x, center_y, angle, feather, prism } = input.transition;
@@ -472,7 +538,32 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
     seg.lutKeys = [...input.lut_keys].sort((a, b) => a.at - b.at).map((k) => ({ offsetUs: us(k.at), lutId: k.lut }));
   }
   if (input.window) seg.window = input.window as NonNullable<VideoSegment["window"]>;
+  Object.assign(seg, followed("clip", input.follow, label));
+  if (old && timingOf(old) !== timingOf(seg)) delete seg.land;
   return seg;
+}
+
+function landed(draft: DraftDocument, seg: VideoSegment, { moment, at }: NonNullable<ClipInput["land"]>): VideoSegment {
+  const material = draft.materials.videos.find((m) => m.id === seg.materialId)!;
+  try {
+    return landOn(seg, material, { sourceUs: us(moment), atUs: onFrame(at) });
+  } catch (err) {
+    throw new EditError(`Clip ${seg.id}: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+/** Footage of the clips that get a `land`; its shots have to be known first */
+export function footageToLand(draft: DraftDocument, inputs: ClipInput[]): FootageParts {
+  const of = (c: ClipInput) => (c.media ? findMedia(draft.materials.videos, c.media).id : draft.videoSegments.find((s) => s.id === c.id)?.materialId);
+  const parts: FootageParts = {};
+  for (const c of inputs) {
+    const media = c.land && of(c);
+    if (!c.land || !media) continue;
+    const [startUs, endUs] = [us(c.land.moment - 10), us(c.land.moment + 10)];
+    const known = parts[media];
+    parts[media] = { startUs: Math.max(0, Math.min(startUs, known?.startUs ?? startUs)), endUs: Math.max(endUs, known?.endUs ?? endUs) };
+  }
+  return parts;
 }
 
 /** Update by id or add; `replace` starts from an empty list */
@@ -516,6 +607,9 @@ export function setClips(draft: DraftDocument, inputs: ClipInput[], replace: boo
     });
     if (list[0]) list[0].transitionIn = { kind: "none", durationUs: 0 };
   }
+  // Last, because the ramp counts on the clip's final length
+  const landing = new Map(inputs.flatMap((c, i) => (c.land ? [[built[i].id, c.land] as const] : [])));
+  next.videoSegments = next.videoSegments.map((s) => (landing.has(s.id) ? landed(next, s, landing.get(s.id)!) : s));
   return finish(next);
 }
 
@@ -541,6 +635,7 @@ export function setTexts(draft: DraftDocument, inputs: TextInput[], replace: boo
       ...(old ?? { id: t.id ?? newId("text", next.captions), style: "zyper-cinematic", xPercent: 50, yPercent: 72, align: "center", fontSizePx: 72 }),
       startUs, durationUs, words,
       ...defined({ style: t.style, xPercent: t.x, yPercent: t.y, fontSizePx: t.size, align: t.align, font: t.font, behindSubject: t.behind_subject, inScene: t.in_scene }),
+      ...followed("text", t.follow, label),
     };
     for (const line of t.lines ?? []) {
       const letters = line.text.replaceAll(" ", "").length;
@@ -574,6 +669,7 @@ export function setOverlays(draft: DraftDocument, effects: EffectInput[], sticke
       durationUs: e.duration !== undefined ? endAfter(startUs, us(e.duration)) : (old?.durationUs ?? Math.max(30_000, end - startUs)),
       ...defined({ intensity: e.intensity, speed: e.speed, beatReactive: e.on_beat, underGrade: e.before_colors }),
       ...(e.strength && { strength: e.strength.length ? e.strength.map((k) => ({ atUs: us(k.at), value: k.value })).sort((a, b) => a.atUs - b.atUs) : undefined }),
+      ...followed("effect", e.follow, `Effect ${old?.id ?? kind}`),
     } as DraftDocument["effects"][number];
   });
   const st = stickers.map((s) => {
@@ -593,6 +689,7 @@ export function setOverlays(draft: DraftDocument, effects: EffectInput[], sticke
         xPercent: s.x, yPercent: s.y, scale: s.scale, opacity: s.opacity, labelText: s.label, layer: s.layer, colorHex: s.color,
         path: s.path, inScene: s.in_scene, materialId: s.media === undefined ? undefined : imageNamed(next, s.media), snapOpenAtUs: s.snap_open_at === undefined ? undefined : us(s.snap_open_at),
       }),
+      ...followed("sticker", s.follow, `Sticker ${old?.id ?? kind}`),
     } as DraftDocument["stickers"][number];
   });
   next.effects = upsert(replace ? [] : next.effects, fx);
@@ -643,6 +740,9 @@ export function finish(draft: DraftDocument): DraftDocument {
   return draft;
 }
 
+export const followsMusic = (draft: DraftDocument) =>
+  [draft.videoSegments, draft.captions, draft.effects, draft.stickers].some((list) => (list as Array<{ follow?: MusicFollow[] }>).some((x) => x.follow?.length));
+
 /** Things that are allowed but usually mistakes */
 export function warnings(draft: DraftDocument, hasMatte: (id: string) => boolean): string[] {
   const out: string[] = [];
@@ -655,12 +755,19 @@ export function warnings(draft: DraftDocument, hasMatte: (id: string) => boolean
   if (v1.length && draft.durationUs - cursor > 100_000) out.push(`V1 ends at ${sec(cursor)} s but the project runs to ${sec(draft.durationUs)} s, so the end is black`);
   const bare = draft.videoSegments.filter((s) => s.mask?.kind === "ai-matte" && !(s.mask.matteMaterialId && hasMatte(s.mask.matteMaterialId)));
   if (bare.length) out.push(`Cutout set but no matte yet: ${bare.map((s) => s.id).join(", ")}. Call make_cutouts`);
+  const moves = ["bend", "blur", "shake", "turn", "x", "y"];
+  const open = v1.filter((s) => !s.mirrorEdges && !s.motionBlur && s.follow?.some((f) => moves.includes(f.value)));
+  if (open.length) out.push(`These clips follow the music without mirror_edges or motion_blur, so black edges can show and bend and blur do nothing: ${open.map((s) => s.id).join(", ")}`);
+  if (followsMusic(draft) && !activeBeatMap(draft)) out.push("Something follows the music, but the project has no song. Place one with set_project");
   return out;
 }
 
 const trim = (o: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== false && !(Array.isArray(v) && !v.length)));
 const round = (n: number) => Math.round(n * 1000) / 1000;
+
+const describeFollow = (list: MusicFollow[] | undefined, full: boolean) =>
+  list?.map((f) => (full ? { value: f.value, part: f.part, amount: f.amount, ...(f.releaseUs ? { release: sec(f.releaseUs) } : {}) } : `${f.value} on ${f.part}`));
 
 /** One clip in the same words set_clips takes. `full` adds keyframes, speed keys and card corners */
 function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
@@ -680,7 +787,7 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
     flip_h: s.flipH, flip_v: s.flipV,
     crop: Object.values(s.crop).some(Boolean) ? s.crop : undefined,
     keyframes: full
-      ? s.keyframes.map((k) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity), ...(k.bend ? { bend: round(k.bend) } : {}), ...(k.stretch ? { stretch: round(k.stretch) } : {}), ...(k.bow ? { bow: round(k.bow) } : {}), ...(k.bowX ? { bow_x: round(k.bowX) } : {}), ...(k.blur ? { blur: round(k.blur) } : {}), ...(k.luma ? { luma: round(k.luma) } : {}) }))
+      ? s.keyframes.map(describeKey)
       : s.keyframes.length ? `${s.keyframes.length} keys` : undefined,
     keyframe_flow: s.keyframes.length ? s.keyframeInterpolation : undefined, luma_soft: s.lumaSoft,
     mirror_edges: s.mirrorEdges || undefined, motion_blur: s.motionBlur || undefined,
@@ -698,6 +805,8 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
     card: s.cornerPin && (full ? s.cornerPin : `${s.cornerPin.keys.length} keys`),
     grade: s.gradeOverride, lut: s.lutOverride === "none" ? undefined : s.lutOverride, window: s.window,
     lut_keys: s.lutKeys && (full ? s.lutKeys.map((k) => ({ at: sec(k.offsetUs), lut: k.lutId })) : `${s.lutKeys.length} keys`),
+    land: s.land && (full ? { moment: sec(s.land.sourceUs), at: sec(s.land.atUs) } : `at ${sec(s.land.atUs)}`),
+    follow: describeFollow(s.follow, full),
     volume: s.muted ? undefined : s.volume,
   });
 }
@@ -711,11 +820,11 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
     texts: pick(draft.captions).map((c) => trim({
       id: c.id, text: c.words.map((w) => w.text).join(" "), start: sec(c.startUs), duration: sec(c.durationUs), style: c.style,
       x: c.xPercent, y: c.yPercent, size: c.fontSizePx, font: c.font, align: c.align, behind_subject: c.behindSubject, in_scene: c.inScene,
-      accents: c.words.filter((w) => w.accent).map((w) => w.text), lines: full ? c.pop : undefined,
+      accents: c.words.filter((w) => w.accent).map((w) => w.text), lines: full ? c.pop : undefined, follow: describeFollow(c.follow, full),
       word_times: full ? c.words.map((w) => sec(w.startUs - c.startUs)) : undefined,
     })),
-    effects: pick(draft.effects).map((e) => ({ id: e.id, kind: e.kind, start: sec(e.startUs), duration: sec(e.durationUs), intensity: round(e.intensity), speed: e.speed, on_beat: e.beatReactive, before_colors: e.underGrade || undefined, ...(e.strength && { strength: e.strength.map((k) => ({ at: sec(k.atUs), value: round(k.value) })) }) })),
-    stickers: pick(draft.stickers).map((s) => trim({ id: s.id, kind: s.kind, label: s.labelText, start: sec(s.startUs), duration: sec(s.durationUs), x: s.xPercent, y: s.yPercent, scale: s.scale, opacity: s.opacity, layer: s.layer, in_scene: s.inScene, media: s.materialId, color: s.colorHex, path: full ? s.path : undefined, snap_open_at: s.snapOpenAtUs === undefined ? undefined : sec(s.snapOpenAtUs) })),
+    effects: pick(draft.effects).map((e) => ({ id: e.id, kind: e.kind, start: sec(e.startUs), duration: sec(e.durationUs), intensity: round(e.intensity), speed: e.speed, on_beat: e.beatReactive, before_colors: e.underGrade || undefined, follow: describeFollow(e.follow, full), ...(e.strength && { strength: e.strength.map((k) => ({ at: sec(k.atUs), value: round(k.value) })) }) })),
+    stickers: pick(draft.stickers).map((s) => trim({ id: s.id, kind: s.kind, label: s.labelText, start: sec(s.startUs), duration: sec(s.durationUs), x: s.xPercent, y: s.yPercent, scale: s.scale, opacity: s.opacity, layer: s.layer, in_scene: s.inScene, media: s.materialId, color: s.colorHex, path: full ? s.path : undefined, follow: describeFollow(s.follow, full), snap_open_at: s.snapOpenAtUs === undefined ? undefined : sec(s.snapOpenAtUs) })),
     sounds: pick(draft.audioSegments).map((a) => ({ id: a.id, media: draft.materials.audios.find((m) => m.id === a.materialId)?.name, start: sec(a.targetRange.startUs), duration: sec(a.targetRange.durationUs), source_start: sec(a.sourceRange.startUs), speed: a.speed === 1 ? undefined : a.speed, volume: a.volume, fade_in: sec(a.fadeInUs), fade_out: sec(a.fadeOutUs) })),
   };
   if (ids) return items;
@@ -737,29 +846,171 @@ export function describeMedia(draft: DraftDocument) {
   ];
 }
 
-/** Beats in timeline seconds when the song is placed, otherwise in song seconds */
-export function describeBeats(draft: DraftDocument, media?: string) {
+/** The song a tool works on: the one named, or the one in use */
+export function songOf(draft: DraftDocument, media?: string): AudioMaterial {
   const { audios } = draft.materials;
   const song = media ? findMedia(audios, media) : audios.find((a) => a.id === draft.activeAudioId) ?? audios[0];
   if (!song) throw new EditError("No song is imported yet. Call import_media with an audio file");
-  const placed = draft.audioSegments.find((a) => a.materialId === song.id);
-  const from = placed?.sourceRange.startUs ?? 0;
-  const to = from + (placed?.sourceRange.durationUs ?? song.durationUs);
-  const shift = (placed?.targetRange.startUs ?? 0) - from;
-  const list = (beats: number[]) => beats.filter((b) => b >= from && b <= to).map((b) => sec(b + shift));
-  const { energyCurve } = song.beatMap;
+  return song;
+}
+
+const span = (from = 0, to = Infinity) => {
+  if (to <= from) throw new EditError(`There is nothing between ${from} and ${to} s`);
+  return { from, to };
+};
+const hundredth = (n: number) => Math.round(n * 100) / 100;
+
+export const HIT_LISTS = ["strong", "all", "none"] as const;
+const STRONG = 0.5;
+/** More would fill an agent's memory without helping it */
+const MOST_BEATS = 600;
+const MOST_HITS = 150;
+
+/** What the song does, in timeline seconds when it is placed, otherwise in song seconds */
+export function describeBeats(draft: DraftDocument, media?: string, opts: { from?: number; to?: number; hits?: (typeof HIT_LISTS)[number] } = {}) {
+  const { from, to } = span(opts.from, opts.to);
+  const song = songOf(draft, media);
+  const { bpm, energyCurve, music } = song.beatMap;
+  const speeds = [...new Set(draft.audioSegments.filter((a) => a.materialId === song.id).map((a) => a.speed || 1))];
+  const placed = speeds.length > 0;
+  const heard = timelineMusic({ ...draft, activeAudioId: song.id })!;
+  const notes: string[] = [];
+  const asked = (t: number) => t >= from && t <= to;
+  const times = (list: number[]) => list.map(sec).filter(asked);
+
+  const beats = times(heard.beatsUs);
+  if (beats.length > MOST_BEATS) notes.push(`beats: the first ${MOST_BEATS} of ${beats.length}. Give from and to for the others`);
+  if (!heard.beatsUs.length) notes.push("No steady beat was found. Work with the hits");
+  const sections = heard.sections
+    .map((s) => ({ from: sec(s.startUs), to: sec(s.endUs), energy: hundredth(s.energy) }))
+    .filter((s) => s.to > from && s.from < to);
+  const drum = (band: MusicHit["band"]) => {
+    const list = heard.hits
+      .filter((h) => h.band === band && (opts.hits === "all" || h.strength >= STRONG))
+      .map((h) => [sec(h.atUs), hundredth(h.strength)])
+      .filter(([at]) => asked(at));
+    if (list.length <= MOST_HITS) return list;
+    notes.push(`${band}: the ${MOST_HITS} strongest of ${list.length}. A shorter from and to gives them all`);
+    return list.sort((a, b) => b[1] - a[1]).slice(0, MOST_HITS).sort((a, b) => a[0] - b[0]);
+  };
+  const drums = !music || opts.hits === "none" ? {} : { hits: { kick: drum("kick"), snare: drum("snare"), ...(opts.hits === "all" ? { hat: drum("hat") } : {}) } };
+  if (!music) notes.push("No drums and sections: this sound is very short, or its file is missing");
+
   const count = Math.min(40, Math.max(1, Math.round(song.durationUs / US_PER_SEC)));
   const energy = Array.from({ length: count }, (_, i) => {
     const part = energyCurve.slice(Math.floor((i / count) * energyCurve.length), Math.max(1, Math.floor(((i + 1) / count) * energyCurve.length)));
-    return part.length ? Math.round((part.reduce((a, b) => a + b, 0) / part.length) * 100) / 100 : 0;
+    return part.length ? hundredth(part.reduce((a, b) => a + b, 0) / part.length) : 0;
   });
   return {
-    song: song.name, bpm: song.beatMap.bpm, times_are: placed ? "timeline seconds" : "song seconds (the song is not on the timeline yet)",
-    downbeats: list(song.beatMap.downbeatsUs), beats: list(song.beatMap.beatsUs),
-    biggest_hit: list([song.beatMap.dropUs])[0],
+    // The tempo as it is heard, like the times
+    song: song.name, bpm: speeds.length === 1 ? round(bpm * speeds[0]) : bpm, steady: music?.steady, times_are: placed ? "timeline seconds" : "song seconds (the song is not on the timeline yet)",
+    bars: times(heard.barsUs), beats: beats.slice(0, MOST_BEATS),
+    drops: times(heard.dropsUs),
+    sections, ...drums,
     energy_over_whole_song: energy,
+    ...(notes.length ? { notes } : {}),
   };
 }
+
+export const BEAT_FIXES = ["shift", "double", "halve", "move", "add", "remove", "bar_starts_here", "reset"] as const;
+export interface BeatFix {
+  action: (typeof BEAT_FIXES)[number];
+  at?: number;
+  to?: number;
+  by?: number;
+}
+const FIX_NEEDS: Partial<Record<BeatFix["action"], Array<"at" | "to" | "by">>> = { shift: ["by"], move: ["at", "to"], add: ["at"], remove: ["at"], bar_starts_here: ["at"] };
+
+/** A beat correction in the song's own microseconds, as the editor takes it */
+export function beatFix(draft: DraftDocument, song: AudioMaterial, fix: BeatFix) {
+  const { action, at, to, by } = fix;
+  const missing = FIX_NEEDS[action]?.filter((key) => fix[key] === undefined) ?? [];
+  if (missing.length) throw new EditError(`${action} needs ${missing.join(" and ")}`);
+  const clips = draft.audioSegments.filter((a) => a.materialId === song.id);
+  // Agents send rounded seconds, so a beat on the edge of a clip may lie a hair outside it
+  const plays = (t: number) => clips.findLast((c) => t >= c.targetRange.startUs - 1000 && t <= endUs(c.targetRange) + 1000);
+  const clip = at === undefined ? clips[0] : plays(us(at));
+  if (at !== undefined && clips.length && !clip) throw new EditError(`"${song.name}" does not play at ${at} s`);
+  const speed = clip?.speed || 1;
+  const inSong = (t: number | undefined) =>
+    t === undefined ? undefined : clip ? Math.round(clip.sourceRange.startUs + (us(t) - clip.targetRange.startUs) * speed) : us(t);
+  if (action === "shift") return { action, at: Math.round(us(by!) * speed), to: undefined };
+  return { action: action === "bar_starts_here" ? ("bar" as const) : action, at: inSong(at), to: inSong(to) };
+}
+
+export function footageNamed(draft: DraftDocument, media: string): VideoMaterial {
+  const material = findMedia(draft.materials.videos, media);
+  if (material.kind === "image") throw new EditError(`"${material.name}" is a picture and has no movement`);
+  return material;
+}
+
+/** Moments of a video to land on a beat. Needs the footage scanned */
+const MOST_FOOTAGE_SEC = 600;
+/** The stretch find_moments looks through in one go */
+export const footagePart = ({ from = 0, to = Infinity }: { from?: number; to?: number }) => ({ startUs: us(from), endUs: us(Math.min(to, from + MOST_FOOTAGE_SEC)) });
+
+export function describeMoments(draft: DraftDocument, media: string, opts: { from?: number; to?: number; count?: number } = {}) {
+  const material = footageNamed(draft, media);
+  if (!material.movement) throw new EditError(`"${material.name}" could not be scanned. Look at it with view_footage instead`);
+  const { from, to } = span(opts.from, Math.min(opts.to ?? Infinity, material.durationUs / US_PER_SEC));
+  const found = momentsOf(material, us(from), us(to));
+  const cut = to - from > MOST_FOOTAGE_SEC + 1;
+  const moments = found.slice(0, opts.count ?? 12).map((m) => {
+    const shot = shotAround(material, m.sourceUs);
+    return { at: sec(m.sourceUs), strength: hundredth(m.strength), ...(shot ? { shot: [sec(shot.startUs), sec(shot.endUs)] } : {}) };
+  });
+  return {
+    media: material.name, times_are: "footage seconds, strongest first", moments,
+    ...(cut ? { searched: `only ${from} to ${from + MOST_FOOTAGE_SEC} s. Use from for the rest` } : {}),
+    ...(moments.length ? {} : { note: "No movement here peaks and stops. Try another stretch, or choose by eye with view_footage" }),
+  };
+}
+
+export const syncShape = {
+  seed: z.number().int().min(0).max(999_999).optional().describe("Another number gives another edit, the same number the same one. Default 1"),
+  cuts: names(CUT_MODES).optional().describe("new = cut the footage again to the song (default), move = pull the cuts that are there onto the nearest beats, keep = leave them"),
+  ramps: z.boolean().optional().describe("Speed ramps whose slow moment lands on a beat. Default true"),
+  hits: z.array(names(HIT_KINDS)).max(HIT_KINDS.length).optional().describe("Hit moves that may be used. Default all, [] = none"),
+  pace: names(PACES).optional().describe("How often it cuts. Default normal"),
+  strength: unit.optional().describe("How hard the hits are. Default 0.6"),
+};
+export const syncOptions = (input: Partial<SyncOptions>): SyncOptions => ({ ...DEFAULT_SYNC, ...input });
+
+const MOST_STEPS = 80;
+/** The plan without its edit, for an agent to read */
+export function describePlan({ options, steps, summary, notes }: SyncPlan) {
+  const left = steps.length - MOST_STEPS;
+  return {
+    summary, options,
+    steps: steps.slice(0, MOST_STEPS).map((s) => ({ at: sec(s.atUs), what: s.what, text: s.text })),
+    notes: [...notes, ...(left > 0 ? [`${left} more steps are not listed`] : [])],
+    next: "Nothing is changed yet. To carry this out, call sync_to_audio with the same arguments and apply: true",
+  };
+}
+
+export const hitSchema = z
+  .object({
+    at: time.describe("Timeline second"),
+    kind: names(HIT_KINDS).describe("punch = quick zoom in that settles, shake = camera shake, flash = light, split = colours come apart, glitch = one torn frame"),
+    strength: unit.optional().describe("Default 0.6"),
+    seed: z.number().int().min(0).max(999_999).optional().describe("Another number shakes another way. Default 1"),
+  })
+  .strict();
+export type HitInput = z.infer<typeof hitSchema>;
+
+export function changeHits(draft: DraftDocument, hits: HitInput[], remove?: { from?: number; to?: number }): DraftDocument {
+  if (!hits.length && !remove) throw new EditError("Give hits, remove or both");
+  const late = hits.filter((h) => us(h.at) >= draft.durationUs);
+  if (late.length) throw new EditError(`The project ends at ${sec(draft.durationUs)} s, so there can be no hit at ${late.map((h) => h.at).join(", ")} s`);
+  const { from, to } = span(remove?.from, remove?.to);
+  // Hits lie on frames, so the stretch does too
+  const clean = remove ? removeHits(draft, onFrameUs(draft, onFrame(from)), to === Infinity ? to : onFrameUs(draft, onFrame(to))) : draft;
+  return finish(addHits(clean, hits.map(hitOf)));
+}
+const hitOf = (h: HitInput) => ({ atUs: onFrame(h.at), kind: h.kind, strength: h.strength ?? DEFAULT_SYNC.strength, seed: h.seed ?? 1 });
+
+/** Hits that would change nothing, because no camera is there */
+export const missedHits = (draft: DraftDocument, hits: HitInput[]) => hits.filter((h) => !canHit(draft, hitOf(h))).map(({ at, kind }) => ({ at, kind }));
 
 const LIGHT_FX = {
   "wall-star:<deg>": "hollow star painted on the wall under it, keeping the wall's texture and shadows. Use layer behind-subject and a path that follows the wall; scale 1 = 100 px radius at 720p",

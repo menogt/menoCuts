@@ -1,0 +1,84 @@
+{
+  "about": "Beats marked by eye on waveforms, band envelopes and spectrograms (2 s per picture), without looking at the analysis. Seconds. beats: an attack can be seen there. counted: nothing sounds, counted evenly between its neighbours. bars: first beats of bars. kicks, snares: only the clear ones, not all. octave open: half or double this tempo is also a fair reading. sparse: beats between the marks are left out. sure: how certain the reading is, 0 to 1.",
+  "songs": [
+    {
+      "name": "hero-x",
+      "file": "exports/hero-x-media/song.wav",
+      "bpm": 132,
+      "octave": "sure",
+      "drops": [14.825],
+      "note": "No readable beat before 7.4 s (voice over a pad). Second, weaker drop at 22.10 after a riser. Bars: kick pattern and drop 16 beats after the first kick.",
+      "stretches": [
+        {"from": 7.3, "to": 15.1, "sure": 0.95, "beats": [7.553, 8.007, 8.46, 8.915, 9.373, 9.829, 10.283, 10.736, 11.187, 11.643, 12.1, 12.553, 13.007, 14.825], "counted": [13.461, 13.916, 14.37], "bars": [7.553, 9.373, 11.187, 13.007, 14.825], "kicks": [7.553, 8.007, 8.46, 8.915, 9.373, 9.829, 10.283, 10.736, 11.187, 11.643, 12.1, 12.553, 13.007, 13.349, 13.697], "snares": []},
+        {"from": 15.1, "to": 23.2, "sure": 0.85, "beats": [15.283, 15.736, 16.19, 16.644, 17.1, 17.555, 18.01, 18.464, 19.373, 19.829, 20.28, 22.1, 22.557, 23.009], "counted": [18.916, 20.735, 21.189, 21.643], "bars": [16.644, 18.464, 20.28, 22.1], "kicks": [20.28, 20.623, 20.967], "snares": []},
+        {"from": 23.2, "to": 30.95, "sure": 0.85, "beats": [23.464, 23.917, 24.373, 24.828, 25.283, 25.737, 26.643, 27.1, 27.553, 29.373, 29.829, 30.283, 30.737], "counted": [26.19, 28.007, 28.462, 28.917], "bars": [23.917, 25.737, 27.553, 29.373], "kicks": [23.917, 27.553, 29.829, 30.283, 30.737], "snares": []}
+      ]
+    },
+    {
+      "name": "demon slayer",
+      "file": "exports/demon-slayer-media/song-and-dialogue.wav",
+      "bpm": 128,
+      "octave": "open",
+      "drops": [26.005],
+      "note": "Voices over strings and held chords: no readable beat from 0 to 55.9 s, only single big hits at 26.005, 31.705, 41.04 and 46.73. The only pulse is the row of low kicks that fades out at the end.",
+      "stretches": [
+        {"from": 55.9, "to": 58.9, "sure": 0.9, "beats": [55.976, 56.44, 56.913, 57.384, 57.853, 58.324, 58.787], "counted": [], "bars": [], "kicks": [55.976, 56.44, 56.913, 57.384], "snares": []}
+      ]
+    },
+    {
+      "name": "apothecary",
+      "file": "public/rztrc-assets/rztrc_audio.mp3",
+      "bpm": 141.4,
+      "octave": "open",
+      "drops": [13.682],
+      "note": "Snare on every second beat, so 141.4 with snares on 2 and 4 (70.7 would put a snare on every beat). Before 13.6 s there are no drums: only the chord changes, 8 beats apart, can be read.",
+      "stretches": [
+        {"from": 0, "to": 11.5, "sure": 0.6, "beats": [0.101, 3.507, 6.907, 10.3], "counted": [], "bars": [0.101, 3.507, 6.907, 10.3], "kicks": [], "snares": [], "sparse": true},
+        {"from": 13.5, "to": 20.6, "sure": 0.95, "beats": [13.682, 14.107, 14.53, 14.957, 15.385, 15.803, 16.23, 16.653, 17.075, 17.501, 17.935, 18.35, 18.775, 19.197, 19.622, 20.047, 20.47], "counted": [], "bars": [13.682, 15.385, 17.075, 18.775, 20.47], "kicks": [14.737, 15.385, 17.075, 18.135, 18.775, 19.83, 20.19, 20.47], "snares": [14.107, 14.957, 15.803, 16.653, 17.501, 18.35, 19.197, 20.047]},
+        {"from": 20.6, "to": 27.8, "sure": 0.9, "beats": [20.896, 21.32, 21.744, 22.17, 22.593, 23.019, 23.443, 23.867, 24.291, 24.715, 25.139, 25.563, 25.987, 26.41, 26.837, 27.26, 27.684], "counted": [], "bars": [22.17, 23.867, 25.563, 27.26], "kicks": [21.53, 22.17, 23.867, 24.925, 25.563], "snares": [20.896, 21.744, 22.593, 23.443, 24.291, 25.139, 25.987, 26.837, 27.684]}
+      ]
+    },
+    {
+      "name": "nanami",
+      "file": "exports/nanami-cicatrici-MENO-v3-1080p.mp4",
+      "bpm": 90.5,
+      "octave": "open",
+      "drops": [11.024],
+      "note": "Snare on 2 and 4 and hats on the eighths give 90.5; counted by the hats it is 181 with a half-time snare. No readable beat before 10.9 s (voice) and after 32.2 s.",
+      "stretches": [
+        {"from": 10.9, "to": 16.5, "sure": 0.95, "beats": [11.024, 11.687, 12.353, 13.016, 13.68, 14.34, 15.007, 15.67, 16.333], "counted": [], "bars": [11.024, 13.68, 16.333], "kicks": [11.024, 11.527, 12.024, 12.687, 13.68, 14.676, 15.34, 15.836, 16.333], "snares": [11.687, 14.34, 15.67]},
+        {"from": 16.5, "to": 21.9, "sure": 0.9, "beats": [16.993, 17.66, 18.327, 18.99, 19.65, 20.313, 20.977, 21.643], "counted": [], "bars": [18.99, 21.643], "kicks": [16.83, 17.33, 17.993, 18.99, 19.49, 19.987, 20.647, 21.144, 21.643], "snares": [16.993, 20.977]},
+        {"from": 21.95, "to": 24.05, "sure": 0.9, "beats": [22.303, 22.97, 23.631], "counted": [], "bars": [], "kicks": [22.14, 22.638, 23.3], "snares": [22.303, 23.631]},
+        {"from": 24.1, "to": 32.0, "sure": 0.95, "beats": [24.293, 24.956, 25.62, 26.283, 26.947, 27.607, 28.273, 28.936, 29.6, 30.263, 30.923, 31.59], "counted": [], "bars": [24.293, 26.947, 29.6], "kicks": [24.293, 25.289, 25.951, 26.45, 26.947, 27.447, 27.943, 28.607, 29.6, 30.597, 31.257, 31.757], "snares": [24.956, 26.283, 28.936, 30.263, 31.59]}
+      ]
+    },
+    {
+      "name": "solo leveling",
+      "file": "exports/solo-leveling-xenoz-amv-remake.mp4",
+      "bpm": 150,
+      "octave": "open",
+      "drops": [],
+      "note": "Hats every 0.2 s, snare every 1.6 s: 150 with the snare on 3 (75 with the snare on 2 and 4 is the same music). No clear drop: the level is even from the first kick on.",
+      "stretches": [
+        {"from": 0.3, "to": 7.1, "sure": 0.95, "beats": [0.42, 0.82, 1.22, 1.62, 2.02, 2.42, 2.82, 3.22, 3.62, 4.02, 4.42, 4.82, 5.22, 5.62, 6.02, 6.42, 6.82], "counted": [], "bars": [2.42, 5.62], "kicks": [0.62, 1.82, 2.42, 3.02, 3.62, 4.62, 6.22, 7.02], "snares": [1.62, 3.22, 6.42]},
+        {"from": 7.1, "to": 13.5, "sure": 0.95, "beats": [7.22, 7.62, 8.02, 8.42, 8.82, 9.22, 9.62, 10.02, 10.42, 10.82, 11.22, 11.62, 12.02, 12.42, 12.82, 13.22], "counted": [], "bars": [8.82, 12.02], "kicks": [8.22, 8.82, 9.42, 10.02, 11.02, 11.62, 12.62, 13.42], "snares": [8.02, 9.62, 11.22, 12.82]},
+        {"from": 13.5, "to": 19.3, "sure": 0.95, "beats": [13.62, 14.02, 14.42, 14.82, 15.22, 15.62, 16.02, 16.42, 16.82, 17.22, 17.62, 18.02, 18.42, 18.82, 19.22], "counted": [], "bars": [15.22, 18.42], "kicks": [14.62, 15.22, 15.82, 16.42, 17.42, 18.02], "snares": [14.42, 16.02, 17.62, 18.22]}
+      ]
+    },
+    {
+      "name": "devil may cry",
+      "file": "exports/devil-may-cry-s02e08-amv-60s.mp4",
+      "bpm": 110,
+      "octave": "sure",
+      "drops": [36.8],
+      "note": "The song was cut into pieces for this video: the beat jumps at 19.0, 20.1, 23.2, 41.5, 43.5, 46.6, 47.6, 51.8, 53.8, 55.1, 56.1 and 57.2 s, so no single tempo fits. 0 to 12 s: hats every 0.137 s, but which of them is the beat cannot be seen.",
+      "stretches": [
+        {"from": 12.6, "to": 19.9, "sure": 0.75, "beats": [12.7, 13.235, 13.78, 14.324, 14.876, 15.416, 15.964, 16.508, 17.055, 17.6, 18.144, 18.689, 19.124, 19.671], "counted": [], "bars": [], "kicks": [], "snares": []},
+        {"from": 20.5, "to": 22.9, "sure": 0.7, "beats": [20.623, 21.173, 22.12, 22.664], "counted": [21.6], "bars": [], "kicks": [], "snares": []},
+        {"from": 36.6, "to": 45.95, "sure": 0.95, "beats": [36.8, 37.337, 37.893, 38.431, 38.983, 39.523, 40.075, 40.613, 41.165, 41.62, 42.157, 42.697, 43.248, 43.653, 44.204, 44.741, 45.296, 45.835], "counted": [], "bars": [], "kicks": [36.8, 37.337, 37.893, 38.431, 38.983, 39.523, 40.075, 40.613, 41.165, 42.157, 42.697, 43.248, 43.653, 44.204, 44.741, 45.296, 45.835], "snares": []},
+        {"from": 45.95, "to": 54.1, "sure": 0.95, "beats": [46.387, 46.813, 47.367, 47.733, 48.287, 48.827, 49.377, 49.925, 50.468, 51.013, 51.56, 51.967, 52.516, 53.057, 53.607, 53.985], "counted": [], "bars": [], "kicks": [46.387, 46.813, 47.367, 47.733, 48.287, 48.827, 49.377, 50.468, 51.013, 52.516, 53.057, 53.607], "snares": []},
+        {"from": 54.1, "to": 60.0, "sure": 0.9, "beats": [54.529, 55.07, 55.576, 56.12, 56.516, 57.06, 57.493, 58.043, 58.585, 59.127, 59.676], "counted": [], "bars": [], "kicks": [54.529, 55.576, 56.516, 57.493, 58.585, 59.676], "snares": []}
+      ]
+    }
+  ]
+}

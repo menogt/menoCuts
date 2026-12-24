@@ -1,21 +1,37 @@
 "use client";
 
+import { addBeat, barStartsAt, doubleBeats, foundBeats, halveBeats, moveBeat, nearestBeat, removeBeat, shiftBeats } from "@/engine/beatEdit";
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
 import { parseCubeLut } from "@/engine/colorMath";
 import { addedFonts, addFont } from "@/engine/fonts";
 import { readProjectFile, type ProjectFile } from "@/engine/projectFile";
-import { US_PER_SEC, type DraftDocument } from "@/engine/types";
+import { US_PER_SEC, type BeatMap, type DraftDocument } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { importMediaFiles } from "./fileImporter";
+import type { FootageParts } from "./footageScan";
 import { mediaRuntime } from "./mediaRuntime";
+import { ensureFootage, ensureMusic } from "./musicActions";
 import { currentProjectFile, presentProjectFile, useProjects } from "./projectStore";
+
+/** What each correction does, with times of the song in microseconds. "at" stands for the beat nearest to it */
+const BEAT_ACTIONS = {
+  shift: (map: BeatMap, at: number) => shiftBeats(map, at),
+  double: (map: BeatMap) => doubleBeats(map),
+  halve: (map: BeatMap) => halveBeats(map),
+  move: (map: BeatMap, at: number, to: number) => moveBeat(map, nearestBeat(map, at), to),
+  add: (map: BeatMap, at: number) => addBeat(map, at),
+  remove: (map: BeatMap, at: number) => removeBeat(map, nearestBeat(map, at)),
+  bar: (map: BeatMap, at: number) => barStartsAt(map, nearestBeat(map, at)),
+  reset: (map: BeatMap) => foundBeats(map),
+};
+export type BeatAction = keyof typeof BEAT_ACTIONS;
 
 /**
  * What the menoCuts MCP server (see mcp/) needs from the page. It works on the open project,
  * so every agent edit shows up in the editor and in its undo history.
  */
 export interface AgentBridge {
-  version: 2;
+  version: 3;
   /** Text shown while a cutout is being made */
   progress: string;
   getDraft: () => DraftDocument;
@@ -31,6 +47,12 @@ export interface AgentBridge {
   luts: () => string[];
   makeCutout: (segmentId: string) => Promise<string>;
   hasGeneratedMatte: (id: string) => boolean;
+  /** Finds the drums and sections of a song from an older project, the song of the edit without an id */
+  ensureMusic: (audioId?: string) => Promise<void>;
+  /** Finds the cuts and the movement in the footage of the main track, or in the files named */
+  ensureFootage: (parts?: FootageParts) => Promise<void>;
+  /** `at` picks the nearest beat, for shift it is the amount. `to` is for move. Fails when nothing changes */
+  correctBeats: (audioId: string, action: BeatAction, at?: number, to?: number) => Promise<void>;
   /** The whole edit; the MCP server adds where the files are */
   saveProject: () => Promise<ProjectFile>;
   /** Replaces the open project. `order` says which of the files belongs to which media item */
@@ -38,7 +60,7 @@ export interface AgentBridge {
 }
 
 const bridge: AgentBridge = {
-  version: 2,
+  version: 3,
   progress: "",
   getDraft: () => useEditorStore.getState().draft,
 
@@ -115,6 +137,23 @@ const bridge: AgentBridge = {
   },
 
   hasGeneratedMatte: (id) => mediaRuntime.isGeneratedMatte(id),
+
+  ensureMusic,
+
+  ensureFootage: (parts) => {
+    const report = (share: number) => (bridge.progress = `Looking through the footage: ${Math.round(share * 100)} %`);
+    return ensureFootage(report, undefined, parts).finally(() => (bridge.progress = ""));
+  },
+
+  correctBeats: async (audioId, action, at = NaN, to = NaN) => {
+    // The drums first, because the beats are found anew with them
+    await ensureMusic(audioId);
+    const songOf = () => useEditorStore.getState().draft.materials.audios.find((a) => a.id === audioId);
+    const before = songOf();
+    if (!before) throw new Error(`No song has the id ${audioId}.`);
+    useEditorStore.getState().correctBeats(audioId, (map) => BEAT_ACTIONS[action](map, at, to), "Agent corrected the beats");
+    if (songOf()?.beatMap === before.beatMap) throw new Error("The beats stay as they are: that change is not possible or changes nothing.");
+  },
 
   saveProject: currentProjectFile,
 

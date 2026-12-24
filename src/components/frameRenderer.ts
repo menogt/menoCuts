@@ -9,6 +9,7 @@ import { tablesAt } from "@/engine/colorMath";
 import type { CameraShutter, FrameGrade, FrameLayer, RenderFrameInput, Warp } from "@/engine/compositor";
 import { renderDemoScene } from "@/engine/demoFootage";
 import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop, drawMirrored, fillWithMirror } from "@/engine/masking";
+import { activeBeatMap, followed, followedCamera, followedShare, songTimeUs } from "@/engine/musicFollow";
 import { evaluateMotionRig } from "@/engine/motionRig";
 import { evaluateSegmentTransform, isBehindSubjectSticker, renderStickers } from "@/engine/overlays";
 import { stickerPicture } from "@/engine/projectFile";
@@ -256,6 +257,13 @@ function applyDarkSubjectOcclusion(
   tctx.restore();
 }
 
+const textSize = (draft: DraftDocument, us: number) => (cap: KineticCaptionClip) => 1 + followed(draft, cap.follow, "size", us);
+
+const withMusic = (draft: DraftDocument, st: StickerOverlay, us: number): StickerOverlay =>
+  st.follow?.length
+    ? { ...st, scale: st.scale * (1 + followed(draft, st.follow, "size", us)), opacity: st.opacity * followedShare(draft, st.follow, us) }
+    : st;
+
 const pictureOf = (draft: DraftDocument) => (st: StickerOverlay) => mediaRuntime.getImageElement(stickerPicture(draft, st) ?? "");
 
 function drawSideItems(
@@ -273,7 +281,7 @@ function drawSideItems(
   const inPlace = (item: { inScene?: boolean }, draw: () => void) => (item.inScene ? place(draw) : draw());
   const [stickers, captions] = front ? [items.frontStickers, items.frontCaptions] : [items.stickers, items.captions];
   for (const st of stickers) {
-    inPlace(st, () => renderStickers(ctx, [st], items.timeUs(st), draft.fps, w, h, pictureOf(draft)));
+    inPlace(st, () => renderStickers(ctx, [withMusic(draft, st, items.timeUs(st))], items.timeUs(st), draft.fps, w, h, pictureOf(draft)));
   }
   if (captions.length === 0) return;
   const text = scratch.text;
@@ -284,7 +292,7 @@ function drawSideItems(
   const tctx = text.getContext("2d");
   if (!tctx) return;
   for (const cap of captions) {
-    renderKineticCaptions(tctx, [cap], items.timeUs(cap), w, h);
+    renderKineticCaptions(tctx, [cap], items.timeUs(cap), w, h, textSize(draft, items.timeUs(cap)));
     if (occludeByDarkness && !cap.inScene) applyDarkSubjectOcclusion(scratch.occluder, text, ctx.canvas, w, h);
     inPlace(cap, () => ctx.drawImage(text, 0, 0));
   }
@@ -320,7 +328,7 @@ function layerOf(draft: DraftDocument, plan: FramePlan, playUs: number): VideoSe
   if (!seg || draft.trackControls.v2.hidden) return null;
   const own =
     seg.motionBlur || seg.nest || seg.gradeOverride || (seg.lutOverride && seg.lutOverride !== "none") || seg.lutKeys ||
-    seg.keyframes.some((k) => k.bend || k.stretch || k.bow || k.bowX || k.blur || k.luma);
+    seg.keyframes.some((k) => k.bend || k.stretch || k.bow || k.bowX || k.blur || k.luma) || seg.follow?.some((f) => f.value === "bend" || f.value === "blur");
   return own || hasShaderCamera(plan.to, playUs, draft) || hasShaderCamera(plan.from, playUs, draft) ? seg : null;
 }
 
@@ -372,7 +380,7 @@ function* paintSegment(
   const mat = draft.materials.videos.find((m) => m.id === seg.materialId);
   const isVideo = mat?.kind === "video";
   const { sec, rate, range } = sampleSource(seg, playUs, isVideo ? mat.durationUs / US_PER_SEC : Infinity);
-  const camera = evaluateSegmentTransform(seg, playUs);
+  const camera = followedCamera(draft, seg, evaluateSegmentTransform(seg, playUs), playUs);
   const tr = shaderCamera ? { ...camera, scale: 1, xOffset: 0, yOffset: 0, rotationDeg: 0 } : camera;
   const place = (draw: () => void) => withTransform(ctx, { ...seg, flipH: false, flipV: false }, tr, w, h, draw);
 
@@ -543,12 +551,12 @@ type RigUniforms = {
 };
 
 /** Where a clip's own camera stands when the shutter opens and closes */
-function cameraOf(seg: VideoSegment, playUs: number, fps: number, motionBlur: boolean): RigUniforms & { shutter: CameraShutter; luma: number } {
+function cameraOf(draft: DraftDocument, seg: VideoSegment, playUs: number, motionBlur: boolean): RigUniforms & { shutter: CameraShutter; luma: number } {
   const pose = (us: number) => {
-    const t = evaluateSegmentTransform(seg, us);
+    const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us), us);
     return { ...t, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number], warp: [t.stretch, t.bow, t.bowX] as Warp };
   };
-  const exposure = motionBlur ? ((seg.motionBlur ?? 0) * US_PER_SEC) / Math.max(1, fps) : 0;
+  const exposure = motionBlur ? ((seg.motionBlur ?? 0) * US_PER_SEC) / Math.max(1, draft.fps) : 0;
   const [open, middle, close] = [pose(playUs), pose(playUs + exposure / 2), pose(playUs + exposure)];
   return {
     transform: open.at, anchor: [0.5, 0.5], vel: [0, 0, 0, 0], luma: middle.luma,
@@ -557,7 +565,7 @@ function cameraOf(seg: VideoSegment, playUs: number, fps: number, motionBlur: bo
 }
 
 function rigUniforms(draft: DraftDocument, seg: VideoSegment | null, playUs: number, motionBlur: boolean): RigUniforms {
-  if (hasShaderCamera(seg, playUs, draft)) return cameraOf(seg, playUs, draft.fps, motionBlur);
+  if (hasShaderCamera(seg, playUs, draft)) return cameraOf(draft, seg, playUs, motionBlur);
   const rig = seg ? evaluateMotionRig(seg, playUs) : null;
   return {
     transform: rig ? [rig.dx, rig.dy, rig.scaleMul, (rig.rotDeg * Math.PI) / 180] : [0, 0, 1, 0],
@@ -586,7 +594,7 @@ function* drawLayer(
   ctx.clearRect(0, 0, w, h);
   const inShader = canUseShaderCamera(seg);
   yield* drawSegment(ctx, draft, seg, playUs, draft.trackControls.v2.muted, true, null, scratch, w, h, inShader);
-  const { transform, shutter, luma } = cameraOf(seg, playUs, draft.fps, settings.motionBlur);
+  const { transform, shutter, luma } = cameraOf(draft, seg, playUs, settings.motionBlur);
   const still: [number, number, number, number] = [0, 0, 1, 0];
   return {
     source: canvas,
@@ -612,7 +620,7 @@ export function* composeFrame(
   yield* drawSide(scratch.to, draft, plan, plan.to, playUs, settings, scratch, overlay);
   if (plan.from) yield* drawSide(scratch.from, draft, plan, plan.from, playUs, settings, scratch, overlay);
 
-  const activeAudio = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
+  const songUs = songTimeUs(draft, playUs);
   const to = rigUniforms(draft, plan.to, playUs, settings.motionBlur);
   const from = rigUniforms(draft, plan.from, playUs, settings.motionBlur);
   const colorGrade = gradeOf(draft, plan.main, playUs, draft.colorGrade);
@@ -625,14 +633,16 @@ export function* composeFrame(
     transitionProgress: plan.transitionProgress,
     transitionParams: plan.transitionParams,
     timeSec: playUs / US_PER_SEC,
-    beatPulse: computeBeatPulse(playUs, activeAudio?.beatMap ?? null),
+    beatPulse: songUs === null ? 0 : computeBeatPulse(songUs, activeBeatMap(draft)),
     colorGrade,
     colorWheels: draft.colorWheels,
     hsl: draft.hsl,
     chromaKey: draft.chromaKey,
     activeEffects: draft.trackControls.effects.hidden
       ? []
-      : draft.effects.filter((fx) => playUs >= fx.startUs && playUs < fx.startUs + fx.durationUs),
+      : draft.effects
+          .filter((fx) => playUs >= fx.startUs && playUs < fx.startUs + fx.durationUs)
+          .map((fx) => (fx.follow?.length ? { ...fx, intensity: fx.intensity * followedShare(draft, fx.follow, playUs) } : fx)),
     compareSplitX: -1,
     rigTransform: to.transform,
     rigAnchor: to.anchor,
@@ -663,7 +673,7 @@ export function drawTopOverlay(
   if (!draft.trackControls.stickers.hidden) {
     const tucksCursor = Boolean(plan.main?.mask?.stickersBehindSubject);
     const top = draft.stickers.filter((s) => !s.inScene && !isBehindSubjectSticker(s, tucksCursor));
-    renderStickers(ctx, top, playUs, draft.fps, width, height, pictureOf(draft));
+    renderStickers(ctx, top.map((s) => withMusic(draft, s, playUs)), playUs, draft.fps, width, height, pictureOf(draft));
   }
   if (settings.captionsEnabled && !draft.trackControls.text.hidden) {
     const top = draft.captions.filter((c) => !c.inScene && !c.behindSubject);
@@ -675,7 +685,7 @@ export function drawTopOverlay(
     // Captions render on their own canvas so the stickers beneath stay intact
     const tctx = textCanvas.getContext("2d");
     if (!tctx) return;
-    renderKineticCaptions(tctx, top, playUs, width, height);
+    renderKineticCaptions(tctx, top, playUs, width, height, textSize(draft, playUs));
     ctx.drawImage(textCanvas, 0, 0);
   }
 }

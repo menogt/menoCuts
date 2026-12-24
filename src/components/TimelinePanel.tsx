@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   useEffect,
   useRef,
   useState,
@@ -9,10 +10,12 @@ import {
   type WheelEvent,
 } from "react";
 import { TRANSITION_CATALOG } from "@/engine/catalog";
+import { moveBeat, nearestBeat } from "@/engine/beatEdit";
 import { resolveSpeedGraph, sampleSpeedGraph } from "@/engine/speedCurves";
 import {
   formatTimecode,
   US_PER_SEC,
+  type BeatMap,
   type TrackKey,
   type VideoSegment,
 } from "@/engine/types";
@@ -21,6 +24,7 @@ import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
 import { mayLeave, takeProjectFile } from "./projectStore";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
+import { correctSong, timelineBeatsUs } from "./timelineBeats";
 
 interface ContextMenuState {
   x: number;
@@ -48,6 +52,129 @@ function SpeedShape({ seg }: { seg: VideoSegment }) {
     </svg>
   );
 }
+
+interface SongMarksProps {
+  clipId: string;
+  audioId: string;
+  map: BeatMap;
+  /** The part of the song that the clip plays */
+  startUs: number;
+  lengthUs: number;
+  editable: boolean;
+}
+
+/** Beats closer together than this cannot be picked up one by one */
+const MIN_BEAT_PX = 14;
+
+const sameTimes = (a: number[] = [], b: number[] = []) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sectionValues = (map: BeatMap) => map.music?.sections.flatMap((s) => [s.startUs, s.endUs, s.energy]);
+
+/** Every edit copies the whole project, so the marks are compared by what they say */
+const sameMarks = (a: SongMarksProps, b: SongMarksProps) =>
+  a.clipId === b.clipId && a.audioId === b.audioId && a.startUs === b.startUs && a.lengthUs === b.lengthUs && a.editable === b.editable &&
+  a.map.bpm === b.map.bpm && a.map.dropUs === b.map.dropUs &&
+  sameTimes(a.map.beatsUs, b.map.beatsUs) && sameTimes(a.map.downbeatsUs, b.map.downbeatsUs) &&
+  sameTimes(a.map.music?.dropsUs, b.map.music?.dropsUs) && sameTimes(sectionValues(a.map), sectionValues(b.map));
+
+/** What the song does, drawn over its clip: energy of the sections, beats, bars and drops. A beat can be dragged once there is room */
+const SongMarks = memo(function SongMarks({ clipId, audioId, map, startUs, lengthUs, editable }: SongMarksProps) {
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  const [roomy, setRoomy] = useState(false);
+  const [drag, setDrag] = useState<{ index: number; us: number } | null>(null);
+  const beatUs = map.bpm > 0 ? (60 / map.bpm) * US_PER_SEC : 0;
+
+  useEffect(() => {
+    const el = layerRef.current;
+    if (!el) return;
+    const watch = new ResizeObserver(() => setRoomy((el.clientWidth * beatUs) / lengthUs >= MIN_BEAT_PX));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [beatUs, lengthUs]);
+
+  const endUs = startUs + lengthUs;
+  const inside = (us: number) => us >= startUs && us <= endUs;
+  const pct = (us: number) => ((us - startUs) / lengthUs) * 100;
+  const lines = (times: number[]) => times.filter(inside).map((us) => `M${pct(us).toFixed(4)} 0V1`).join("");
+  const bars = new Set(map.downbeatsUs);
+  const beats = map.beatsUs.map((us, i) => (drag?.index === i ? drag.us : us));
+  const isBar = (_: number, i: number) => bars.has(map.beatsUs[i]);
+  const drops = (map.music?.dropsUs ?? map.beatsUs.filter((us) => Math.abs(us - map.dropUs) < 40_000)).filter(inside);
+
+  const startBeatDrag = (e: PointerEvent<HTMLDivElement>, index: number) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const fromX = e.clientX;
+    const fromUs = map.beatsUs[index];
+    const usPerPx = lengthUs / Math.max(1, layerRef.current?.getBoundingClientRect().width ?? 1);
+    const lowest = Math.max(startUs, (map.beatsUs[index - 1] ?? -1) + 1);
+    const highest = Math.min(endUs, (map.beatsUs[index + 1] ?? Infinity) - 1);
+    let toUs: number | null = null;
+
+    const onMove = (ev: globalThis.PointerEvent) => {
+      if (toUs === null && Math.abs(ev.clientX - fromX) < 3) return;
+      toUs = Math.round(Math.max(lowest, Math.min(highest, fromUs + (ev.clientX - fromX) * usPerPx)));
+      setDrag({ index, us: toUs });
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", stop);
+      setDrag(null);
+    };
+    const onUp = () => {
+      stop();
+      const store = useEditorStore.getState();
+      if (toUs !== null) {
+        const us = toUs;
+        void correctSong(audioId, (m) => moveBeat(m, nearestBeat(m, fromUs), us), "Moved a beat.");
+        return;
+      }
+      // A click puts the playhead right on the beat
+      const clip = store.getActiveDraft().audioSegments.find((s) => s.id === clipId);
+      if (clip) store.setCurrentTimeUs(clip.targetRange.startUs + (fromUs - clip.sourceRange.startUs) / (clip.speed || 1));
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", stop);
+  };
+
+  return (
+    <div ref={layerRef} data-song-marks className="pointer-events-none absolute inset-0">
+      {map.music?.sections
+        .filter((s) => s.endUs > startUs && s.startUs < endUs)
+        .map((s) => (
+          <span
+            key={s.startUs}
+            data-section-energy={s.energy.toFixed(2)}
+            style={{ left: `${pct(Math.max(startUs, s.startUs))}%`, width: `${pct(Math.min(endUs, s.endUs)) - pct(Math.max(startUs, s.startUs))}%`, opacity: 0.1 + 0.5 * s.energy }}
+            className="absolute top-0 h-[3px] bg-ink border-r border-void"
+          />
+        ))}
+      <svg viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true" shapeRendering="crispEdges" className="absolute inset-0 w-full h-full">
+        <path d={lines(beats.filter((us, i) => !isBar(us, i)))} stroke="currentColor" vectorEffect="non-scaling-stroke" className="text-muted/15" />
+        <path d={lines(beats.filter(isBar))} stroke="currentColor" vectorEffect="non-scaling-stroke" className="text-ink/35" />
+      </svg>
+      {drops.map((us) => (
+        <div key={us} title="Drop" data-song-drop={us} style={{ left: `${pct(us)}%` }} className="pointer-events-auto absolute top-0 bottom-0 w-1 -ml-0.5 bg-red-brand" />
+      ))}
+      {roomy &&
+        editable &&
+        beats.map(
+          (us, i) =>
+            inside(us) && (
+              <div
+                key={i}
+                data-beat-handle={i}
+                title="Drag to move this beat"
+                onPointerDown={(e) => startBeatDrag(e, i)}
+                style={{ left: `${pct(us)}%` }}
+                className={`pointer-events-auto absolute bottom-0 h-3.5 w-2 -ml-1 rounded-xs cursor-ew-resize hover:bg-red-brand ${drag?.index === i ? "bg-red-brand" : "bg-ink/10"}`}
+              />
+            )
+        )}
+    </div>
+  );
+}, sameMarks);
 
 export function TimelinePanel() {
   const trackAreaRef = useRef<HTMLDivElement | null>(null);
@@ -166,10 +293,9 @@ export function TimelinePanel() {
       );
     }
     for (const mk of curDraft.markers) targets.push(mk.timeUs);
-    const aud = curDraft.materials.audios.find((a) => a.id === curDraft.activeAudioId);
-    if (aud) {
-      for (const db of aud.beatMap.downbeatsUs) targets.push(db);
-    }
+    // The song's own clip takes its bars along, so it cannot snap to them
+    const isSong = curDraft.audioSegments.some((s) => s.id === ignoreId && s.materialId === curDraft.activeAudioId);
+    if (!isSong) targets.push(...timelineBeatsUs(curDraft, "downbeats"));
 
     let best = rawUs;
     let bestDiff = thresholdUs + 1;
@@ -358,7 +484,7 @@ export function TimelinePanel() {
   const handleWheelZoom = (e: WheelEvent<HTMLDivElement>) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-      setTimelineZoom(timelineZoom + (e.deltaY < 0 ? 0.2 : -0.2));
+      setTimelineZoom(timelineZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
     }
   };
 
@@ -792,7 +918,7 @@ export function TimelinePanel() {
           <div className="flex items-center gap-1 ml-1 pl-1.5 border-l border-hairline">
             <button
               type="button"
-              onClick={() => setTimelineZoom(timelineZoom - 0.25)}
+              onClick={() => setTimelineZoom(timelineZoom / 1.25)}
               aria-label="Zoom out timeline"
               className="w-6 h-6 rounded border border-hairline bg-surface text-xs font-mono text-muted hover:text-ink"
             >
@@ -800,17 +926,17 @@ export function TimelinePanel() {
             </button>
             <input
               type="range"
-              min={0.5}
-              max={4}
-              step={0.1}
-              value={timelineZoom}
-              onChange={(e) => setTimelineZoom(parseFloat(e.target.value))}
+              min={-1}
+              max={Math.log2(24)}
+              step="any"
+              value={Math.log2(timelineZoom)}
+              onChange={(e) => setTimelineZoom(2 ** parseFloat(e.target.value))}
               aria-label="Timeline zoom level"
               className="w-16 sm:w-20 studio-range"
             />
             <button
               type="button"
-              onClick={() => setTimelineZoom(timelineZoom + 0.25)}
+              onClick={() => setTimelineZoom(timelineZoom * 1.25)}
               aria-label="Zoom in timeline"
               className="w-6 h-6 rounded border border-hairline bg-surface text-xs font-mono text-muted hover:text-ink"
             >
@@ -1261,36 +1387,17 @@ export function TimelinePanel() {
                           ))}
                         </div>
 
-                        {/* Beat Ticks inside visible trimmed source range */}
-                        {mat &&
-                          mat.kind !== "sfx" &&
-                          mat.beatMap.beatsUs.map((bUs, bi) => {
-                            if (
-                              bUs < audSeg.sourceRange.startUs ||
-                              bUs > audSeg.sourceRange.startUs + audSeg.sourceRange.durationUs
-                            ) {
-                              return null;
-                            }
-                            const pct =
-                              ((bUs - audSeg.sourceRange.startUs) /
-                                Math.max(1, audSeg.sourceRange.durationUs)) *
-                              100;
-                            const isDownbeat = bi % 4 === 0;
-                            const isDrop = Math.abs(bUs - mat.beatMap.dropUs) < 40_000;
-                            return (
-                              <div
-                                key={bUs}
-                                style={{ left: `${pct}%` }}
-                                className={`pointer-events-none absolute top-0 bottom-0 ${
-                                  isDrop
-                                    ? "w-0.5 bg-red-brand"
-                                    : isDownbeat
-                                      ? "w-px bg-ink/35"
-                                      : "w-px bg-muted/15"
-                                }`}
-                              />
-                            );
-                          })}
+                        {/* Sections, beats and drops inside the trimmed source range */}
+                        {mat && mat.kind !== "sfx" && (
+                          <SongMarks
+                            clipId={audSeg.id}
+                            audioId={mat.id}
+                            map={mat.beatMap}
+                            startUs={audSeg.sourceRange.startUs}
+                            lengthUs={Math.max(1, audSeg.sourceRange.durationUs)}
+                            editable={!locked && activeTool === "select"}
+                          />
+                        )}
 
                         {/* Visual Fade In & Fade Out Curtains */}
                         {fadeInPct > 1 && (

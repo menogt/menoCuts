@@ -13,6 +13,11 @@
 /out/
 /build
 
+# Cloudflare build output and local secrets
+/.open-next/
+/.wrangler/
+.dev.vars*
+
 # Local rendered exports & temporary jobs
 /exports/
 

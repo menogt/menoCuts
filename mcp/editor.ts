@@ -75,7 +75,7 @@ export class Editor {
     await page.addInitScript("window.__MENOCUTS_AGENT__ = true; window.__name = (f) => f;");
     try {
       await page.goto(this.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 2, undefined, { timeout: 20_000 });
+      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 3, undefined, { timeout: 20_000 });
     } catch {
       await this.close();
       throw new EditError(
@@ -275,16 +275,35 @@ export class Editor {
     );
   }
 
+  /** Passes on what the page says about its long work */
+  private async watched<T>(page: Page, onProgress: (text: string) => void, work: Promise<T>): Promise<T> {
+    const timer = setInterval(() => {
+      page.evaluate(() => (window as unknown as PageWindow).menoCutsAgent.progress).then((text) => text && onProgress(text), () => {});
+    }, 1000);
+    return work.finally(() => clearInterval(timer));
+  }
+
   async makeCutout(clipId: string, onProgress: (text: string) => void): Promise<string> {
     const page = await this.open();
-    const timer = setInterval(() => {
-      page.evaluate(() => (window as unknown as PageWindow).menoCutsAgent.progress).then(onProgress, () => {});
-    }, 1000);
-    try {
-      return await page.evaluate((id) => (window as unknown as PageWindow).menoCutsAgent.makeCutout(id), clipId);
-    } finally {
-      clearInterval(timer);
-    }
+    return this.watched(page, onProgress, page.evaluate((id) => (window as unknown as PageWindow).menoCutsAgent.makeCutout(id), clipId));
+  }
+
+  /** Finds the drums, sections and loudness of a song that has none yet */
+  async ensureMusic(audioId: string): Promise<void> {
+    const page = await this.open();
+    await page.evaluate((id) => (window as unknown as PageWindow).menoCutsAgent.ensureMusic(id), audioId);
+  }
+
+  /** Finds the cuts and the movement in footage that was not scanned yet. Default: everything V1 shows */
+  async ensureFootage(onProgress: (text: string) => void, parts?: Parameters<AgentBridge["ensureFootage"]>[0]): Promise<void> {
+    const page = await this.open();
+    await this.watched(page, onProgress, page.evaluate((wanted) => (window as unknown as PageWindow).menoCutsAgent.ensureFootage(wanted), parts));
+  }
+
+  /** Times in microseconds of the song */
+  async correctBeats(audioId: string, action: Parameters<AgentBridge["correctBeats"]>[1], at?: number, to?: number): Promise<void> {
+    const page = await this.open();
+    await page.evaluate(([id, what, a, b]) => (window as unknown as PageWindow).menoCutsAgent.correctBeats(id, what, a, b), [audioId, action, at, to] as const);
   }
 
   /** Runs the app's own Export dialog. Returns what is missing from the video, if anything */

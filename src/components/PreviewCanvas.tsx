@@ -19,6 +19,7 @@ import {
 } from "./frameRenderer";
 import { installAgentBridge } from "./agentBridge";
 import { mediaRuntime } from "./mediaRuntime";
+import { acceptPlan, dropPlan } from "./MusicSyncPanel";
 import { playbackClock } from "./playbackClock";
 import { projectDrawn } from "./projectStore";
 
@@ -56,6 +57,9 @@ export function PreviewCanvas() {
   const motionBlurEnabled = useEditorStore((s) => s.draft.motionBlurEnabled !== false);
   const shadowProposal = useEditorStore((s) => s.shadowProposal);
   const previewingShadow = useEditorStore((s) => s.previewingShadow);
+  // A plan for the music has no edits to replay, so it only fits the project it was made for
+  const isSync = shadowProposal?.ops.length === 0;
+  const outdatedSync = useEditorStore((s) => isSync && s.shadowProposal?.baseRevision !== s.draft.revision);
 
   const togglePlaying = useEditorStore((s) => s.togglePlaying);
   const setCurrentTimeUs = useEditorStore((s) => s.setCurrentTimeUs);
@@ -416,20 +420,22 @@ export function PreviewCanvas() {
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-block w-2 h-2 rounded-full bg-red-brand shrink-0" aria-hidden="true" />
             <span className="font-semibold text-ink">
-              {previewingShadow ? "Shadow Draft Preview" : "Original Timeline"}
+              {!previewingShadow ? "Original Timeline" : isSync ? "Sync to music" : "Shadow Draft Preview"}
             </span>
-            <span className="text-muted truncate hidden sm:inline">
-              ({shadowProposal.ops.length} AI edits)
-            </span>
+            {!isSync && (
+              <span className="text-muted truncate hidden sm:inline">
+                ({shadowProposal.ops.length} AI edits)
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             <button type="button" onClick={() => setPreviewingShadow(!previewingShadow)} className="px-2 py-1 rounded border border-hairline bg-surface text-ink">
-              {previewingShadow ? "Show Original" : "Show Shadow"}
+              {previewingShadow ? "Show Original" : isSync ? "Show Plan" : "Show Shadow"}
             </button>
-            <button type="button" onClick={() => commitShadowProposal()} className="px-2.5 py-1 rounded bg-red-cta text-white font-semibold hover:bg-red-brand">
+            <button type="button" disabled={outdatedSync} onClick={() => (isSync ? acceptPlan() : commitShadowProposal())} className="px-2.5 py-1 rounded bg-red-cta text-white font-semibold hover:bg-red-brand disabled:opacity-40">
               Commit
             </button>
-            <button type="button" onClick={() => discardShadowProposal()} className="px-2 py-1 rounded border border-hairline text-muted hover:text-ink">
+            <button type="button" onClick={() => (isSync ? dropPlan() : discardShadowProposal())} className="px-2 py-1 rounded border border-hairline text-muted hover:text-ink">
               Discard
             </button>
           </div>

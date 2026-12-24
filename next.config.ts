@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // The export routes name this folder, and finished videos have no place in a server build
+  outputFileTracingExcludes: { "/*": ["./exports/**", "./public/**"] },
   // Cross-origin isolation unlocks multi-threaded WASM for AI matting. "credentialless"
   // still lets the page load the ONNX Runtime CDN and model files without extra headers.
   async headers() {

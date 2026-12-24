@@ -3,6 +3,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
+import { onlyOnThisComputer } from "../thisComputer";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,6 +13,8 @@ function safeSlug(raw: string, fallback: string): string {
 }
 
 export async function POST(request: Request) {
+  const refused = onlyOnThisComputer(request);
+  if (refused) return refused;
   try {
     const url = new URL(request.url);
     const action = url.searchParams.get("action") || "";

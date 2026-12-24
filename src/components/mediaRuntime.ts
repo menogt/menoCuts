@@ -12,6 +12,7 @@ import {
 import { inPieces, MIN_PLAY_RATE, planSteps, rateSteps, SOUND_RATE, stretchLength, stretchSteps } from "@/engine/clipSound";
 import { renderDemoScene } from "@/engine/demoFootage";
 import type { BeatMap, DraftDocument, SfxKind } from "@/engine/types";
+import { analyzeSong } from "./songAnalysis";
 
 /**
  * Client-only media runtime with glitch-free HTMLVideoElement playback management:
@@ -320,6 +321,11 @@ class MediaRuntime {
     }
   }
 
+  /** Throws when another project was opened since `turn`, because its sound is gone with the project before */
+  private stillOpen(turn: number): void {
+    if (this.turn !== turn) throw new Error("Not added, because another project was opened.");
+  }
+
   /** Extract the audio track from an imported video file into an independent editable AudioBuffer */
   public async extractAudioFromVideo(
     videoMaterialId: string,
@@ -329,13 +335,15 @@ class MediaRuntime {
     if (!objectUrl) {
       throw new Error("Only imported video files with an audio track can be extracted.");
     }
+    const { turn } = this;
     const file =
       (await this.sourceFile(videoMaterialId)) ?? new File([await fetch(objectUrl).then((r) => r.blob())], `${newAudioId}.mp4`, { type: "video/mp4" });
     const ctx = this.audioGraph.ensureContext();
     const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
     this.audioGraph.registerBuffer(newAudioId, decoded);
     this.sources.set(newAudioId, file);
-    const beatMap = analyzeAudioBeats(decoded, 4);
+    const beatMap = await analyzeSong(decoded, 4);
+    this.stillOpen(turn);
     return {
       durationUs: Math.round(decoded.duration * 1_000_000),
       beatMap,
@@ -435,6 +443,7 @@ class MediaRuntime {
   public async stopVoiceoverRecording(
     newAudioId: string
   ): Promise<{ durationUs: number; beatMap: BeatMap }> {
+    const { turn } = this;
     const rec = this.micRecorder;
     const stream = this.micStream;
     if (!rec) throw new Error("No active voiceover recording.");
@@ -457,7 +466,8 @@ class MediaRuntime {
     const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
     this.audioGraph.registerBuffer(newAudioId, decoded);
     this.sources.set(newAudioId, file);
-    const beatMap = analyzeAudioBeats(decoded, 1);
+    const beatMap = await analyzeSong(decoded, 1);
+    this.stillOpen(turn);
     return {
       durationUs: Math.max(300_000, Math.round(decoded.duration * 1_000_000)),
       beatMap,
@@ -477,13 +487,14 @@ class MediaRuntime {
 
   public async loadUploadedAudio(
     id: string,
-    file: File
+    file: File,
+    known?: BeatMap
   ): Promise<{ durationUs: number; beatMap: BeatMap }> {
     const ctx = this.audioGraph.ensureContext();
     const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
     this.audioGraph.registerBuffer(id, decoded);
     this.sources.set(id, file);
-    const beatMap = analyzeAudioBeats(decoded, 4);
+    const beatMap = known ?? (await analyzeSong(decoded, 4));
     return {
       durationUs: Math.round(decoded.duration * 1_000_000),
       beatMap,
@@ -803,6 +814,11 @@ class MediaRuntime {
 
   public keepSource(id: string, file: File): void {
     this.sources.set(id, file);
+  }
+
+  /** The address the file of a media item plays from */
+  public mediaUrl(id: string): string | undefined {
+    return this.objectUrls.get(id);
   }
 
   /** Null for media that came with the app or was never loaded */

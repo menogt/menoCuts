@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
+import { onlyOnThisComputer } from "../thisComputer";
 
 export const runtime = "nodejs";
 
@@ -17,22 +18,8 @@ const MAX_RANGE_SEC = 12;
 const BAKE_FPS = 120;
 const MIN_CHUNK_FRAMES = 48;
 const CHUNK_OVERLAP_SEC = 0.15;
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 let baking = false;
-
-/** This route runs FFmpeg on the host, so only same-origin pages on this machine may call it. */
-function isLocalRequest(request: Request): boolean {
-  const host = request.headers.get("host");
-  if (!host) return false;
-  try {
-    if (!LOCAL_HOSTS.has(new URL(`http://${host}`).hostname)) return false;
-    const origin = request.headers.get("origin");
-    return !origin || new URL(origin).host === host;
-  } catch {
-    return false;
-  }
-}
 
 /** Pin the demuxer from magic bytes so an upload can't be parsed as a playlist that opens other files. */
 async function detectDemuxer(file: string): Promise<"mov" | "matroska" | null> {
@@ -123,9 +110,8 @@ async function bakeRange(
 
 /** Motion-compensated (MCI/AOBMC) 120 fps bake of one source range. Returns the MP4 bytes. */
 export async function POST(request: Request) {
-  if (!isLocalRequest(request)) {
-    return NextResponse.json({ error: "Twixtor bake only runs on localhost." }, { status: 403 });
-  }
+  const refused = onlyOnThisComputer(request);
+  if (refused) return refused;
   const url = new URL(request.url);
   const startSec = Number(url.searchParams.get("start"));
   const durSec = Number(url.searchParams.get("dur"));

@@ -702,8 +702,11 @@ export function renderKineticCaptions(
   captions: KineticCaptionClip[],
   timeUs: number,
   width: number,
-  height: number
+  height: number,
+  /** Size of a text around its own place, 1 = as it is set */
+  sizeOf?: (caption: KineticCaptionClip) => number
 ): void {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
   const activeClips = captions.filter(
@@ -714,6 +717,11 @@ export function renderKineticCaptions(
   const scaleFactor = height / 720;
 
   for (const activeClip of activeClips) {
+    if (sizeOf) {
+      const size = sizeOf(activeClip);
+      const [x, y] = [((activeClip.xPercent ?? 50) / 100) * width, (activeClip.yPercent / 100) * height];
+      ctx.setTransform(size, 0, 0, size, x * (1 - size), y * (1 - size));
+    }
     const rawTokens = STYLE_MAP[activeClip.style] ?? STYLE_MAP["punch-yellow"];
     const tokens =
       rawTokens.fontFamily === "DISPLAY_TOKEN"
@@ -2033,4 +2041,5 @@ export function renderKineticCaptions(
       cursorX += wordW + spaceW;
     }
   }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
 }

@@ -1,3 +1,5 @@
+import { analyzeMusic, type MusicMap } from "./musicMap";
+import { packMusic } from "./musicFollow";
 import {
   US_PER_SEC,
   type AudioSegment,
@@ -211,164 +213,46 @@ export function synthesizeDemoTrack(ctx: BaseAudioContext): AudioBuffer {
   return buffer;
 }
 
-/**
- * Analyze any AudioBuffer to extract waveform peaks, BPM, beat timestamps, and drop point.
- */
-export function analyzeAudioBeats(buffer: AudioBuffer, gear: 1 | 2 | 4 = 1): BeatMap {
-  const ch0 = buffer.getChannelData(0);
-  const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
-  const sr = buffer.sampleRate;
-  const durationSec = buffer.duration;
-  const durationUs = Math.round(durationSec * US_PER_SEC);
+const PEAKS = 160;
+const ENERGY_STEPS = 64;
+/** Shorter sounds are effects, not songs */
+export const MIN_SONG_SEC = 2.5;
 
-  const peakCount = 160;
-  const waveformPeaks: number[] = [];
-  const step = Math.max(1, Math.floor(ch0.length / peakCount));
-  let globalPeak = 1e-4;
-  for (let i = 0; i < peakCount; i++) {
-    let maxVal = 0;
-    const start = i * step;
-    const end = Math.min(ch0.length, start + step);
-    const stride = Math.max(1, Math.min(8, Math.floor((end - start) / 4)));
-    for (let j = start; j < end; j += stride) {
-      const amp = Math.abs(ch0[j] + ch1[j]) * 0.5;
-      if (amp > maxVal) maxVal = amp;
-    }
-    waveformPeaks.push(maxVal);
-    if (maxVal > globalPeak) globalPeak = maxVal;
-  }
-  for (let i = 0; i < peakCount; i++) {
-    waveformPeaks[i] = Math.min(1, waveformPeaks[i] / globalPeak);
-  }
+/** What the music map is made from: both channels in one */
+export function monoOf(buffer: AudioBuffer): Float32Array {
+  const [a, b] = [buffer.getChannelData(0), buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null];
+  if (!b) return a;
+  const mono = new Float32Array(a.length);
+  for (let i = 0; i < a.length; i++) mono[i] = (a[i] + b[i]) / 2;
+  return mono;
+}
 
-  // Short clips (SFX < 2.5s) skip heavy autocorrelation
-  if (durationSec < 2.5) {
-    return {
-      bpm: 120,
-      beatsUs: [0],
-      downbeatsUs: [0],
-      dropUs: 0,
-      energyCurve: waveformPeaks.slice(0, 64),
-      waveformPeaks,
-      gear,
-    };
-  }
-
-  const hopSec = 0.02;
-  const hopSamples = Math.max(128, Math.floor(sr * hopSec));
-  const frameCount = Math.floor(ch0.length / hopSamples);
-  const energies = new Float32Array(frameCount);
-  let maxEnergy = 1e-6;
-
-  for (let f = 0; f < frameCount; f++) {
-    let sumSq = 0;
-    const offset = f * hopSamples;
-    for (let s = 0; s < hopSamples; s += 2) {
-      const sample = (ch0[offset + s] + ch1[offset + s]) * 0.5;
-      sumSq += sample * sample;
-    }
-    const rms = Math.sqrt(sumSq / (hopSamples / 2));
-    energies[f] = rms;
-    if (rms > maxEnergy) maxEnergy = rms;
-  }
-
-  const flux = new Float32Array(frameCount);
-  for (let f = 1; f < frameCount; f++) {
-    flux[f] = Math.max(0, energies[f] - energies[f - 1] * 0.88);
-  }
-
-  const minLag = Math.floor(60 / 170 / hopSec);
-  const maxLag = Math.ceil(60 / 75 / hopSec);
-  let bestLag = Math.round(60 / 120 / hopSec);
-  let bestScore = -1;
-
-  for (let lag = minLag; lag <= maxLag; lag++) {
-    let score = 0;
-    for (let f = 0; f < frameCount - lag; f++) {
-      score += flux[f] * flux[f + lag];
-    }
-    const candBpm = 60 / (lag * hopSec);
-    const prior = 1.0 - Math.abs(candBpm - 122) / 180;
-    const weighted = score * Math.max(0.65, prior);
-    if (weighted > bestScore) {
-      bestScore = weighted;
-      bestLag = lag;
-    }
-  }
-
-  const bpm = Math.round(60 / (bestLag * hopSec));
-  const beatPeriodSec = 60 / bpm;
-
-  let bestPhaseSec = 0;
-  let bestPhaseScore = -1;
-  const phaseSteps = 24;
-  for (let p = 0; p < phaseSteps; p++) {
-    const offsetSec = (p / phaseSteps) * beatPeriodSec;
-    let score = 0;
-    for (let t = offsetSec; t < durationSec; t += beatPeriodSec) {
-      const idx = Math.min(frameCount - 1, Math.floor(t / hopSec));
-      score += flux[idx];
-    }
-    if (score > bestPhaseScore) {
-      bestPhaseScore = score;
-      bestPhaseSec = offsetSec;
-    }
-  }
-
-  const beatsUs: number[] = [];
-  const downbeatsUs: number[] = [];
-  let idx = 0;
-  for (let t = bestPhaseSec; t < durationSec - 0.05; t += beatPeriodSec) {
-    const us = Math.round(t * US_PER_SEC);
-    if (us <= durationUs) {
-      beatsUs.push(us);
-      if (idx % 4 === 0) downbeatsUs.push(us);
-      idx++;
-    }
-  }
-
-  const curveLen = 64;
-  const energyCurve: number[] = [];
-  const winFrames = Math.max(1, Math.floor(frameCount / curveLen));
-  for (let i = 0; i < curveLen; i++) {
-    let sum = 0;
-    const st = i * winFrames;
-    const en = Math.min(frameCount, st + winFrames);
-    for (let f = st; f < en; f++) sum += energies[f];
-    energyCurve.push(Math.min(1, sum / Math.max(1, en - st) / maxEnergy));
-  }
-
-  let dropIdx = Math.floor(curveLen * 0.3);
-  let bestJump = -1;
-  for (let i = 4; i < curveLen - 4; i++) {
-    const before = (energyCurve[i - 3] + energyCurve[i - 2] + energyCurve[i - 1]) / 3;
-    const after = (energyCurve[i] + energyCurve[i + 1] + energyCurve[i + 2]) / 3;
-    const jump = after - before;
-    if (jump > bestJump) {
-      bestJump = jump;
-      dropIdx = i;
-    }
-  }
-  const rawDropUs = Math.round((dropIdx / curveLen) * durationUs);
-  let dropUs = downbeatsUs[0] ?? rawDropUs;
-  let minDiff = Infinity;
-  for (const db of downbeatsUs) {
-    const d = Math.abs(db - rawDropUs);
-    if (d < minDiff) {
-      minDiff = d;
-      dropUs = db;
-    }
-  }
-
+/** The beat map of a sound. `found` is its music map, or null for a short sound */
+export function beatMapOf(mono: Float32Array, found: MusicMap | null, gear: 1 | 2 | 4 = 1): BeatMap {
+  const step = Math.max(1, Math.floor(mono.length / PEAKS));
+  const peaks = Array.from({ length: PEAKS }, (_, i) => {
+    let top = 0;
+    for (let j = i * step; j < Math.min(mono.length, (i + 1) * step); j += Math.max(1, Math.min(8, step >> 2))) top = Math.max(top, Math.abs(mono[j]));
+    return top;
+  });
+  const loudest = Math.max(1e-4, ...peaks);
+  const waveformPeaks = peaks.map((v) => Math.min(1, v / loudest));
+  if (!found) return { bpm: 120, beatsUs: [0], downbeatsUs: [0], dropUs: 0, energyCurve: waveformPeaks.slice(0, ENERGY_STEPS), waveformPeaks, gear };
+  const { loud } = found.curves;
+  const energyCurve = Array.from({ length: ENERGY_STEPS }, (_, i) => {
+    const part = loud.subarray(Math.floor((i / ENERGY_STEPS) * loud.length), Math.max(1, Math.floor(((i + 1) / ENERGY_STEPS) * loud.length)));
+    return part.length ? Math.round((part.reduce((sum, v) => sum + v, 0) / part.length / 255) * 1000) / 1000 : 0;
+  });
   return {
-    bpm,
-    beatsUs,
-    downbeatsUs,
-    dropUs,
-    energyCurve,
-    waveformPeaks,
-    gear,
+    bpm: found.bpm, beatsUs: found.beatsUs, downbeatsUs: found.downbeatsUs, dropUs: found.dropsUs[0] ?? 0,
+    energyCurve, waveformPeaks, gear, music: packMusic(found),
   };
+}
+
+/** Beats, drums and loudness of a sound, worked out on the spot. A whole song belongs in songAnalysis.ts, which does not block the page */
+export function analyzeAudioBeats(buffer: AudioBuffer, gear: 1 | 2 | 4 = 1): BeatMap {
+  const mono = monoOf(buffer);
+  return beatMapOf(mono, buffer.duration < MIN_SONG_SEC ? null : analyzeMusic(mono, buffer.sampleRate), gear);
 }
 
 /** Compute smooth decaying beat impulse [0..1] at the current playhead time */

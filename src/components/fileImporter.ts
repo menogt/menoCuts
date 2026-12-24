@@ -14,6 +14,7 @@ import {
   US_PER_SEC,
   type AudioMaterial,
   type AudioSegment,
+  type BeatMap,
   type DraftDocument,
   type EffectInstance,
   type KineticCaptionClip,
@@ -25,10 +26,10 @@ import {
 import { useEditorStore } from "@/store/useEditorStore";
 import { mediaRuntime } from "./mediaRuntime";
 
-/** Loads a media file under the given id. From then on the project can be saved together with it */
-export async function loadMediaFile(id: string, file: File, kind: MediaKind): Promise<{ video: VideoMaterial } | { audio: AudioMaterial }> {
+/** Loads a media file under the given id. From then on the project can be saved together with it. A song whose beats are known is not analysed again */
+export async function loadMediaFile(id: string, file: File, kind: MediaKind, beatMap?: BeatMap): Promise<{ video: VideoMaterial } | { audio: AudioMaterial }> {
   const name = file.name.replace(/\.[^.]+$/, "");
-  if (kind === "audio") return { audio: { id, name, kind: "uploaded", ...(await mediaRuntime.loadUploadedAudio(id, file)) } };
+  if (kind === "audio") return { audio: { id, name, kind: "uploaded", ...(await mediaRuntime.loadUploadedAudio(id, file, beatMap)) } };
   const objectUrl = URL.createObjectURL(file);
   const info =
     kind === "image"

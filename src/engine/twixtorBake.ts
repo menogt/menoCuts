@@ -1,17 +1,13 @@
 import { mediaRuntime } from "@/components/mediaRuntime";
 import { useEditorStore } from "@/store/useEditorStore";
+import { onThisComputer } from "./thisComputer";
 import { US_PER_SEC } from "./types";
 
 /** Extra source kept on both sides so transitions still have live handles after a bake */
 const HANDLE_SEC = 0.5;
 const MAX_RANGE_SEC = 12;
 
-export function isTwixtorBakeAvailable(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)
-  );
-}
+export const isTwixtorBakeAvailable = onThisComputer;
 
 /** Replace a clip's source range with a motion-interpolated 120 fps version, as one undo step. */
 export async function bakeSegmentTwixtor(

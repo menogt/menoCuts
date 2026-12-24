@@ -15,10 +15,12 @@ import {
 } from "@/engine/types";
 import { useEditorStore, type LeftTabId } from "@/store/useEditorStore";
 import { FontControls } from "./inspector/FontControls";
+import { BeatCorrection } from "./inspector/BeatCorrection";
 import { BeatDipPanel } from "./inspector/BeatDipControls";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
 import { mayLeave, takeProjectFile } from "./projectStore";
 import { mediaRuntime } from "./mediaRuntime";
+import { MusicSyncPanel } from "./MusicSyncPanel";
 
 const CAPTION_STYLES: Array<{ id: CaptionStylePreset; label: string; desc: string }> = [
   { id: "zyper-cinematic", label: "Zyper Cinematic", desc: "Cinematic title with accent words" },
@@ -125,7 +127,6 @@ export function LeftLibraryPanel() {
   const setActiveAudio = useEditorStore((s) => s.setActiveAudio);
   const removeAudioMaterial = useEditorStore((s) => s.removeAudioMaterial);
   const setBeatGear = useEditorStore((s) => s.setBeatGear);
-  const syncCutsToBeats = useEditorStore((s) => s.syncCutsToBeats);
   const addEffect = useEditorStore((s) => s.addEffect);
   const addSticker = useEditorStore((s) => s.addSticker);
   const setSegmentTransition = useEditorStore((s) => s.setSegmentTransition);
@@ -496,7 +497,7 @@ export function LeftLibraryPanel() {
                         >
                           <p className="text-xs font-semibold text-ink truncate">{aud.name}</p>
                           <p className="font-mono text-[10px] text-muted mt-0.5">
-                            {(aud.durationUs / US_PER_SEC).toFixed(1)}s | {aud.beatMap.bpm} BPM
+                            {(aud.durationUs / US_PER_SEC).toFixed(1)}s | {aud.beatMap.bpm.toFixed(1)} BPM
                             {aud.kind !== "uploaded" && aud.kind !== "demo-synth"
                               ? ` | ${aud.kind.toUpperCase()}`
                               : ""}
@@ -555,15 +556,11 @@ export function LeftLibraryPanel() {
                     ))}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => syncCutsToBeats("whip-pan")}
-                  className="w-full py-1.5 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand"
-                >
-                  Auto-Snap Video Cuts to Beats
-                </button>
+                <BeatCorrection audio={activeAudio} />
               </div>
             )}
+
+            <MusicSyncPanel />
 
             {/* CapCut-Style Built-In Sound Effects */}
             <div className="pt-2 border-t border-hairline space-y-2">

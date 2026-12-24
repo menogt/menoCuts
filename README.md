@@ -59,7 +59,7 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
 ### 5. CapCut-Class Multi-Track Timeline & Web Audio Engine (`src/components/TimelinePanel.tsx`, `src/engine/audioEngine.ts`)
 - Microsecond-precision timeline IR (`src/engine/types.ts`, `src/store/useEditorStore.ts`) with separated Materials registry, `V2` (Overlay PIP), `V1` (Main), `FX`, `Stickers`, `Text`, and `Audio` tracks.
 - Magnetic snapping to playhead, clip edges, markers, and detected audio downbeats; ripple delete, blade splitting (`B` / `S`), Q/W head-tail trims, freeze frames, speed curves (`xenoz-twixtor`, `hero`, `montage`, `bullet`, `slam-coast`), track mute/hide/lock, and full Undo/Redo history.
-- **Web Audio Graph**: 3-band EQ, dynamics compressor/limiter, beat detection & beat-reactive shader pulses, volume fades, and offline 48 kHz stereo `AudioBuffer` / WAV rendering via `OfflineAudioContext`.
+- **Web Audio Graph**: 3-band EQ, dynamics compressor/limiter, beat-reactive shader pulses, volume fades, and offline 48 kHz stereo `AudioBuffer` / WAV rendering via `OfflineAudioContext`.
 
 ### 6. Shadow-Draft AI Director (`src/engine/aiDirector.ts`, `src/app/api/ai-director/route.ts`)
 - Non-destructive **Shadow Draft** workflow: describe an edit brief in natural language, preview the proposed `EditOp[]` timeline diff side-by-side with your original draft, then **Commit** or **Discard** in one click.
@@ -77,6 +77,14 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
 - Test: `npm run project:test -- --out qc-out/project` with the app running.
 
 ---
+
+### 9. The Music Drives the Edit (`src/engine/musicMap.ts`, `src/engine/musicSync.ts`)
+- **Music map**: exact tempo that follows the song, kick, snare and hats, bars, sections and drops. The same song always gives the same map, and beats can be corrected by hand (`src/engine/beatEdit.ts`).
+- **Sync to music**: cuts, speed ramps and hit moves from one button or one `sync_to_audio` call. It shows the plan first, and the same version number gives the same edit. Cuts and hits lie within half a frame of the map.
+- **Hit moves** (`src/engine/hitMoves.ts`): punch, shake, flash, colour split and one-frame glitch, written as normal keyframes and effects.
+- **Known weakness**: against beats marked by eye in six of our songs, 224 of 229 (97.8 %) are within 30 ms. Two songs miss the goal of 95 % per song: one cut into pieces (93.7 %) and one with almost no beat (6 of 7). So `scripts/qc/music-test.ts marks` reports two failures. Wrong beats can be corrected by hand or with `fix_beats`.
+- **Ramps that land** (`src/engine/landing.ts`): the speed curve is solved so that a chosen moment of the footage is on screen on a beat.
+- **Follow the music** (`src/engine/musicFollow.ts`): zoom, shake, turn, glow, text size and more move with a drum, the beat or the loudness, the same in preview and export.
 
 ## Royalty-Free Style Packs
 
@@ -175,7 +183,9 @@ src/
     masking.ts            # AI matte, dark-void key, shape masks & procedural backdrops
     captions.ts           # SIL OFL Inter Tight kinetic caption renderer
     overlays.ts           # Procedural motion stickers & HUD elements
-    audioEngine.ts        # Beat detector, live playback & OfflineAudioContext WAV mix
+    musicMap.ts           # Tempo, beats, drums, sections and drops of a song
+    musicSync.ts          # Plans cuts, ramps and hits for a song
+    audioEngine.ts        # Sound effects, live playback & OfflineAudioContext WAV mix
     colorMath.ts          # Color wheels, HSL & LUT presets
     aiDirector.ts         # Local deterministic EditOp compiler
     types.ts              # Microsecond Timeline IR schema

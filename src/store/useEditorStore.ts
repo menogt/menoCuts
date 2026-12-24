@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { applyEditOps, buildBeatSyncedSegments, EFFECT_CATALOG } from "@/engine/aiDirector";
 import { createBuiltInLuts } from "@/engine/colorMath";
+import type { SyncPlan } from "@/engine/musicSync";
 import { STICKER_CATALOG } from "@/engine/overlays";
 import { tableIds } from "@/engine/projectFile";
 import { resolveSpeedGraph, splitSpeedGraph } from "@/engine/speedCurves";
@@ -412,6 +413,10 @@ interface EditorState {
   deleteAudioSegment: (segmentId: string) => void;
   setActiveAudio: (audioId: string | null) => void;
   setBeatGear: (gear: 1 | 2 | 4) => void;
+  /** One undo step. `change` is one of the functions in beatEdit.ts */
+  correctBeats: (audioId: string, change: (map: BeatMap) => BeatMap, notice: string) => void;
+  /** Puts an edit made by planSync on the timeline, as one undo step */
+  applySyncPlan: (plan: SyncPlan) => void;
   updateAudioSettings: (patch: Partial<AudioTrackSettings>) => void;
 
   // Grading & LUTs
@@ -512,7 +517,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setLeftTab: (leftTab) => set({ leftTab }),
   setInspectorTab: (inspectorTab) => set({ inspectorTab }),
   setActiveTool: (activeTool) => set({ activeTool }),
-  setTimelineZoom: (z) => set({ timelineZoom: Math.max(0.5, Math.min(4, z)) }),
+  setTimelineZoom: (z) => set({ timelineZoom: Math.max(0.5, Math.min(24, z)) }),
   toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
   toggleRipple: () =>
     set((s) => {
@@ -1523,6 +1528,28 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return d;
     }),
 
+  correctBeats: (audioId, change, notice) => {
+    const map = get().draft.materials.audios.find((a) => a.id === audioId)?.beatMap;
+    if (!map) return set({ statusNotice: "That song is not in this project." });
+    const beatMap = change(map);
+    if (beatMap === map) return set({ statusNotice: "The beats stay as they are." });
+    get().commitDraftMutation((d) => {
+      d.materials.audios = d.materials.audios.map((a) => (a.id === audioId ? { ...a, beatMap } : a));
+      return d;
+    });
+    set({ statusNotice: notice });
+  },
+
+  applySyncPlan: (plan) => {
+    const { draft } = get();
+    if (plan.draft.id !== draft.id || plan.draft.revision !== draft.revision) {
+      return set({ statusNotice: "The edit changed since this plan was made. Make the plan again." });
+    }
+    set({ shadowProposal: null, previewingShadow: false, statusNotice: plan.summary });
+    // What was learned about the media since the plan was made stays
+    get().commitDraftMutation((d) => ({ ...plan.draft, materials: d.materials }));
+  },
+
   updateAudioSettings: (patch) =>
     get().commitDraftMutation(
       (d) => ({ ...d, audioSettings: { ...d.audioSettings, ...patch } }),
@@ -1860,10 +1887,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   commitShadowProposal: () => {
     const s = get();
     if (!s.shadowProposal) return { ok: false, error: "No Shadow Draft is staged." };
+    // Without steps to repeat, only the edit it was made from can take it
+    if (!s.shadowProposal.ops.length && s.shadowProposal.baseRevision !== s.draft.revision) {
+      const error = "The edit changed since this proposal was made. Make it again.";
+      set({ statusNotice: error });
+      return { ok: false, error };
+    }
     const committed =
       s.shadowProposal.baseRevision === s.draft.revision
         ? cloneDraft(s.shadowProposal.draft)
         : applyEditOps(s.draft, s.shadowProposal.ops);
+    // What was learned about the media since the proposal was made stays
+    committed.materials = s.draft.materials;
     committed.revision = s.draft.revision + 1;
     set({
       past: [...s.past.slice(-39), cloneDraft(s.draft)],

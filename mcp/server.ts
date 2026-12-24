@@ -7,14 +7,17 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { activeBeatMap } from "../src/engine/musicFollow";
+import { planSync, type SyncPlan } from "../src/engine/musicSync";
 import type { DraftDocument } from "../src/engine/types";
 import { readProjectFile } from "../src/engine/projectFile";
 import { Editor } from "./editor";
 import { findCuts, frames, localFile, videoLength } from "./footage";
 import { findMedia, placeFor, placeOf } from "./project";
 import {
-  clipSchema, deleteItems, describeBeats, describeMedia, describeProject, EditError, effectSchema, finish, gradeSchema,
-  listOptions, onFrame, OPTION_KINDS, setClips, setOverlays, setSounds, setTexts, soundSchema, stickerSchema, textSchema, warnings,
+  BEAT_FIXES, beatFix, changeHits, clipSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
+  effectSchema, finish, followsMusic, footageNamed, footagePart, footageToLand, gradeSchema, HIT_LISTS, hitSchema, listOptions, onFrame, OPTION_KINDS, setClips,
+  missedHits, setOverlays, setSounds, setTexts, songOf, soundSchema, stickerSchema, syncOptions, syncShape, textSchema, warnings,
 } from "./timeline";
 
 const GUIDE = `menoCuts is a video editor. You edit the project open in its window; the person can watch and undo your edits. All times are seconds.
@@ -22,11 +25,14 @@ const GUIDE = `menoCuts is a video editor. You edit the project open in its wind
 How to make a good edit:
 1. import_media for the footage and the song. If there is a reference video, do not import it; pass its path to the tools below.
 2. get_beats for the song, find_cuts and view_footage for the footage, so every clip starts on a real shot and lands on a beat. Do the same for a reference: its cuts tell you where to cut.
-3. set_clips for the cuts first. Then speed ramps, camera keyframes, cutouts, transitions, text, overlays and colour, a layer at a time.
+3. For an edit to music without a reference: put the song in with set_project and the shots you want on V1 with set_clips (V1 left empty = all imported footage), call sync_to_audio and read its plan, try another seed or pace if it does not fit, then call it again with apply: true. Look at it with view_timeline and add your own touches. Otherwise set_clips for the cuts first. Then speed ramps, camera keyframes, cutouts, transitions, text, overlays and colour, a layer at a time.
 4. After every layer call view_timeline and look at the frames. With a reference, pass it: each frame comes back beside the original with a difference score. Fix the worst moments and look again. Looking and fixing repeatedly is what makes the result good; do not stop after one pass.
 5. export_video, then wait_for_job until it is done.
 
 Good to know:
+- What a viewer feels is one strong moment on the beat. find_moments gives the moments of a video where a movement stops; \`land\` in set_clips puts one exactly on a kick, snare or drop from get_beats. Save the biggest one for the first of the drops.
+- Hits: add_hits puts a zoom punch, shake, flash, split or glitch on a drum and can take them off again. Strong ones on drops and snares, few in quiet sections. \`follow\` on clips, text, effects and stickers keeps something breathing with a drum or the loudness: small amounts, one or two things at a time.
+- If the beats are off, repair them with fix_beats before you cut: shift, double or halve the tempo, bar_starts_here.
 - Cut inside a shot, never across a cut in the footage: check find_cuts.
 - Slow footage with speed_keys: fast into the beat, slow on the pose, fast out. To hold the first or last frame of a shot, give that stretch a rate of 0.02 instead of running past the cut.
 - Dense keyframes copied from a reference need keyframe_flow "spline".
@@ -68,14 +74,35 @@ interface Job {
 }
 let job: Job | null = null;
 
+const reason = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/^page\.evaluate: (Error: )?/, "").split("\n")[0];
+
 /** Clients give up on slow calls, so exports and cutouts run in the background */
 function startJob(name: string, work: (job: Job) => Promise<string>) {
   const started: Job = { name, progress: "starting", state: "running", result: "", finished: Promise.resolve() };
   started.finished = work(started).then(
     (result) => void Object.assign(started, { state: "done", result }),
-    (err) => void Object.assign(started, { state: "failed", result: (err instanceof Error ? err.message : String(err)).replace(/^page\.evaluate: (Error: )?/, "").split("\n")[0] })
+    (err) => void Object.assign(started, { state: "failed", result: reason(err) })
   );
   job = started;
+  return started;
+}
+
+/** Waits at most this long; true when the job is over */
+async function finishes(current: Job, seconds: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([current.finished, new Promise((r) => (timer = setTimeout(r, seconds * 1000)))]);
+  clearTimeout(timer);
+  return current.state !== "running";
+}
+
+/** Work that is usually quick but not always: answers at once if it can, otherwise the agent waits for the job */
+async function quickOrJob(name: string, work: (job: Job) => Promise<unknown>): Promise<Content[]> {
+  const before = job;
+  const current = startJob(name, async (state) => JSON.stringify(await work(state)));
+  if (!(await finishes(current, 20))) return [text(`${name} takes a while. Call wait_for_job for the result`)];
+  job = before;
+  if (current.state === "failed") throw new EditError(current.result);
+  return [text(current.result)];
 }
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
@@ -97,8 +124,7 @@ function tool<S extends z.ZodRawShape>(
         return { content: await run(args as z.infer<z.ZodObject<S>>) };
       } catch (err) {
         if (!(err instanceof EditError)) console.error(err);
-        const message = err instanceof Error ? err.message.split("\n")[0] : String(err);
-        return { content: [text(message)], isError: true };
+        return { content: [text(reason(err))], isError: true };
       }
     };
     if (opts.duringJob) return call();
@@ -113,10 +139,22 @@ function tool<S extends z.ZodRawShape>(
   );
 }
 
-async function report(draft: DraftDocument, changed: string, ids: string[] = []): Promise<Content[]> {
+async function outcome(draft: DraftDocument, changed: string, ids: string[] = []) {
+  const map = activeBeatMap(draft);
+  if (map && !map.music && followsMusic(draft)) await editor.ensureMusic(draft.activeAudioId!);
   const mattes = await editor.mattes(draft);
   const notes = warnings(draft, (id) => mattes.has(id));
-  return [text({ done: changed, ...(ids.length ? { ids } : {}), duration: Math.round(draft.durationUs / 1000) / 1000, ...(notes.length ? { check: notes } : {}) })];
+  return { done: changed, ...(ids.length ? { ids } : {}), duration: Math.round(draft.durationUs / 1000) / 1000, ...(notes.length ? { check: notes } : {}) };
+}
+const report = async (...of: Parameters<typeof outcome>): Promise<Content[]> => [text(await outcome(...of))];
+
+/** The project, with the song's drums found first when it has none yet */
+async function withMusic(media?: string): Promise<DraftDocument> {
+  const draft = await editor.draft();
+  const song = songOf(draft, media);
+  if (song.beatMap.music) return draft;
+  await editor.ensureMusic(song.id);
+  return editor.draft();
 }
 
 const newIds = (before: Array<{ id: string }>, after: Array<{ id: string }>) => {
@@ -173,9 +211,49 @@ tool("import_media", "Import video, image, audio, font (.otf, .ttf, .woff2) and 
     return [text({ media: describeMedia(await editor.draft()), ...(fonts.length ? { fonts_added: fonts } : {}), ...(luts.length ? { luts_added: luts } : {}), ...(failed.length ? { not_imported: failed } : {}) })];
   });
 
-tool("get_beats", "Beats, downbeats, tempo and loudness of a song.",
-  { media: z.string().optional().describe("Default: the song in use") },
-  async ({ media }) => [text(describeBeats(await editor.draft(), media))], { readOnly: true });
+const songName = z.string().optional().describe("Default: the song in use");
+const second = z.number().min(0).max(3600);
+
+tool("get_beats", "What a song does: tempo, bars, beats, drops (strongest first), sections with their energy, and the drum hits as [second, strength 0..1].",
+  {
+    media: songName,
+    from: second.optional().describe("Only this part. Use it for long songs"),
+    to: second.optional(),
+    hits: z.enum(HIT_LISTS).optional().describe("strong = kicks and snares from strength 0.5 (default), all = also weak ones and hats"),
+  },
+  async ({ media, ...part }) => [text(describeBeats(await withMusic(media), media, part))], { readOnly: true });
+
+tool("fix_beats", "Correct the beats of a song when they are not where you hear them. Times as get_beats gives them; `at` picks the nearest beat.",
+  {
+    media: songName,
+    action: z.enum(BEAT_FIXES).describe("shift = move all beats by `by`, double or halve = tempo, move = the beat at `at` goes to `to`, add or remove = one beat at `at`, bar_starts_here = the beat at `at` is the first of its bar, reset = back to the beats that were found"),
+    at: second.optional(),
+    to: second.optional(),
+    by: z.number().min(-10).max(10).optional().describe("Seconds, negative = earlier"),
+  },
+  async ({ media, ...fix }) => {
+    const draft = await withMusic(media);
+    const song = songOf(draft, media);
+    const { action, at, to } = beatFix(draft, song, fix);
+    await editor.correctBeats(song.id, action, at, to);
+    const { bpm, bars, times_are } = describeBeats(await editor.draft(), song.id, { hits: "none" });
+    return [text({ done: `beats of ${song.name} corrected`, bpm, first_bars: bars.slice(0, 8), times_are })];
+  });
+
+tool("find_moments", "Find the moments of a video that are worth landing on a beat: a movement that peaks and stops. Use them with `land` in set_clips. The first call for a video scans it, which can take a minute.",
+  {
+    media: z.string().describe("Media name or id"),
+    from: second.optional().describe("Second of the footage"),
+    to: second.optional(),
+    count: z.number().int().min(1).max(60).optional().describe("Default 12"),
+  },
+  async ({ media, ...part }) => {
+    const { id } = footageNamed(await editor.draft(), media);
+    return quickOrJob("Scanning the footage", async (state) => {
+      await editor.ensureFootage((progress) => (state.progress = progress), { [id]: footagePart(part) });
+      return describeMoments(await editor.draft(), id, part);
+    });
+  }, { readOnly: true });
 
 tool("find_cuts", "Find the hard cuts inside a video file, such as raw footage or a reference edit. Whip pans and flashes can show up as cuts.",
   {
@@ -245,8 +323,16 @@ tool("set_clips", "Add or change video clips. Clips on one track may not overlap
   async ({ clips, replace_all = false }) => {
     await knownLuts(clips.flatMap((c) => [c.lut, ...(c.lut_keys ?? []).map((k) => k.lut)]));
     const before = await editor.draft();
-    const after = await editor.change((d) => setClips(d, clips, replace_all), `Agent: set ${clips.length} clip(s)`);
-    return report(after, `${clips.length} clip(s) set`, newIds(before.videoSegments, after.videoSegments));
+    const set = async () => {
+      const after = await editor.change((d) => setClips(d, clips, replace_all), `Agent: set ${clips.length} clip(s)`);
+      return outcome(after, `${clips.length} clip(s) set`, newIds(before.videoSegments, after.videoSegments));
+    };
+    const toLand = footageToLand(before, clips);
+    if (!Object.keys(toLand).length) return [text(await set())];
+    return quickOrJob("Scanning the footage and setting the clips", async (state) => {
+      await editor.ensureFootage((progress) => (state.progress = progress), toLand);
+      return set();
+    });
   });
 
 tool("set_text", "Add or change titles and lyrics.",
@@ -270,6 +356,35 @@ tool("set_overlays", "Add or change full-frame effects (glow, shake, blur...) an
     const before = await editor.draft();
     const after = await editor.change((d) => setOverlays(d, effects, stickers, replace_all), "Agent: set overlays");
     return report(after, `${effects.length} effect(s) and ${stickers.length} sticker(s) set`, [...newIds(before.effects, after.effects), ...newIds(before.stickers, after.stickers)]);
+  });
+
+tool("sync_to_audio", "Let the editor cut V1 to the song: cuts on beats and drums, speed ramps that land on hits, hit moves, the biggest moment on the drop. Needs a song, and footage on V1 or, when V1 is empty, imported. First gives only the plan; apply: true carries it out as one step that undo takes back. Hit moves made before, also with add_hits, are replaced, so add your own afterwards.",
+  { apply: z.boolean().optional().describe("Default false = only show the plan"), ...syncShape },
+  async ({ apply = false, ...input }) =>
+    quickOrJob("Syncing to the music", async (state) => {
+      const options = syncOptions(input);
+      state.progress = "listening to the song";
+      await withMusic();
+      state.progress = "looking through the footage";
+      await editor.ensureFootage((progress) => (state.progress = progress));
+      if (!apply) return describePlan(planSync(await editor.draft(), options));
+      let plan: SyncPlan | undefined;
+      const after = await editor.change((d) => (plan = planSync(d, options)).draft, "Agent: synced the edit to the music");
+      return { ...(await outcome(after, "edit synced to the music")), summary: plan?.summary, notes: plan?.notes };
+    }));
+
+tool("add_hits", "Put hit moves on drum hits: short camera moves on V1 and one-shot effects that land on the exact frame. They become normal keyframes and effects. `remove` takes hit moves off again, before new ones are added.",
+  {
+    hits: z.array(hitSchema).max(200).optional(),
+    remove: z.object({ from: second.optional(), to: second.optional() }).strict().optional().describe("Timeline seconds. {} = all of them"),
+  },
+  async ({ hits = [], remove }) =>
+{
+    const missed = hits.length ? missedHits(await editor.draft(), hits) : [];
+    const after = await editor.change((d) => changeHits(d, hits, remove), "Agent: hit moves");
+    const done = [remove && "hit moves removed", hits.length && `${hits.length - missed.length} hit(s) added`].filter(Boolean).join(", ");
+    const note = "No V1 clip with a camera of its own is there (nothing on V1, a card, or a motion rig)";
+    return [text({ ...(await outcome(after, done)), ...(missed.length ? { not_added: missed, why: note } : {}) })];
   });
 
 tool("set_project", "Set the project's name, shape, frame rate, overall colour and sound. Only the fields given are changed.",
@@ -356,14 +471,12 @@ tool("export_video", "Export the finished MP4, then use wait_for_job. Takes from
     return [text("Started. Call wait_for_job")];
   });
 
-tool("wait_for_job", "Wait for an export or cutouts. Returns the result, or the progress if it is still running; then call it again.",
+tool("wait_for_job", "Wait for an export, cutouts or a scan. Returns the result, or the progress if it is still running; then call it again.",
   { seconds: z.number().min(1).max(50).optional().describe("Longest wait in this call. Default 45") },
   async ({ seconds = 45 }) => {
     if (!job) return [text("No job was started")];
     const current = job;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([current.finished, new Promise((r) => (timer = setTimeout(r, seconds * 1000)))]);
-    clearTimeout(timer);
+    await finishes(current, seconds);
     if (current.state === "failed") throw new EditError(`${current.name} failed: ${current.result}`);
     return [text(current.state === "done" ? current.result : `${current.name} is still running: ${current.progress.replace(/\.+$/, "")}. Call wait_for_job again`)];
   }, { readOnly: true, duringJob: true });

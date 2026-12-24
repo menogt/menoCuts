@@ -1,0 +1,7 @@
+# For Cloudflare, which serves files without the headers from next.config.ts.
+# Without the first two, the browser refuses to start the workers for cutouts and music.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+/_next/static/*
+  Cache-Control: public,max-age=31536000,immutable

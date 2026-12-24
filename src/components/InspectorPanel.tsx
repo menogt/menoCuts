@@ -19,6 +19,8 @@ import { useEditorStore, type VideoInspectorTabId } from "@/store/useEditorStore
 import { FontPicker } from "./inspector/FontControls";
 import { BeatDipControls, BeatDipPanel } from "./inspector/BeatDipControls";
 import { SliderRow, undoable } from "./inspector/controls";
+import { FollowControls, followPatch } from "./inspector/FollowControls";
+import { HitMovesNote, LandOnBeat } from "./inspector/MusicMoves";
 import { BehindTextField, defaultPathMask, PathMaskControls } from "./inspector/RotoControls";
 import { SpeedGraphEditor } from "./inspector/SpeedGraphEditor";
 import { StickerControls } from "./inspector/StickerControls";
@@ -180,7 +182,7 @@ export function InspectorPanel() {
             <div className="flex items-center justify-between"><dt className="text-muted">Frame Rate</dt><dd className="font-mono text-ink">{draft.fps} fps</dd></div>
             <div className="flex items-center justify-between"><dt className="text-muted">Duration</dt><dd className="font-mono text-ink">{formatTimecode(draft.durationUs, draft.fps)}</dd></div>
             <div className="flex items-center justify-between"><dt className="text-muted">Timeline Clips</dt><dd className="font-mono text-ink">{draft.videoSegments.length}</dd></div>
-            <div className="flex items-center justify-between"><dt className="text-muted">Active Song</dt><dd className="font-mono text-ink">{activeAudio ? `${activeAudio.beatMap.bpm} BPM` : "None"}</dd></div>
+            <div className="flex items-center justify-between"><dt className="text-muted">Active Song</dt><dd className="font-mono text-ink">{activeAudio ? `${activeAudio.beatMap.bpm.toFixed(1)} BPM` : "None"}</dd></div>
             <div className="flex items-center justify-between"><dt className="text-muted">GPU Effects</dt><dd className="font-mono text-ink">{draft.effects.length}</dd></div>
             <div className="flex items-center justify-between"><dt className="text-muted">Markers</dt><dd className="font-mono text-ink">{draft.markers.length}</dd></div>
           </dl>
@@ -211,6 +213,7 @@ export function InspectorPanel() {
           <StickerControls st={selectedSticker} draft={draft} />
           <SliderRow id="st-sc" recordUndo label="Scale" value={selectedSticker.scale} min={0.3} max={2.4} display={`${Math.round(selectedSticker.scale * 100)}%`} onChange={(scale) => updateSticker(selectedSticker.id, { scale })} />
           <SliderRow id="st-op" recordUndo label="Opacity" value={selectedSticker.opacity} min={0} max={1} display={`${Math.round(selectedSticker.opacity * 100)}%`} onChange={(opacity) => updateSticker(selectedSticker.id, { opacity })} />
+          <FollowControls kind="sticker" follow={selectedSticker.follow} onChange={(follow) => updateSticker(selectedSticker.id, { follow })} />
         </div>
       </aside>
     );
@@ -246,6 +249,7 @@ export function InspectorPanel() {
             <input type="checkbox" checked={selectedEffect.beatReactive} onChange={(e) => updateEffect(selectedEffect.id, { beatReactive: e.target.checked })} />
           </label>
           {selectedEffect.kind === "beat-dip" && <BeatDipControls fx={selectedEffect} draft={draft} />}
+          <FollowControls kind="effect" follow={selectedEffect.follow} onChange={(follow) => updateEffect(selectedEffect.id, { follow })} />
           <div className="flex gap-2 pt-2 border-t border-hairline">
             <button type="button" disabled={idx <= 0} onClick={() => reorderEffect(selectedEffect.id, -1)} className="flex-1 py-1.5 rounded border border-hairline bg-void text-xs text-ink disabled:opacity-35">Move Earlier</button>
             <button type="button" disabled={idx >= sorted.length - 1} onClick={() => reorderEffect(selectedEffect.id, 1)} className="flex-1 py-1.5 rounded border border-hairline bg-void text-xs text-ink disabled:opacity-35">Move Later</button>
@@ -365,6 +369,7 @@ export function InspectorPanel() {
               onChange={(e) => updateCaptionProps(selectedCaption.id, { inScene: e.target.checked || undefined })}
             />
           </label>
+          <FollowControls kind="text" follow={selectedCaption.follow} onChange={(follow) => updateCaptionProps(selectedCaption.id, { follow })} />
         </div>
       </aside>
     );
@@ -468,7 +473,7 @@ export function InspectorPanel() {
                 </p>
                 {selectedAudioMat && (
                   <p>
-                    {selectedAudioMat.beatMap.bpm} BPM | {selectedAudioMat.beatMap.beatsUs.length}{" "}
+                    {selectedAudioMat.beatMap.bpm.toFixed(1)} BPM | {selectedAudioMat.beatMap.beatsUs.length}{" "}
                     beats
                   </p>
                 )}
@@ -716,6 +721,7 @@ export function InspectorPanel() {
                 </button>
               </div>
             )}
+            <HitMovesNote seg={selectedVideo} draft={draft} />
 
             <div className="grid grid-cols-3 gap-1.5">
               <button type="button" aria-pressed={selectedVideo.flipH} onClick={() => updateSegment(selectedVideo.id, { flipH: !selectedVideo.flipH })} className={`py-1.5 rounded border text-[11px] ${selectedVideo.flipH ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"}`}>Flip H</button>
@@ -740,6 +746,8 @@ export function InspectorPanel() {
                 </>
               )}
             </div>
+
+            <FollowControls kind="clip" follow={selectedVideo.follow} onChange={(follow) => updateSegment(selectedVideo.id, followPatch(selectedVideo, follow))} />
 
             {selectedVideo.trackIndex === 0 && selectedVideoIdx > 0 && <TransitionControls seg={selectedVideo} />}
 
@@ -924,6 +932,8 @@ recordUndo
               <p className="font-mono text-[10px] uppercase text-muted">Normal Speed</p>
               <SliderRow id="clip-spd" recordUndo label="Playback Rate" value={selectedVideo.speed} min={0.25} max={4} step={0.05} display={`${selectedVideo.speed.toFixed(2)}x`} onChange={(speed) => updateSegment(selectedVideo.id, { speed })} />
             </div>
+
+            {selectedVideoMat?.kind !== "image" && <LandOnBeat seg={selectedVideo} draft={draft} />}
 
             <div className="pt-3 border-t border-hairline space-y-2">
               <p className="font-mono text-[10px] uppercase text-muted">Speed Graph</p>

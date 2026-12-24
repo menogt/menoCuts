@@ -58,10 +58,15 @@ async function main() {
     }
     return { error: true, raw: "gave up", data: "", picture: false };
   };
+  /** For tools that answer at once or start a job, whichever the footage needs */
+  const settled = async (name: string, args: Record<string, unknown>) => {
+    const r = await call(name, args);
+    return !r.error && /Call wait_for_job/.test(r.raw) ? wait() : r;
+  };
 
   try {
     const { tools } = await client.listTools();
-    check("tools are listed", tools.length === 18, tools.map((t) => t.name));
+    check("tools are listed", tools.length === 22, tools.map((t) => t.name));
     const odd = JSON.stringify(tools).match(/"(anyOf|oneOf|allOf|const|\$ref|prefixItems)":|"items":\[|"type":\[/g);
     check("tool formats use only what every model accepts", !odd, odd);
     console.log(`     tool list is ${JSON.stringify(tools).length} characters`);
@@ -285,6 +290,57 @@ async function main() {
       const atCuts = await call("view_timeline", { times: cutFrames, reference: video }, "export-cuts");
       check("cuts land on the same frame in the export", atCuts.data.worst_first?.[0].diff < 4, atCuts.raw);
     }
+
+    // The music tools, on the edit as it was saved
+    const heard = (await call("get_beats", { hits: "all" })).data;
+    check("gives drums, sections and drops", heard.hits?.kick.length > 0 && heard.hits.hat && heard.sections?.length > 0 && Array.isArray(heard.drops) && heard.bars.length > 0, heard);
+    const middle = (await call("get_beats", { from: 1, to: 2, hits: "none" })).data;
+    check("gives a part of the song", !middle.hits && middle.beats.length > 0 && middle.beats.every((t: number) => t >= 1 && t <= 2), middle);
+    const doubled = await call("fix_beats", { action: "double" });
+    check("doubles the tempo", Math.abs(doubled.data.bpm - 2 * heard.bpm) < 0.1, doubled.raw);
+    await call("fix_beats", { action: "reset" });
+    const nudged = await call("fix_beats", { action: "shift", by: 0.02 });
+    check("shifts the beats", !nudged.error && (await call("get_beats")).data.beats.some((t: number) => Math.abs(t - heard.beats[1] - 0.02) < 0.002), nudged.raw);
+    await call("fix_beats", { action: "reset" });
+    check("reset brings the found beats back", JSON.stringify((await call("get_beats")).data.beats) === JSON.stringify(heard.beats));
+    check("a correction without its time is refused", (await call("fix_beats", { action: "move", at: 1 })).error);
+
+    const wanted = { seed: 3, pace: "fast" };
+    const untouched = shape((await call("get_project")).data);
+    const plan = await settled("sync_to_audio", wanted);
+    check("plans a sync", !plan.error && plan.data.steps?.length > 0 && Boolean(plan.data.summary), plan.raw);
+    check("a plan changes nothing", shape((await call("get_project")).data) === untouched);
+    const synced = await settled("sync_to_audio", { ...wanted, apply: true });
+    check("carries out the same plan", !synced.error && synced.data.summary === plan.data.summary && shape((await call("get_project")).data) !== untouched, synced.raw);
+    check("the synced edit draws", !(await call("view_timeline", { from: 0, to: 4, count: 12 }, "synced")).error);
+    await call("undo");
+    check("one undo takes the sync back", shape((await call("get_project")).data) === untouched);
+
+    const [before2] = (await call("get_project", { ids: [id] })).data.clips;
+    const beat = heard.beats.find((t: number) => t > before2.start + 0.3 && t < before2.start + before2.duration - 0.2);
+    const onBeat = async (image: string) => (await call("view_timeline", { times: [beat], reference: raw, reference_offset: 5.1 }, image)).data.average_difference;
+    const calm = await onBeat("follow-off");
+    const following = await call("set_clips", { clips: [{ id, mirror_edges: true, follow: [{ value: "zoom", part: "beat", amount: 1 }] }] });
+    check("a clip that follows the beat moves on it", !following.error && Math.abs((await onBeat("follow-on")) - calm) > 1, following.raw);
+    check("follow is read back", (await call("get_project", { ids: [id] })).data.clips[0].follow?.[0].part === "beat");
+    await call("undo");
+    const hit = await call("add_hits", { hits: [{ at: beat, kind: "punch" }, { at: beat, kind: "flash", strength: 1 }] });
+    check("adds hits", !hit.error && (await call("get_project")).data.effects.some((e: any) => e.kind === "hit-flash" && Math.abs(e.start - beat) < 0.02), hit.raw);
+    await call("add_hits", { remove: {} });
+    const [after2] = (await call("get_project", { ids: [id] })).data.clips;
+    check("takes hits off again", JSON.stringify(after2.keyframes) === JSON.stringify(before2.keyframes), [before2.keyframes, after2.keyframes]);
+
+    const found = await settled("find_moments", { media: footage.name });
+    check("finds moments with their shots", found.data.moments?.length > 0 && found.data.moments[0].shot?.length === 2, found.raw);
+    let landed = found;
+    let moment = 0;
+    for (const m of found.data.moments ?? []) {
+      moment = m.at;
+      landed = await settled("set_clips", { clips: [{ id: "landing", media: footage.name, start: 6, duration: 1.2, source_start: Math.max(0, m.at - 0.5), land: { moment, at: 6.5 } }] });
+      if (!landed.error) break;
+    }
+    const there = await call("view_timeline", { times: [6.5], reference: raw, reference_offset: moment - 6.5 }, "landing");
+    check("the moment is on screen on its beat", !landed.error && there.data.average_difference < 3, [landed.raw, there.raw]);
   } finally {
     await client.close();
   }

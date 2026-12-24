@@ -83,7 +83,7 @@ const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity", "bend", 
 export type EvaluatedTransform = Record<(typeof KEYED)[number], number>;
 
 /** The clip's own values, or what its keyframes say at this moment */
-function keyedAt(seg: VideoSegment, localUs: number): EvaluatedTransform {
+export function keyedAt(seg: VideoSegment, localUs: number): EvaluatedTransform {
   const named = (values: number[]) => Object.fromEntries(KEYED.map((f, i) => [f, values[i]])) as EvaluatedTransform;
   if (!seg.keyframes?.length) {
     return named([seg.scale ?? 1, seg.xOffset ?? 0, seg.yOffset ?? 0, seg.rotationDeg ?? 0, seg.opacity ?? 1, 0, 0, 0, 0, 0, 0]);

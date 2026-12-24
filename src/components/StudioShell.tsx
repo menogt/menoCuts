@@ -7,7 +7,6 @@ import { useEditorStore } from "@/store/useEditorStore";
 import { AiPilotDrawer } from "./AiPilotDrawer";
 import {
   triggerLoadDemoProject,
-  triggerLoadDmcAmvProject,
   triggerLoadEmeraldPopPack,
   triggerLoadObsidianVelocityPack,
   triggerLoadRztrcRemakeProject,
@@ -78,7 +77,7 @@ export function StudioShell() {
     }
   }, []);
 
-  // Auto-load royalty-free Style Packs (?pack=emerald|obsidian) or archived study demos (?amv=dmc|xenoz|rztrc)
+  // Auto-load royalty-free Style Packs (?pack=emerald|obsidian) or archived study demos (?amv=xenoz|rztrc)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -97,9 +96,7 @@ export function StudioShell() {
               ? triggerLoadRztrcRemakeProject
               : amvMode === "xenoz"
                 ? triggerLoadXenozRemakeProject
-                : amvMode === "dmc"
-                  ? triggerLoadDmcAmvProject
-                  : null;
+                : null;
     if (loader) {
       setLoadingAmv(true);
       void loader()

@@ -82,7 +82,7 @@ Load any clean, royalty-free procedural style pack directly from the top toolbar
 | **Obsidian Velocity** | `/?pack=obsidian` | Beat-synced Twixtor speed curves, `tile-zoom-warp`, `eye-zoom-punch`, `fisheye-suction`, `deep-glow`, `optics-warp`, and `s-shake` |
 | **Demo Project** | `/` (click **Demo**) | Procedural multi-scene canvas testbench for experimenting without importing files |
 
-> Archived non-commercial technical study presets remain reachable via query URL (`/?amv=rztrc`, `/?amv=xenoz`, `/?amv=dmc`) strictly for personal architecture reference and are not featured on the public toolbar.
+> Archived non-commercial technical study presets remain reachable via query URL (`/?amv=rztrc`, `/?amv=xenoz`) strictly for personal architecture reference and are not featured on the public toolbar.
 
 ---
 

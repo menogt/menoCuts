@@ -4,6 +4,7 @@
  * persistence, so the model downloads once and never incurs GPU server costs.
  */
 
+import { breathe } from "./breathe";
 import type { MatteWorkerReply, MatteWorkerRequest } from "./matteWorker";
 
 const ORT_VERSION = "1.31.1";
@@ -404,7 +405,7 @@ export async function runClientVideoMatte(
     frames.push(refineAlpha(mixed, outW, outH, feather));
     // Playback may blend neighbouring samples except across a cut
     if (i < totalFrames - 1) breaks.push(cuts[i]);
-    await new Promise<void>((r) => setTimeout(r, 0));
+    await breathe();
   }
 
   return { startSec, fps: effectiveFps, frames, breaks };

@@ -59,7 +59,7 @@ export interface AgentBridge {
   openProject: (project: ProjectFile, files: FileList, order: Record<string, number>) => Promise<string[]>;
 }
 
-const bridge: AgentBridge = {
+export const bridge: AgentBridge = {
   version: 3,
   progress: "",
   getDraft: () => useEditorStore.getState().draft,

@@ -1,6 +1,6 @@
 "use client";
 
-import { AudioSampleSink, Input, MATROSKA, MP4, OGG, QTFF, UrlSource, WEBM, type InputAudioTrack } from "mediabunny";
+import { AudioSampleSink, CanvasSink, Input, MATROSKA, MP4, OGG, QTFF, UrlSource, WEBM, type InputAudioTrack, type WrappedCanvas } from "mediabunny";
 import {
   analyzeAudioBeats,
   SFX_CATALOG,
@@ -81,6 +81,15 @@ export interface MediaFrame {
   source: CanvasImageSource;
   width: number;
   height: number;
+}
+
+/** Reads one file in order without a video element */
+interface HiddenReader {
+  input: Input;
+  sink: CanvasSink;
+  frames: AsyncGenerator<WrappedCanvas, void, unknown> | null;
+  now: WrappedCanvas | null;
+  next: WrappedCanvas | null;
 }
 
 const MAX_LIVE_DECODERS = 3;
@@ -213,6 +222,50 @@ class MediaRuntime {
     return Math.max(0.1, (v.duration === Infinity ? this.lengths.get(id) : v.duration) || 1);
   }
 
+  private hiddenReaders = new Map<string, Promise<HiddenReader | null>>();
+
+  /**
+   * Browsers do not paint video elements in a tab nobody sees, but an AI may be editing in it (see agentLink.ts)
+   * or an export may be running. There the frames are decoded without an element.
+   */
+  private async readHidden(materialId: string, targetSec: number): Promise<MediaFrame | null> {
+    const url = this.objectUrls.get(materialId);
+    if (!url) return null;
+    let opening = this.hiddenReaders.get(materialId);
+    if (!opening) {
+      opening = (async () => {
+        const input = new Input({ source: new UrlSource(url, { getRetryDelay: () => null }), formats: [MP4, QTFF, WEBM, MATROSKA] });
+        const track = await input.getPrimaryVideoTrack();
+        if (track && (await track.canDecode())) return { input, sink: new CanvasSink(track, { alpha: true, poolSize: 4 }), frames: null, now: null, next: null };
+        input.dispose();
+        return null;
+      })().catch(() => null);
+      this.hiddenReaders.set(materialId, opening);
+    }
+    const r = await opening;
+    if (!r) return null;
+    // Reading on is much faster than starting again at the last key frame
+    if (!r.frames || !r.now || targetSec < r.now.timestamp || targetSec > r.now.timestamp + 3) {
+      await r.frames?.return();
+      r.frames = r.sink.canvases(Math.max(0, targetSec));
+      r.now = (await r.frames.next()).value ?? null;
+      r.next = (await r.frames.next()).value ?? null;
+    }
+    while (r.next && r.next.timestamp <= targetSec + 0.0005) {
+      r.now = r.next;
+      r.next = (await r.frames.next()).value ?? null;
+    }
+    return r.now && { source: r.now.canvas, width: r.now.canvas.width, height: r.now.canvas.height };
+  }
+
+  private closeHidden(id: string): void {
+    void this.hiddenReaders.get(id)?.then(async (r) => {
+      await r?.frames?.return();
+      r?.input.dispose();
+    });
+    this.hiddenReaders.delete(id);
+  }
+
   private async seekExactNow(materialId: string, targetSec: number): Promise<MediaFrame | null> {
     let entry = this.exactVideos.get(materialId);
     if (!entry) {
@@ -222,6 +275,10 @@ class MediaRuntime {
       this.exactVideos.set(materialId, entry);
     }
     const v = entry.el;
+    if (document.hidden) {
+      const frame = await this.readHidden(materialId, Math.max(0, Math.min(this.lengthOf(materialId, v) - 0.015, targetSec)));
+      if (frame) return frame;
+    }
 
     const waitFor = (event: string, ms: number, start?: () => void) =>
       new Promise<void>((resolve) => {
@@ -275,6 +332,9 @@ class MediaRuntime {
         return { source: v, width: v.videoWidth || 1280, height: v.videoHeight || 720 };
       }
     }
+    // Hidden while it was waiting
+    const frame = document.hidden ? await this.readHidden(materialId, target) : null;
+    if (frame) return frame;
     throw new Error(`Could not decode the frame at ${target.toFixed(3)}s of "${materialId}".`);
   }
 
@@ -884,6 +944,7 @@ class MediaRuntime {
     this.videos.delete(id);
     this.exactVideos.delete(id);
     this.exactQueue.delete(id);
+    this.closeHidden(id);
     this.imageEls.delete(id);
     this.generatedMattes.delete(id);
     this.sources.delete(id);

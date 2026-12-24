@@ -1,0 +1,63 @@
+/** What agents read before they use the tools */
+const START = `menoCuts is a video editor. You edit the project open in its window; the person can watch and undo your edits. All times are seconds.
+
+Before you build:
+- Unless the person described the feeling or asked for a finished edit in one go, offer two or three directions in a few plain words each (for example "happy party", "soft and romantic", "hard and fast") and let them pick. Never ask for more than that: they may not know the words editors use.
+- Show a rough cut early: the right clips on the right beats, no polish. Say in one sentence what it is meant to feel like and ask if that is it. A wrong idea should cost minutes.
+- The feeling of the song decides which clips fit, not the other way round. Text only when it was asked for or matches what is sung.
+
+How to make a good edit:`;
+
+const REST = `2. get_beats for the song, find_cuts and view_footage for the footage, so every clip starts on a real shot and lands on a beat. Do the same for a reference: its cuts tell you where to cut.
+3. For an edit to music without a reference: put the song in with set_project and the shots you want on V1 with set_clips (V1 left empty = all imported footage), call sync_to_audio and read its plan, try another seed or pace if it does not fit, then call it again with apply: true. Look at it with view_timeline and add your own touches. Otherwise set_clips for the cuts first. Then speed ramps, camera keyframes, cutouts, transitions, text, overlays and colour, a layer at a time.
+4. After every layer call view_timeline and look at the frames. With a reference, pass it: each frame comes back beside the original with a difference score. Fix the worst moments and look again. Looking and fixing repeatedly is what makes the result good; do not stop after one pass.
+5. export_video, then wait_for_job until it is done.
+
+Good to know:
+- What a viewer feels is one strong moment on the beat. find_moments gives the moments of a video where a movement stops; \`land\` in set_clips puts one exactly on a kick, snare or drop from get_beats. Save the biggest one for the first of the drops.
+- Hits: add_hits puts a zoom punch, shake, flash, split or glitch on a drum and can take them off again. Strong ones on drops and snares, few in quiet sections. \`follow\` on clips, text, effects and stickers keeps something breathing with a drum or the loudness: small amounts, one or two things at a time.
+- If the beats are off, repair them with fix_beats before you cut: shift, double or halve the tempo, bar_starts_here.
+- Cut inside a shot, never across a cut in the footage: check find_cuts.
+- Slow footage with speed_keys: fast into the beat, slow on the pose, fast out. To hold the first or last frame of a shot, give that stretch a rate of 0.02 instead of running past the cut.
+- Dense keyframes copied from a reference need keyframe_flow "spline".
+- A cutout needs a matte: pass a matte video, or call make_cutouts (slow, seconds to minutes per clip).
+- A flash or blur on a cut is a short transition (flash-cut, bokeh-defocus, whip-pan...). For the usual AMV hit, put hit-flash and hit-blur (0.1 to 0.3 s) on the cut or beat and end a rush-blur on the next cut, all in set_overlays. An effect with \`strength\` points rises, falls or pulses as you draw it.
+- Cuts that hit hard are camera moves, not only effects. Give both clips mirror_edges and motion_blur (about 0.5 to 1) and dense keyframes: the old shot zooms or swings away in its last 2 or 3 frames, the new one lands rotated 10 to 30 degrees, zoomed in and with bend around -0.4, and is upright and sharp by its 4th frame. A stretch of 0.05 to 0.08 and a bow of about 0.15 on the first keys, back to 0 over 8 to 10 frames, make the hit elastic. Add warp-rush into the cut and warp-hit after it for turbulence. Vary direction and strength; leave quiet cuts quiet.
+- One-frame glitches sell a hard cut: cold-flash on the last frame before it, frame-smear on the first frames after it; for a big accent frame-tear, then frame-invert, one frame each (0.03 s).
+- Matching a reference's colour exactly: fit a .cube table from matching frames, add it with import_media and name it in lut (lut_strength 1).
+- Many edits have a second look for the hit: the first frame after a cut is darker, harder or washed with light and settles within 2 to 8 frames. Give the clip lut_keys, the hit table at 0 and its normal one at 0.1 to 0.3 s.
+- Colour bursts: ink-reveal on a hit lets colour explode out of a grey picture, ink-close takes it away before the cut, heat-reveal brings it back in the bright areas first. blood-rush pours red through bright skin.
+- Titles and subtitles of a film scene: pop-letters lines with the look cinema and a serif font, about 30 px, typed in time with the voice. ice is a cold condensed title that can stand behind the character.
+- Words that hit with the voice or a drum: pop-letters lines with the look slam and a condensed font, one line per word, each starting on its hit. Let words come from different directions ([1.8, 1], [0.8, 2.2], [1, 0.5]), leave out one single frame right after the hit, and make the key word red and larger.
+- A character can land on the old shot before the cut: put the next clip on V2 for its last 3 to 8 frames with a cutout on a transparent background, its own lut, motion_blur and the pose the shot starts with, and let luma fall from 1 to 0 so the light on its edges comes first. V1 keeps its own camera and blur underneath.
+- A title on the wall: text with in_scene and behind_subject on a clip with a cutout on its original background. It moves with the shot, so nothing has to be tracked. For solid letters use the look wall3d and read the four corners of the word off a frame; give every letter its own corners when the wall is curved, and its own face colours to let a light wander over the word.
+- Smooth shakes: few keys, one curve per move, keyframe_flow "spline". Keys every 1 to 2 frames only in the first 4 frames after a cut, then every 4 to 10. A key on every frame copies measuring errors and looks jittery.
+- Footage with its own black bars: crop them away on every clip. mirror_edges then mirrors the picture, not the bars.
+- Something that flies in front of everything, bars included, or a logo: a picture sticker with a path.
+- Split screen: give each clip a window (four corners, slanted if you like), one on V1 and one on V2, with mirror_edges and their own keyframes.
+- Soft dissolves: blur keyframes that rise at the end of one clip and fall at the start of the next, with a cross-dissolve on the cut.
+- An animated letterbox is a light-fx sticker "bars" with a path: scale 1 = 2.6 % of the frame height, 0 = open.
+- For a title with weight use the look metal3d or emblem3d (solid 3D letters). Add a bold font file with import_media and name it in font.
+- Colour tables can fade inside a clip (lut_keys), its grade sliders cannot: for those, split the clip and give each part its own grade.
+- An old tape or film look sits in the footage, not on top of it: tape-bleed with before_colors, and the colour table fitted with it. before_colors works for every effect in set_overlays.
+- Your own ids ("s01") make a long edit easier to change later.
+- Check a transition by viewing frames just before, on and just after the cut.
+- save_project often; cutouts made by make_cutouts are not stored in the file.
+- A person's project file opens with open_project. If media is missing, pass media_folder.`;
+
+/** For the server on the person's own computer */
+export const GUIDE = `${START}
+1. import_media for the footage and the song. If there is a reference video, do not import it; pass its path to the tools below.
+${REST}`;
+
+/** For agents that reach the editor over the internet: they cannot open files */
+export const REMOTE_GUIDE = `${START}
+1. You work in the person's own browser tab and cannot open files on their computer. get_project lists the media. When footage or a song is missing, ask them to drop the files into the editor window, then call get_project again.
+${REST
+  .replace(" Do the same for a reference: its cuts tell you where to cut.", "")
+  .replace(" With a reference, pass it: each frame comes back beside the original with a difference score. Fix the worst moments and look again.", "")
+  .replace("pass a matte video, or call make_cutouts", "call make_cutouts")
+  .split("\n")
+  .filter((line) => !/^- (Matching a reference's|save_project often|A person's project file)/.test(line))
+  .join("\n")
+  .replaceAll("with import_media", "in the editor")}`;

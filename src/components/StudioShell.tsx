@@ -20,6 +20,7 @@ import { InspectorPanel } from "./InspectorPanel";
 import { LeftLibraryPanel } from "./LeftLibraryPanel";
 import { mediaRuntime } from "./mediaRuntime";
 import { PreviewCanvas } from "./PreviewCanvas";
+import { ConnectAi } from "./ConnectAi";
 import { ProjectBar, ProjectMenu } from "./ProjectMenu";
 import { exportProblem, mayLeave, saveNow, startProjects, useProjects } from "./projectStore";
 import { TimelinePanel } from "./TimelinePanel";
@@ -562,6 +563,7 @@ export function StudioShell() {
         <ProjectMenu />
 
         <div className="flex items-center gap-2">
+          <ConnectAi />
           <a
             href="https://github.com/menogt/menoCuts"
             target="_blank"

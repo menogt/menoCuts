@@ -2,6 +2,11 @@
 
 Lets an AI agent (Claude Code, Codex, Antigravity or any MCP client) edit video in a real menoCuts window. The agent imports files, reads beats and cuts, builds the timeline, looks at finished frames, compares them with a reference video and exports the MP4. You see every change happen and can undo it.
 
+There are two ways to connect an agent:
+
+- **Hosted**, nothing to install: open the editor, click **Connect AI** and add the link to any AI that takes remote MCP servers. It works in the open tab, on the footage dropped in there. The server is a relay in its own repo, menopixels-mcp.
+- **On this computer**, described below: the agent also opens files by path and compares with a reference video.
+
 ## You need
 
 - Google Chrome
@@ -81,10 +86,13 @@ Then ask for an edit, for example:
 
 ## Code
 
-- `server.ts`: tools and the guide agents receive
+- `server.ts`: the server on this computer and the tools that need its files
+- `tools.ts`: the tools it shares with the hosted server, which run in the tab (`src/components/remoteAgent.ts`, connected by `agentLink.ts`)
+- `guide.ts`: what agents read first. After a change to it or the tools: `npx tsx scripts/mcp-tools.ts ../menopixels-mcp/src/tools.json`
 - `timeline.ts`: the agent's format and its conversion to the editor's document
 - `editor.ts`: drives the Chrome window through `src/components/agentBridge.ts`
 - `project.ts`: finds a project's media on this computer (the file format is in `src/engine/projectFile.ts`)
 - `footage.ts`: ffmpeg
 - Test without the app: `npx tsx scripts/qc/sync-mcp-test.ts`
+- Test the hosted way: `npx tsx scripts/qc/hosted-mcp-test.ts`, see the top of the file
 - Test: `npm run mcp:test -- --out qc-out/mcp` with the app running

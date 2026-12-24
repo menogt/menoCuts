@@ -1,3 +1,4 @@
+import { breathe } from "./breathe";
 import {
   AudioBufferSource,
   BufferTarget,
@@ -186,7 +187,7 @@ export async function exportBrowserMp4(
         pct,
         `Encoding frame ${i + 1} / ${totalFrames} (${evenW}x${evenH} @ ${fps} fps)`
       );
-      await new Promise<void>((r) => setTimeout(r, 0));
+      await breathe();
     }
   }
 

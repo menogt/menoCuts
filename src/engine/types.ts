@@ -111,7 +111,14 @@ export type EffectKind =
   | "cold-flash"
   | "warp-hit"
   | "warp-rush"
-  | "shard-burst";
+  | "shard-burst"
+  | "ink-reveal"
+  | "ink-close"
+  | "heat-reveal"
+  | "line-glow"
+  | "fade-black"
+  | "whip-out"
+  | "blood-rush";
 
 export interface EffectInstance {
   id: string;
@@ -256,6 +263,8 @@ export interface TransformKeyframe {
   opacity: number;
   /** Lens bend, 0 = flat. Below 0 the edges bulge outwards, above 0 they pinch in */
   bend?: number;
+  /** Defocus as a lens radius in px at 720p, 0 = sharp */
+  blur?: number;
 }
 
 export type StickerKind =
@@ -541,6 +550,8 @@ export interface VideoSegment {
   mirrorEdges?: boolean;
   /** Blur along the clip's own camera move, as the part of a frame the shutter stays open (0..1.5) */
   motionBlur?: number;
+  /** Show the clip only inside these four corners (x,y pairs from the top left, 0..1), for split screens */
+  window?: [number, number, number, number, number, number, number, number];
   opacity: number;
   scale: number;
   rotationDeg: number;
@@ -609,16 +620,16 @@ export interface PopLine {
   x: number;
   y: number;
   size: number;
-  look: "glow" | "neon" | "sticker" | "block" | "wire" | "chrome" | "tube" | "metal3d";
+  look: "glow" | "neon" | "sticker" | "block" | "wire" | "chrome" | "tube" | "metal3d" | "emblem3d" | "cinema" | "ice";
   /** Name of an added font (see fonts.ts); the look's own font without it */
   font?: string;
-  /** metal3d: how far the title swings and its letters turn. 1 by default, 0 = still */
+  /** metal3d and emblem3d: how far the title swings and its letters turn. 1 by default, 0 = still */
   swing?: number;
   /** Growth over the clip; 1.07 by default */
   grow?: number;
   /** Movement over the clip in percent of the frame, speeding up like a camera move */
   drift?: [number, number];
-  /** One code per character: w white, g green, t teal, p pink, b blue, s sky */
+  /** One code per character: w white, g green, t teal, p pink, b blue, s sky, r red */
   colors?: string;
   tilt?: number;
   /** 0..1 random variation in size, tilt and height between letters */

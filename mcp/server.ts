@@ -7,7 +7,6 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { BUILT_IN_LUT_IDS } from "../src/engine/catalog";
 import type { DraftDocument } from "../src/engine/types";
 import { Editor, type SavedProject } from "./editor";
 import { findCuts, frames, localFile, videoLength } from "./footage";
@@ -27,13 +26,19 @@ How to make a good edit:
 
 Good to know:
 - Cut inside a shot, never across a cut in the footage: check find_cuts.
-- Slow footage with speed_keys: fast into the beat, slow on the pose, fast out.
+- Slow footage with speed_keys: fast into the beat, slow on the pose, fast out. To hold the first or last frame of a shot, give that stretch a rate of 0.02 instead of running past the cut.
 - Dense keyframes copied from a reference need keyframe_flow "spline".
 - A cutout needs a matte: pass a matte video, or call make_cutouts (slow, seconds to minutes per clip).
 - A flash or blur on a cut is a short transition (flash-cut, bokeh-defocus, whip-pan...). For the usual AMV hit, put hit-flash and hit-blur (0.1 to 0.3 s) on the cut or beat and end a rush-blur on the next cut, all in set_overlays.
 - Cuts that hit hard are camera moves, not only effects. Give both clips mirror_edges and motion_blur (about 0.5 to 1) and dense keyframes: the old shot zooms or swings away in its last 2 or 3 frames, the new one lands rotated 10 to 30 degrees, zoomed in and with bend around -0.4, and is upright and sharp by its 4th frame. Add warp-rush into the cut and warp-hit after it for turbulence. Vary direction and strength; leave quiet cuts quiet.
 - One-frame glitches sell a hard cut: cold-flash on the last frame before it, frame-smear on the first frames after it; for a big accent frame-tear, then frame-invert, one frame each (0.03 s).
-- For a title with weight use the look metal3d (solid 3D letters). Add a bold font file with import_media and name it in font.
+- Matching a reference's colour exactly: fit a .cube table from matching frames, add it with import_media and name it in lut (lut_strength 1).
+- Colour bursts: ink-reveal on a hit lets colour explode out of a grey picture, ink-close takes it away before the cut, heat-reveal brings it back in the bright areas first. blood-rush pours red through bright skin.
+- Titles and subtitles of a film scene: pop-letters lines with the look cinema and a serif font, about 30 px, typed in time with the voice. ice is a cold condensed title that can stand behind the character.
+- Split screen: give each clip a window (four corners, slanted if you like), one on V1 and one on V2, with mirror_edges and their own keyframes.
+- Soft dissolves: blur keyframes that rise at the end of one clip and fall at the start of the next, with a cross-dissolve on the cut.
+- An animated letterbox is a light-fx sticker "bars" with a path: scale 1 = 2.6 % of the frame height, 0 = open.
+- For a title with weight use the look metal3d or emblem3d (solid 3D letters). Add a bold font file with import_media and name it in font.
 - Clip colour cannot be animated. For a colour change inside a shot, split the clip and give each part its own grade.
 - Your own ids ("s01") make a long edit easier to change later.
 - Check a transition by viewing frames just before, on and just after the cut.
@@ -136,16 +141,18 @@ tool("get_project", "Read the project: media, clips, text, effects, stickers, so
   { ids: z.array(z.string()).min(1).max(60).optional() },
   async ({ ids }) => [text(describeProject(await editor.draft(), ids))], { readOnly: true });
 
-tool("import_media", "Import video, image, audio and font files (.otf, .ttf, .woff2) from this computer. Nothing is placed on the timeline.",
+tool("import_media", "Import video, image, audio, font (.otf, .ttf, .woff2) and colour table (.cube) files from this computer. Nothing is placed on the timeline.",
   { paths: z.array(z.string()).min(1).max(20).describe("Full paths") },
   async ({ paths }) => {
     const files = paths.map(localFile);
     const fonts: string[] = [];
+    const luts: string[] = [];
     for (const file of files) {
       if (isFontFile(file)) fonts.push(await editor.importFont(file));
+      else if (/\.cube$/i.test(file)) luts.push(await editor.importLut(file));
       else await editor.importFile(file);
     }
-    return [text({ media: describeMedia(await editor.draft()), ...(fonts.length ? { fonts_added: fonts } : {}) })];
+    return [text({ media: describeMedia(await editor.draft()), ...(fonts.length ? { fonts_added: fonts } : {}), ...(luts.length ? { luts_added: luts } : {}) })];
   });
 
 tool("get_beats", "Beats, downbeats, tempo and loudness of a song.",
@@ -205,11 +212,20 @@ tool("list_options", "List the names other tools accept, with what each one look
   { kind: z.enum(OPTION_KINDS) },
   async ({ kind }) => [text(listOptions(kind))], { readOnly: true, duringJob: true });
 
+async function knownLuts(wanted: Array<string | undefined>) {
+  const names = wanted.filter((l): l is string => !!l);
+  if (!names.length) return;
+  const luts = await editor.luts();
+  const missing = names.filter((l) => !luts.includes(l));
+  if (missing.length) throw new EditError(`No colour table called ${missing.join(", ")}. Use one of: ${luts.join(", ")}. Add your own .cube file with import_media`);
+}
+
 const replaceAll = z.boolean().optional().describe("true: whatever is not in this call is deleted. Default false: the rest stays");
 
 tool("set_clips", "Add or change video clips. Clips on one track may not overlap. The whole call is rejected if any clip is wrong.",
   { clips: z.array(clipSchema).min(1).max(200), replace_all: replaceAll },
   async ({ clips, replace_all = false }) => {
+    await knownLuts(clips.map((c) => c.lut));
     const before = await editor.draft();
     const after = await editor.change((d) => setClips(d, clips, replace_all), `Agent: set ${clips.length} clip(s)`);
     return report(after, `${clips.length} clip(s) set`, newIds(before.videoSegments, after.videoSegments));
@@ -244,12 +260,13 @@ tool("set_project", "Set the project's name, shape, frame rate, overall colour a
     aspect: z.enum(["16:9", "9:16", "1:1"]).optional(),
     fps: z.enum(["24", "30", "60"]).optional(),
     grade: gradeSchema.optional(),
-    lut: z.enum(BUILT_IN_LUT_IDS).optional(),
+    lut: z.string().max(120).optional().describe("Colour table: one from list_options or an added .cube file"),
     lut_strength: z.number().min(0).max(1).optional(),
     sounds: z.array(soundSchema).max(40).optional().describe("Songs and sound clips; same id rules as clips"),
     replace_sounds: z.boolean().optional(),
   },
   async (a) => {
+    await knownLuts([a.lut]);
     const before = await editor.draft();
     const after = await editor.change((d) => {
       const next = a.sounds || a.replace_sounds ? setSounds(d, a.sounds ?? [], a.replace_sounds ?? false) : structuredClone(d);

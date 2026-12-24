@@ -82,6 +82,7 @@ export interface EvaluatedTransform {
   rotationDeg: number;
   opacity: number;
   bend: number;
+  blur: number;
 }
 
 /**
@@ -89,7 +90,7 @@ export interface EvaluatedTransform {
  * 1) Keyframe interpolation (if keyframes exist) OR static clip properties
  * 2) Clip In / Out animation offsets
  */
-const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity", "bend"] as const;
+const KEYED = ["scale", "xOffset", "yOffset", "rotationDeg", "opacity", "bend", "blur"] as const;
 
 /** Monotone cubic through the keys: continuous speed, and it never overshoots a key */
 function splineKeys(keys: Required<TransformKeyframe>[], at: number): Record<(typeof KEYED)[number], number> {
@@ -131,16 +132,17 @@ export function evaluateSegmentTransform(
   let rotationDeg = seg.rotationDeg ?? 0;
   let opacity = seg.opacity ?? 1;
   let bend = 0;
+  let blur = 0;
 
   // 1. Keyframe interpolation
   if (seg.keyframes && seg.keyframes.length > 0) {
-    const sorted = seg.keyframes.map((k) => ({ ...k, bend: k.bend ?? 0 })).sort((a, b) => a.offsetUs - b.offsetUs);
+    const sorted = seg.keyframes.map((k) => ({ ...k, bend: k.bend ?? 0, blur: k.blur ?? 0 })).sort((a, b) => a.offsetUs - b.offsetUs);
     if (localUs <= sorted[0].offsetUs) {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend } = sorted[0]);
+      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend, blur } = sorted[0]);
     } else if (localUs >= sorted[sorted.length - 1].offsetUs) {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend } = sorted[sorted.length - 1]);
+      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend, blur } = sorted[sorted.length - 1]);
     } else if (seg.keyframeInterpolation === "spline") {
-      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend } = splineKeys(sorted, localUs));
+      ({ scale, xOffset, yOffset, rotationDeg, opacity, bend, blur } = splineKeys(sorted, localUs));
     } else {
       for (let i = 0; i < sorted.length - 1; i++) {
         const a = sorted[i];
@@ -153,6 +155,7 @@ export function evaluateSegmentTransform(
           rotationDeg = a.rotationDeg + (b.rotationDeg - a.rotationDeg) * t;
           opacity = a.opacity + (b.opacity - a.opacity) * t;
           bend = a.bend + (b.bend - a.bend) * t;
+          blur = a.blur + (b.blur - a.blur) * t;
           break;
         }
       }
@@ -217,6 +220,7 @@ export function evaluateSegmentTransform(
     rotationDeg,
     opacity: Math.max(0, Math.min(1, opacity)),
     bend,
+    blur: Math.max(0, blur),
   };
 }
 

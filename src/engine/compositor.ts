@@ -122,6 +122,13 @@ const EFFECT_CODE: Record<EffectKind, number> = {
   "warp-hit": 44,
   "warp-rush": 45,
   "shard-burst": 46,
+  "ink-reveal": 47,
+  "ink-close": 48,
+  "heat-reveal": 49,
+  "line-glow": 50,
+  "fade-black": 51,
+  "whip-out": 52,
+  "blood-rush": 53,
 };
 
 export interface RenderFrameInput {
@@ -156,6 +163,8 @@ export interface RenderFrameInput {
 export interface CameraShutter {
   transform: [number, number, number, number];
   bend: [number, number];
+  /** Defocus radius as a fraction of the frame height */
+  defocus?: number;
 }
 
 const PATH_POINTS = 64;
@@ -609,7 +618,23 @@ export class PingPongCompositor {
       gl.uniform2f(this.loc(plain, "u_b2"), close.b[0], close.b[1]);
       gl.uniform2f(this.loc(plain, "u_bend"), shutter?.bend[0] ?? 0, shutter?.bend[1] ?? 0);
       gl.uniform2f(this.loc(plain, "u_frame"), w, h);
+      const soft = (shutter?.defocus ?? 0) * h;
+      gl.uniform1f(this.loc(plain, "u_defocus"), soft);
+      if (soft > 2) {
+        // Wide blurs read a smaller copy of the picture, so few samples still look smooth
+        gl.activeTexture(side === "from" ? gl.TEXTURE0 : gl.TEXTURE1);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (soft > 2) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    };
+    const mixPlain = (side: "from" | "to", alpha: number) => {
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, alpha);
+      gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+      drawPlain(side);
+      gl.disable(gl.BLEND);
     };
 
     // PASS 0: Transition/Source blit -> FBO 0 (flips Y once so all subsequent passes are right-side-up)
@@ -618,6 +643,10 @@ export class PingPongCompositor {
     if (!transition) {
       // Outside a transition, at its ends, or while its program is still compiling
       drawPlain(hasFrom && (progress <= 0.001 || (inTransition && progress < 0.5)) ? "from" : "to");
+    } else if (input.transitionKind === "cross-dissolve" && (input.shutter || input.fromShutter)) {
+      // Both clips keep their own camera, blur and defocus while they fade into each other
+      drawPlain("from");
+      mixPlain("to", progress * progress * (3 - 2 * progress));
     } else {
       const t = transition;
       gl.useProgram(t.prog);
@@ -653,11 +682,7 @@ export class PingPongCompositor {
       const side = progress < 0.5 ? "from" : "to";
       const edge = Math.min(progress, 1 - progress) / 0.08;
       if (edge < 1) {
-        gl.enable(gl.BLEND);
-        gl.blendColor(0, 0, 0, 1 - ease(edge));
-        gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
-        drawPlain(side);
-        gl.disable(gl.BLEND);
+        mixPlain(side, 1 - ease(edge));
       }
     }
 

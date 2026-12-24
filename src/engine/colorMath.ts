@@ -602,7 +602,8 @@ export function parseCubeLut(name: string, text: string): LutPreset {
   }
 
   return {
-    id: `custom-${Date.now()}`,
+    // Named after the file, so a saved project finds it again
+    id: `cube:${name.replace(/\.cube$/i, "")}`,
     name: name.replace(/\.cube$/i, ""),
     category: "Custom .cube",
     description: `${size}x${size}x${size} uploaded 3D LUT.`,

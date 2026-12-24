@@ -390,6 +390,8 @@ interface EditorState {
   updateHslChannel: (channel: HslChannelId, patch: Partial<HslAdjustment>) => void;
   updateChromaKey: (patch: Partial<ChromaKeyParams>) => void;
   resetGrading: () => void;
+  /** Makes a colour table available; a second one with the same name replaces the first */
+  registerLut: (lut: LutPreset) => void;
   addCustomLut: (lut: LutPreset) => void;
 
   // Effects
@@ -1517,8 +1519,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       chromaKey: createDefaultChromaKey(),
     })),
 
+  registerLut: (lut) => set((s) => ({ luts: [...s.luts.filter((l) => l.id !== lut.id), lut] })),
+
   addCustomLut: (lut) => {
-    set((s) => ({ luts: [...s.luts, lut] }));
+    get().registerLut(lut);
     get().commitDraftMutation((d) => ({
       ...d,
       colorGrade: { ...d.colorGrade, lutId: lut.id, lutIntensity: 0.85 },

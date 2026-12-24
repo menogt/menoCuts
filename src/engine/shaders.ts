@@ -36,6 +36,7 @@ uniform mat2 u_m2;
 uniform vec2 u_b2;
 uniform vec2 u_bend;       // lens bend at open and close
 uniform vec2 u_frame;      // px
+uniform float u_defocus;   // lens radius, px
 
 // After Effects Motion Tile Mirror Edges (triangle wave wrap)
 vec2 mirrorUV(vec2 uv) {
@@ -53,7 +54,18 @@ void main() {
     int taps = int(clamp(length((b - a) * u_frame) / 3.0, 1.0, 64.0));
     float jitter = taps > 1 ? fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) : 0.5;
     vec4 sum = vec4(0.0);
-    for (int i = 0; i < taps; i++) {
+    if (u_defocus > 0.6) {
+      // Points of a lens disc spread along the move
+      taps = max(taps, 44);
+      jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      float lod = max(0.0, log2(u_defocus * 0.3));
+      for (int i = 0; i < taps; i++) {
+        float f = (float(i) + jitter) / float(taps);
+        float turn = float(i) * 2.39996 + jitter * 6.28318;
+        vec2 disc = vec2(cos(turn), sin(turn)) * sqrt(fract(float(i) * 0.618034 + jitter)) * u_defocus / u_frame;
+        sum += textureLod(u_tex, mirrorUV(mix(a, b, f) + disc), lod);
+      }
+    } else for (int i = 0; i < taps; i++) {
       sum += textureLod(u_tex, mirrorUV(mix(a, b, (float(i) + jitter) / float(taps))), 0.0);
     }
     fragColor = sum / float(taps);
@@ -1509,6 +1521,31 @@ const EFFECT_HELPERS: [string, string][] = [
   }
   return acc / 14.0;
 }`],
+  ["drained", `vec3 drained(vec3 c) {
+  // Grey version that keeps strongly coloured darks visible
+  return vec3(mix(max(c.r, max(c.g, c.b)), dot(c, vec3(0.3, 0.55, 0.15)), 0.45) * 0.86 + 0.035);
+}`],
+  ["fringed", `vec3 fringed(vec3 c, float k) {
+  // Warm colours turn magenta where the colour is only arriving
+  return mix(c, vec3(c.r * 0.86, c.g * 0.42, max(c.b, c.r * 0.52 + c.g * 0.2)), k);
+}`],
+  ["inkPicture", `vec3 inkPicture(vec2 uv, float reach) {
+  // Colour inside a torn blob of radius \`reach\` (frame heights), grey outside
+  vec2 asp = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
+  vec2 c = (uv - 0.5) * asp;
+  vec3 src = textureLod(u_inputTex, uv, 0.0).rgb;
+  float light = dot(src, vec3(0.4, 0.45, 0.15));
+  vec2 big = warpField(c * 3.4 + 11.0, u_time * 1.6);
+  vec2 fine = warpField(c * vec2(9.0, 15.0) + 3.0, u_time * 2.4);
+  float d = length(c * vec2(0.9, 1.0) + big * 0.05) + big.y * 0.05 + fine.x * 0.075 - (light - 0.2) * 0.2;
+  float inside = 1.0 - smoothstep(reach - 0.03, reach + 0.012, d);
+  float fringe = smoothstep(reach - 0.07, reach, d);
+  float rim = exp(-pow((d - reach + 0.01) / 0.012, 2.0));
+  // A small blob burns brighter than the picture it opens up to
+  float hot = 1.0 - smoothstep(0.34, 0.6, reach);
+  vec3 ink = fringed(src * (1.0 + 0.7 * hot) + vec3(0.2, 0.0, 0.0) * hot, fringe * 0.8);
+  return mix(drained(src), ink, inside) * (1.0 - 0.4 * rim);
+}`],
 ];
 
 /** Modular ping-pong visual effects, keyed by the compositor's EFFECT_CODE table */
@@ -2344,6 +2381,100 @@ const EFFECT_BODIES: Record<number, string> = {
     }
     light += vec3(0.5, 0.42, 1.0) * pow(max(0.0, 1.0 - length((uv - vec2(1.0, 0.55)) * asp) / 1.1), 2.0) * left * left * 2.2;
     fragColor = vec4(1.0 - (1.0 - col) * (1.0 - clamp(light * u_intensity, 0.0, 1.0)), 1.0);
+    return;
+`,
+  47: `
+    // 47: Ink Reveal (colour bursts out of a grey picture through a growing torn blob)
+    float reach = 0.32 + 0.74 * (1.0 - exp(-6.0 * u_speed * u_fxPhase)) + smoothstep(0.8, 1.0, u_fxPhase) * 0.5;
+    fragColor = vec4(mix(textureLod(u_inputTex, uv, 0.0).rgb, inkPicture(uv, reach), min(1.0, u_intensity * 1.12)), 1.0);
+    return;
+`,
+  48: `
+    // 48: Ink Close (the blob shrinks back into the middle and leaves grey)
+    float reach = 1.22 - 0.85 * pow(u_fxPhase, 2.2 / max(0.1, u_speed));
+    fragColor = vec4(mix(textureLod(u_inputTex, uv, 0.0).rgb, inkPicture(uv, reach), min(1.0, u_intensity * 1.12)), 1.0);
+    return;
+`,
+  49: `
+    // 49: Heat Reveal (a grey picture takes fire: bright areas get their colour first)
+    float gone = 1.0 - pow(1.0 - u_fxPhase, 3.6 * u_speed);
+    float left = 1.0 - gone;
+    vec2 lag = vec2(-0.085, 0.075) * left * left * u_intensity;
+    vec3 src = textureLod(u_inputTex, uv, 0.0).rgb;
+    vec3 ghost = textureLod(u_inputTex, mirrorUVFx(uv + lag), 0.0).rgb;
+    float heat = 0.0;
+    float echo = 0.0;
+    for (int i = 0; i < 12; i++) {
+      float turn = float(i) * 2.39996;
+      vec2 o = vec2(cos(turn) * 0.5625, sin(turn)) * 0.05 * sqrt((float(i) + 0.5) / 12.0);
+      heat += dot(textureLod(u_inputTex, mirrorUVFx(uv + o), 0.0).rgb, vec3(0.5, 0.35, 0.15)) / 12.0;
+      echo += dot(textureLod(u_inputTex, mirrorUVFx(uv + lag + o), 0.0).rgb, vec3(0.5, 0.35, 0.15)) / 12.0;
+    }
+    float at = mix(0.46, -0.24, gone) + 0.1 * (length((uv - vec2(0.55, 0.35)) * vec2(1.2, 1.0)) - 0.3) * left;
+    float k = smoothstep(at, at + 0.2, heat);
+    float kg = smoothstep(at, at + 0.16, echo);
+    vec3 col = mix(drained(src), fringed(src, clamp((1.0 - smoothstep(at + 0.1, at + 0.36, heat)) * 0.9 * min(1.0, left * 1.8), 0.0, 1.0)), k);
+    col = max(col, fringed(ghost, 0.8) * kg * min(1.0, left * 1.4) * 0.72);
+    fragColor = vec4(mix(src, col, min(1.0, u_intensity * 1.12)), 1.0);
+    return;
+`,
+  50: `
+    // 50: Line Glow (every contour lights up as thin glowing line art, then fades)
+    float on = u_intensity * smoothstep(0.0, 0.1, u_fxPhase) * (1.0 - smoothstep(0.38, 1.0, u_fxPhase));
+    float dot1 = u_resolution.y / 1080.0;
+    vec3 src = textureLod(u_inputTex, uv, 0.0).rgb;
+    float core = smoothstep(0.08, 0.34, edgeAt(uv, 2.0 * dot1));
+    float near = 0.0;
+    float wide = 0.0;
+    for (int i = 0; i < 28; i++) {
+      float f = (float(i) + 0.5) / 28.0;
+      float turn = float(i) * 2.39996;
+      near += smoothstep(0.04, 0.24, edgeAt(uv + vec2(cos(turn), sin(turn)) * f * 22.0 * dot1 / u_resolution, 2.4 * dot1)) * (1.0 - f) / 14.0;
+    }
+    // The far halo reads one diagonal per step: half the texture reads, no visible difference
+    for (int i = 0; i < 88; i++) {
+      float f = (float(i) + 0.5) / 88.0;
+      float turn = float(i) * 2.39996;
+      vec2 q = uv + vec2(cos(turn), sin(turn)) * f * 104.0 * dot1 / u_resolution;
+      vec2 o = vec2(3.0, i % 2 == 0 ? 3.0 : -3.0) * dot1 / u_resolution;
+      wide += smoothstep(0.04, 0.26, length(textureLod(u_inputTex, mirrorUVFx(q + o), 0.0).rgb - textureLod(u_inputTex, mirrorUVFx(q - o), 0.0).rgb)) * (1.0 - f) / 44.0;
+    }
+    float bright = max(src.r, max(src.g, src.b));
+    vec3 lit = src * vec3(0.66, 0.5, 0.39) + vec3(0.38, 0.05, 0.03) * near + vec3(1.65, 0.06, 0.0) * wide + vec3(0.5) * core * (0.5 + 0.5 * bright);
+    fragColor = vec4(clamp(mix(src, lit, clamp(on, 0.0, 1.0)), 0.0, 1.0), 1.0);
+    return;
+`,
+  51: `
+    // 51: Fade Black (sinks into black, the bottom first)
+    float s = clamp(1.0 - u_fxPhase * (1.0 + 0.45 * (1.0 - uv.y) * (1.0 - u_fxPhase)), 0.0, 1.0);
+    fragColor = vec4(textureLod(u_inputTex, uv, 0.0).rgb * mix(1.0, s, min(1.0, u_intensity)), 1.0);
+    return;
+`,
+  52: `
+    // 52: Whip Out (everything rushes off sideways in long streaks)
+    float rush = u_intensity * u_fxPhase * u_fxPhase;
+    float shift = hash12(gl_FragCoord.xy);
+    float drift = 0.9 * rush * u_fxPhase;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 48; i++) {
+      float f = (float(i) + shift) / 48.0 - 0.5;
+      acc += textureLod(u_inputTex, mirrorUVFx(uv + vec2(drift + f * 1.5 * rush, 0.0)), 0.0).rgb;
+    }
+    fragColor = vec4(acc / 48.0, 1.0);
+    return;
+`,
+  53: `
+    // 53: Blood Rush (red pours through the bright parts from the left edge to the middle, then drains)
+    vec3 src = textureLod(u_inputTex, uv, 0.0).rgb;
+    float lum = dot(src, vec3(0.3, 0.55, 0.15));
+    float go = smoothstep(0.08, 0.34, u_fxPhase);
+    float later = smoothstep(0.28, 0.46, u_fxPhase);
+    float force = smoothstep(0.02, 0.22, u_fxPhase) * (1.0 - smoothstep(0.36, 0.86, u_fxPhase));
+    vec2 c = (uv - vec2(mix(-0.02, 0.36, go), mix(0.75, 0.52, go))) * vec2(1.6, 1.0);
+    float near = exp(-dot(c, c) / mix(0.09, 0.34, go));
+    float k = clamp(u_intensity * force * near * 1.9 * smoothstep(0.26, 0.5, lum), 0.0, 1.0);
+    vec3 red = vec3(lum * 0.7 + 0.42, lum * lum * mix(0.16, 0.6, later), lum * lum * mix(0.03, 0.38, later));
+    fragColor = vec4(mix(src, red, k), 1.0);
     return;
 `,
 };

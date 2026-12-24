@@ -10,7 +10,8 @@ import type { StickerOverlay } from "./types";
  *   halftone             dot screen that dissolves after a cut
  *   eye-streak           thin horizontal lens streak
  *   prism-orb            soft white ball with a rainbow rim
- *   bars                 thin letterbox
+ *   bars                 letterbox, its height follows the path's scale
+ *   edge-line            glowing line opening along the top and bottom edge, then fading
  *   plate:w:h:deg         glowing white slab, the flash frame before a word lands (px at 720p)
  *   title-glow:off        black card with a soft teal light behind the title, dark after `off` seconds
  *   night                lifts blacks to deep navy; use on the behind-subject layer
@@ -310,6 +311,28 @@ export function drawLightFx(ctx: CanvasRenderingContext2D, st: StickerOverlay, s
       ctx.fillStyle = "#000000";
       ctx.fillRect(0, 0, w, bar);
       ctx.fillRect(0, h - bar, w, bar);
+      return;
+    }
+    case "edge-line": {
+      const open = smooth(clamp01(progress / 0.42));
+      ctx.globalAlpha *= clamp01(progress * 8) * (1 - smooth(clamp01((progress - 0.55) / 0.45)));
+      ctx.globalCompositeOperation = "lighter";
+      const color = st.colorHex ?? "#ff1a10";
+      for (const edge of [0, h]) {
+        for (const [reach, thick, alpha] of [[0.66, 40, 0.62], [0.6, 14, 0.75], [0.56, 3.2, 1]]) {
+          ctx.save();
+          ctx.translate(x, edge);
+          ctx.scale(Math.max(0.001, w * reach * open), thick * s * pose.scale);
+          const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+          g.addColorStop(0, color);
+          g.addColorStop(0.72, `${color}b0`);
+          g.addColorStop(1, `${color}00`);
+          ctx.globalAlpha *= alpha;
+          ctx.fillStyle = g;
+          ctx.fillRect(-1, -1, 2, 2);
+          ctx.restore();
+        }
+      }
       return;
     }
     case "eye-streak": {

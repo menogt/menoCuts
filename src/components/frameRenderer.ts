@@ -278,7 +278,9 @@ function drawBehindItems(
 
 /** The clip's own camera can run in the shader (mirrored edges, lens bend, motion blur) when nothing else shares its canvas */
 function hasShaderCamera(plan: FramePlan, seg: VideoSegment | null, playUs: number, draft: DraftDocument): seg is VideoSegment {
-  if (!seg || seg.trackIndex !== 0 || seg.cornerPin || seg.motionRig || (seg.mask && seg.mask.kind !== "none")) return false;
+  if (!seg || seg.trackIndex !== 0 || seg.cornerPin || seg.window || seg.motionRig) return false;
+  // A cutout over its own background moves as one picture; over another backdrop only the character moves
+  if (seg.mask && seg.mask.kind !== "none" && seg.mask.bgMode !== "original" && seg.mask.bgMode !== "dim-bg") return false;
   if (!seg.mirrorEdges && !seg.motionBlur) return false;
   if (plan.overlay && !draft.trackControls.v2.hidden) return false;
   const active = (i: { startUs: number; durationUs: number }) => playUs >= i.startUs && playUs <= i.startUs + i.durationUs;
@@ -316,7 +318,22 @@ function withTransform(
   ctx.restore();
 }
 
-function* drawSegment(
+/** The clip, cut to its window when it has one */
+function* drawSegment(ctx: CanvasRenderingContext2D, ...rest: DrawArgs): FrameGen<void> {
+  const [, seg] = rest;
+  const [w, h] = [rest[7], rest[8]];
+  if (!seg.window) return yield* paintSegment(ctx, ...rest);
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < 8; i += 2) ctx.lineTo(seg.window[i] * w, seg.window[i + 1] * h);
+  ctx.closePath();
+  ctx.clip();
+  yield* paintSegment(ctx, ...rest);
+  ctx.restore();
+}
+type DrawArgs = Parameters<typeof paintSegment> extends [CanvasRenderingContext2D, ...infer R] ? R : never;
+
+function* paintSegment(
   ctx: CanvasRenderingContext2D,
   draft: DraftDocument,
   seg: VideoSegment,
@@ -458,7 +475,7 @@ function* drawSide(
   }
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  ctx.fillStyle = "#07080c";
+  ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, w, h);
 
   const main = draft.trackControls.v1.hidden ? null : seg;
@@ -496,11 +513,11 @@ function rigUniforms(draft: DraftDocument, plan: FramePlan, seg: VideoSegment | 
   if (hasShaderCamera(plan, seg, playUs, draft)) {
     const pose = (us: number) => {
       const t = evaluateSegmentTransform(seg, us);
-      return { bend: t.bend, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number] };
+      return { bend: t.bend, blur: t.blur, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number] };
     };
     const open = pose(playUs);
     const close = pose(playUs + (motionBlur ? ((seg.motionBlur ?? 0) * US_PER_SEC) / Math.max(1, draft.fps) : 0));
-    return { transform: open.at, anchor: [0.5, 0.5], vel: [0, 0, 0, 0], shutter: { transform: close.at, bend: [open.bend, close.bend] } };
+    return { transform: open.at, anchor: [0.5, 0.5], vel: [0, 0, 0, 0], shutter: { transform: close.at, bend: [open.bend, close.bend], defocus: open.blur / 720 } };
   }
   const rig = seg ? evaluateMotionRig(seg, playUs) : null;
   return {

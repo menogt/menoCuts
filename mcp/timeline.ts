@@ -5,7 +5,6 @@
 import { z } from "zod";
 import { EFFECT_CATALOG } from "../src/engine/aiDirectorCatalog";
 import {
-  BUILT_IN_LUT_IDS,
   CAPTION_STYLES,
   EFFECT_KINDS,
   MASK_BG_MODES,
@@ -98,13 +97,14 @@ export const clipSchema = z
           rotation: z.number().min(-720).max(720).optional(),
           opacity: unit.optional(),
           bend: z.number().min(-2).max(2).optional().describe("Lens bend, 0 = flat, -0.4 = edges bulge out, 0.4 = pinch. Needs mirror_edges or motion_blur"),
+          blur: z.number().min(0).max(200).optional().describe("Defocus: lens radius in px at 720p, 0 = sharp, 8 = soft, 40 = unreadable. Needs mirror_edges or motion_blur"),
         }).strict()
       )
       .max(200).optional()
       .describe("Camera move. Replaces the clip's keyframes; [] removes them. Fields left out use the clip's own value"),
     keyframe_flow: z.enum(["ease", "spline"]).optional().describe("ease settles on each key; spline moves through them without stopping"),
     mirror_edges: z.boolean().optional().describe("Fill outside the picture with its mirror image, so rotation and shake never show black corners. V1 clips"),
-    motion_blur: z.number().min(0).max(1.5).optional().describe("Real blur along the keyframed camera move: the part of a frame the shutter is open. 0.5 = film look, 1 = heavy. V1 clips without cutout, card or motion"),
+    motion_blur: z.number().min(0).max(1.5).optional().describe("Real blur along the keyframed camera move: the part of a frame the shutter is open. 0.5 = film look, 1 = heavy. V1 clips without card or motion; with a cutout only on its own background (original, dim-bg)"),
     transition: z
       .object({
         kind: names(TRANSITION_KINDS),
@@ -125,7 +125,7 @@ export const clipSchema = z
     cutout: z
       .object({
         background: names(MASK_BG_MODES), matte: z.string().describe("Media id or name of a white-on-black matte video in step with the footage"),
-        rim_glow: unit, rim_color: hex, feather: unit, defocus: z.number().min(0).max(40),
+        rim_glow: z.number().min(0).max(3).describe("Light around the outline. 1 = soft halo, 2 to 3 = burning outline"), rim_color: hex, feather: unit, defocus: z.number().min(0).max(40),
         reveal_original_at: time.describe("Seconds after the clip starts when the real background returns"),
         overlays_behind: z.boolean().describe("Stickers go behind the character"),
       })
@@ -136,8 +136,9 @@ export const clipSchema = z
       .strict().optional()
       .describe("Pin the picture to four moving corners as a glowing 3D card. quad = x,y of top left, top right, bottom right, bottom left, 0..1"),
     grade: gradeSchema.optional().describe("Colour for this clip instead of the project's"),
-    lut: names(BUILT_IN_LUT_IDS).optional(),
-    remove: z.array(z.enum(["motion", "cutout", "card", "grade", "lut", "speed_curve", "transition"])).max(7).optional().describe("Take these off the clip"),
+    lut: z.string().max(120).optional().describe("Colour table: one from list_options, or an added .cube file"),
+    window: quad.optional().describe("Split screen: show the clip only inside these corners, x,y of top left, top right, bottom right, bottom left, 0..1. The camera moves inside it. Works with mirror_edges, not with motion_blur or blur keys"),
+    remove: z.array(z.enum(["motion", "cutout", "card", "grade", "lut", "window", "speed_curve", "transition"])).max(8).optional().describe("Take these off the clip"),
     volume: z.number().min(0).max(2).optional().describe("The clip's own sound. Default 0"),
   })
   .strict();
@@ -149,11 +150,11 @@ const popLine = z
     at: time.describe("Seconds after the text starts"),
     x: z.number().min(-50).max(150), y: z.number().min(-50).max(150),
     size: z.number().min(8).max(500).describe("px at 720p"),
-    look: z.enum(["glow", "neon", "sticker", "block", "wire", "chrome", "tube", "metal3d"]).describe("sticker = dark outline, block = black slabs, wire = star points, chrome = dark metal, tube = purple serif neon, metal3d = solid 3D letters that swing in and turn"),
+    look: z.enum(["glow", "neon", "sticker", "block", "wire", "chrome", "tube", "metal3d", "emblem3d", "cinema", "ice"]).describe("cinema = film title or subtitle whose letters fade in left to right (use a serif font), ice = condensed cyan-white title with a glow, letters appear in random order, emblem3d = solid gold letters that fall into place, light wanders over them until one stays lit, sticker = dark outline, block = black slabs, wire = star points, chrome = dark metal, tube = purple serif neon, metal3d = solid 3D letters that swing in and turn"),
     font: z.string().max(80).describe("An added font. Add .otf, .ttf or .woff2 files with import_media"),
-    swing: z.number().min(0).max(2).describe("metal3d: how much it swings and turns. Default 1, 0 = still"),
+    swing: z.number().min(0).max(2).describe("metal3d, emblem3d: how much it swings and turns. Default 1, 0 = still"),
     grow: z.number().min(0.2).max(4), drift: pair.describe("Movement over the text's life, [x, y] in percent of the frame"),
-    colors: z.string().max(80).regex(/^[wgtpbs]*$/).describe("One letter per character: w white, g green, t teal, p pink, b blue, s sky"),
+    colors: z.string().max(80).regex(/^[wgtpbsr]*$/).describe("One letter per character: w white, g green, t teal, p pink, b blue, s sky, r red"),
     tilt: z.number().min(-180).max(180), wobble: unit, stagger: z.number().min(0).max(1),
     arcRadius: z.number().min(20).max(2000).describe("Curve the line around a circle at x,y"),
     underline: pair.describe("Light bar under the line, [from, to] as 0..1 of its width"),
@@ -331,6 +332,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
           rotationDeg: k.rotation ?? seg.rotationDeg,
           opacity: k.opacity ?? seg.opacity,
           ...(k.bend ? { bend: k.bend } : {}),
+          ...(k.blur ? { blur: k.blur } : {}),
         };
       });
   }
@@ -349,7 +351,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
     else if (part === "speed_curve") {
       seg.speedCurve = "none";
       delete seg.speedGraph;
-    } else delete seg[({ motion: "motionRig", cutout: "mask", card: "cornerPin", grade: "gradeOverride", lut: "lutOverride" } as const)[part]];
+    } else delete seg[({ motion: "motionRig", cutout: "mask", card: "cornerPin", grade: "gradeOverride", lut: "lutOverride", window: "window" } as const)[part]];
   }
   if (input.motion) {
     const m = input.motion;
@@ -381,6 +383,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
   }
   if (input.grade) seg.gradeOverride = input.grade;
   if (input.lut) seg.lutOverride = input.lut;
+  if (input.window) seg.window = input.window as NonNullable<VideoSegment["window"]>;
   return seg;
 }
 
@@ -581,7 +584,7 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
     flip_h: s.flipH, flip_v: s.flipV,
     crop: Object.values(s.crop).some(Boolean) ? s.crop : undefined,
     keyframes: full
-      ? s.keyframes.map((k) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity), ...(k.bend ? { bend: round(k.bend) } : {}) }))
+      ? s.keyframes.map((k) => ({ at: sec(k.offsetUs), scale: round(k.scale), x: round(k.xOffset), y: round(k.yOffset), rotation: round(k.rotationDeg), opacity: round(k.opacity), ...(k.bend ? { bend: round(k.bend) } : {}), ...(k.blur ? { blur: round(k.blur) } : {}) }))
       : s.keyframes.length ? `${s.keyframes.length} keys` : undefined,
     keyframe_flow: s.keyframes.length ? s.keyframeInterpolation : undefined,
     mirror_edges: s.mirrorEdges || undefined, motion_blur: s.motionBlur || undefined,
@@ -596,7 +599,7 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
       ? trim({ background: s.mask.bgMode, matte: matte?.name, rim_glow: s.mask.rimGlow, rim_color: s.mask.rimColor, feather: s.mask.feather, defocus: s.mask.defocus, reveal_original_at: s.mask.revealOriginalAtSec, overlays_behind: s.mask.stickersBehindSubject })
       : undefined,
     card: s.cornerPin && (full ? s.cornerPin : `${s.cornerPin.keys.length} keys`),
-    grade: s.gradeOverride, lut: s.lutOverride === "none" ? undefined : s.lutOverride,
+    grade: s.gradeOverride, lut: s.lutOverride === "none" ? undefined : s.lutOverride, window: s.window,
     volume: s.muted ? undefined : s.volume,
   });
 }
@@ -665,7 +668,7 @@ const LIGHT_FX = {
   "dust:<seed>": "glowing dust at three depths", line: "light trail that draws itself across the frame",
   "swoosh:<from>:<to>:<rx>:<ry>": "crescent of light round an ellipse (degrees, px at 720p)", burst: "star streaks flying out of the centre",
   halftone: "dot screen that dissolves after a cut", "eye-streak": "thin horizontal lens streak", "prism-orb": "soft white ball with a rainbow rim",
-  bars: "thin letterbox", "plate:<w>:<h>:<deg>": "glowing white slab, one or two frames before a word lands (px at 720p)",
+  bars: "letterbox. scale 1 = 2.6 % of the frame height; animate it with path, where scale 0 = open", "edge-line": "glowing line that opens along the top and bottom edge of the frame, then fades; takes color", "plate:<w>:<h>:<deg>": "glowing white slab, one or two frames before a word lands (px at 720p)",
   "title-glow:<off>": "black card with a soft teal light behind a title", night: "deep navy blacks; use layer behind-subject",
 };
 

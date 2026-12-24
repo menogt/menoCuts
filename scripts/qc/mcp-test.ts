@@ -176,6 +176,30 @@ async function main() {
     await call("set_overlays", { effects: hits.map((kind, i) => ({ id: kind, kind, start: 3.6 + i * 0.2, duration: 0.15, intensity: 1, on_beat: false })) });
     check("warp effects draw", !(await call("view_timeline", { times: hits.map((_, i) => 3.65 + i * 0.2) }, "warps")).error);
     await call("delete_items", { ids: hits });
+    const reveals = ["ink-reveal", "ink-close", "heat-reveal", "line-glow", "fade-black", "whip-out", "blood-rush"];
+    await call("set_overlays", { effects: reveals.map((kind, i) => ({ id: kind, kind, start: 1.5 + i * 0.35, duration: 0.3, intensity: 1, on_beat: false })) });
+    const revealTimes = reveals.map((_, i) => 1.65 + i * 0.35);
+    check("reveal and fade effects draw", !(await call("view_timeline", { times: revealTimes }, "reveals")).error);
+    await call("delete_items", { ids: reveals });
+    // A table that swaps red and blue is easy to see
+    const cube = path.join(out, "qc-swap.cube");
+    writeFileSync(cube, "LUT_3D_SIZE 2\n" + Array.from({ length: 8 }, (_, i) => `${(i >> 2) & 1} ${(i >> 1) & 1} ${i & 1}`).join("\n") + "\n");
+    const table = await call("import_media", { paths: [cube] });
+    check("adds a colour table file", table.data?.luts_added?.join() === "cube:qc-swap", table.raw);
+    check("an unknown colour table is refused", (await call("set_clips", { clips: [{ id, lut: "cube:nope" }] })).error);
+    const still = { times: [2.1], reference: raw, reference_offset: 5.1 };
+    const uncoloured = await call("view_timeline", still);
+    await call("set_clips", { clips: [{ id, lut: "cube:qc-swap" }] });
+    const coloured = await call("view_timeline", still, "cube");
+    check("the colour table changes the picture", coloured.data.average_difference > uncoloured.data.average_difference + 2, [uncoloured.data, coloured.data]);
+    const lens = await call("set_clips", { clips: [{ id, motion_blur: 0.5, keyframes: [{ at: 0, scale: 1.4, x: 0.1, blur: 40 }, { at: 1.2, scale: 1, blur: 0 }] }] });
+    check("a defocus key is kept", !lens.error && (await call("get_project", { ids: [id] })).data.clips[0].keyframes[0].blur === 40, lens.raw);
+    check("defocus and colour table draw", !(await call("view_timeline", { times: [1.63, 2, 2.5] }, "defocus")).error);
+    const split = { id: edit.data.ids[2], window: [0, 0, 0.5, 0, 0.6, 1, 0, 1] };
+    check("a split-screen window is kept", !(await call("set_clips", { clips: [split] })).error && (await call("get_project", { ids: [split.id] })).data.clips[0].window?.[4] === 0.6);
+    check("the window draws", !(await call("view_timeline", { times: [2.7] }, "window")).error);
+    check("new title looks draw", !(await call("set_text", { texts: ["emblem3d", "cinema", "ice"].map((look, i) => ({ ...title(look, look, name), start: 1.6 + i * 0.8 })) })).error
+      && !(await call("view_timeline", { times: [2.1, 2.9, 3.7] }, "looks")).error);
     for (const kind of ["text-styles", "speed-curves", "cutout-backgrounds", "luts"]) {
       const list = await call("list_options", { kind });
       check(`${kind} are described`, Array.isArray(list.data) && list.data.length > 5 && list.data.every((x: string) => /^[\w-]+: \S/.test(x)), list.raw);

@@ -176,6 +176,13 @@ export const EFFECT_KINDS = keys<EffectKind>({
   "warp-hit": true,
   "warp-rush": true,
   "shard-burst": true,
+  "ink-reveal": true,
+  "ink-close": true,
+  "heat-reveal": true,
+  "line-glow": true,
+  "fade-black": true,
+  "whip-out": true,
+  "blood-rush": true,
 });
 export const STICKER_KINDS = keys<StickerKind>({
   "rec-frame": true,

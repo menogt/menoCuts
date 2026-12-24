@@ -5,7 +5,8 @@ import type { KineticCaptionClip, PopLine } from "./types";
  * Letter-by-letter lyric type: every letter has its own size, tilt and colour and flies into
  * place on its own beat. Looks: glow, neon (tinted fill, bright outline), sticker (dark
  * outline), block (letters on black slabs), wire (constellation outline), chrome (dark metal
- * with a bright bevel), tube (serif neon tubing) and metal3d (solid 3D letters, see text3d.ts).
+ * with a bright bevel), tube (serif neon tubing), metal3d and emblem3d (solid 3D letters, see
+ * text3d.ts). cinema and ice do not fly: cinema letters fade in left to right, ice in any order.
  */
 
 const COLORS: Record<string, string> = {
@@ -15,6 +16,7 @@ const COLORS: Record<string, string> = {
   p: "#ffa6ff",
   b: "#2c62ff",
   s: "#8fd0ff",
+  r: "#ff1206",
 };
 const GLOWS: Record<string, string> = {
   w: "rgba(255, 236, 244, 0.95)",
@@ -23,6 +25,7 @@ const GLOWS: Record<string, string> = {
   p: "rgba(178, 40, 255, 0.95)",
   b: "rgba(30, 80, 255, 0.95)",
   s: "rgba(70, 150, 255, 0.95)",
+  r: "rgba(255, 28, 8, 0.95)",
 };
 const LETTER_IN_US = 170_000;
 const LETTER_OUT_US = 100_000;
@@ -241,6 +244,96 @@ function drawGlyph(ctx: CanvasRenderingContext2D, ch: string, look: PopLine["loo
   ctx.fillText(ch, 0, 0);
 }
 
+/** Letters that stay in their place and only fade, for film titles, subtitles and cut-out titles */
+function drawStill(ctx: CanvasRenderingContext2D, line: PopLine, size: number, font: string, sec: number, left: number, s: number): void {
+  const ice = line.look === "ice";
+  const chars = [...line.text];
+  ctx.font = font;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const advances = chars.map((ch) => ctx.measureText(ch).width * (ice ? 1.04 : 1.07));
+  const letters = chars.flatMap((ch, i) => (ch === " " ? [] : [i]));
+  const turn = ice ? [...letters].sort((a, b) => hash(a * 5 + 2.3) - hash(b * 5 + 2.3)) : letters;
+  const step = line.stagger ?? 0.045;
+  const outStep = ice ? 0 : Math.min(step, 0.02);
+  const leaving = letters.length * outStep + 0.14;
+  let x = -advances.reduce((a, b) => a + b, 0) / 2;
+  chars.forEach((ch, i) => {
+    const center = x + advances[i] / 2;
+    x += advances[i];
+    if (ch === " ") return;
+    const order = turn.indexOf(i);
+    const p = clamp01((sec - order * step) / 0.13);
+    const show = p * p * (3 - 2 * p) * (1 - clamp01((leaving - left - order * outStep) / 0.14));
+    if (show <= 0) return;
+    const code = line.colors?.[i] ?? (ice ? "s" : "w");
+    ctx.save();
+    ctx.translate(center, (line.rise?.[i] ?? 0) * size);
+    ctx.globalAlpha *= show;
+    if (p < 0.9) ctx.filter = `blur(${((1 - p) * 0.09 * size).toFixed(1)}px)`;
+    if (ice) {
+      // Every letter is cut out by hand: its top and bottom edges step up and down
+      const half = advances[i];
+      const top = new Path2D();
+      const n = 5;
+      const bite = (k: number) => (hash(i * 13 + k) - 0.35) * 0.05 * size;
+      ctx.shadowColor = code === "w" ? "rgba(120, 240, 255, 0.95)" : "rgba(0, 190, 255, 0.95)";
+      for (let k = 0; k <= n; k++) {
+        const px = -half + (2 * half * k) / n;
+        top.lineTo(px, -size * 0.6 + size * 0.235 + bite(k));
+        if (k < n) top.lineTo(px + (2 * half) / n, -size * 0.6 + size * 0.235 + bite(k) * 0.6);
+      }
+      for (let k = n; k >= 0; k--) top.lineTo(-half + (2 * half * k) / n, size * 0.6 - size * 0.2 - bite(k + 20));
+      top.closePath();
+      const face = ctx.createLinearGradient(0, -size * 0.38, 0, size * 0.42);
+      face.addColorStop(0, code === "w" ? "#ffffff" : "#48e8fb");
+      face.addColorStop(0.5, code === "w" ? "#d2f8fd" : "#1fcdf0");
+      face.addColorStop(1, code === "w" ? "#5fcfe6" : "#109fd0");
+      ctx.fillStyle = face;
+      for (const blur of [0.34, 0.12]) {
+        ctx.shadowBlur = size * blur;
+        ctx.globalAlpha = show * 0.42;
+        ctx.fillText(ch, 0, 0);
+      }
+      ctx.globalAlpha = show;
+      ctx.shadowBlur = 0;
+      ctx.clip(top);
+      ctx.fillText(ch, 0, 0);
+      ctx.restore();
+      return;
+    }
+    const big = size > 44 * s;
+    const fill = COLORS[code] ?? COLORS.w;
+    if (code !== "w" || !big) {
+      ctx.shadowColor = GLOWS[code] ?? GLOWS.w;
+      ctx.shadowBlur = size * (big ? 0.5 : 0.7);
+      ctx.fillStyle = fill;
+      ctx.globalAlpha = show * (big ? 0.9 : 0.6);
+      ctx.fillText(ch, 0, 0);
+      if (big) ctx.fillText(ch, 0, 0);
+      ctx.globalAlpha = show;
+    }
+    ctx.shadowBlur = 0;
+    if (big) {
+      ctx.fillStyle = "rgba(14, 22, 26, 0.55)";
+      for (let d = 3; d > 0; d--) ctx.fillText(ch, d * size * 0.012, d * size * 0.016);
+      const face = ctx.createLinearGradient(0, -size * 0.38, size * 0.1, size * 0.36);
+      face.addColorStop(0, code === "w" ? "#ffffff" : fill);
+      face.addColorStop(0.55, code === "w" ? "#f2f5f5" : fill);
+      face.addColorStop(1, code === "w" ? "#a9b3b5" : "#a80a04");
+      ctx.fillStyle = face;
+    } else ctx.fillStyle = code === "w" ? "#f1f1ef" : fill;
+    ctx.fillText(ch, 0, 0);
+    if (big && code !== "w") {
+      // The coloured word carries the title, so it is heavier
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.lineWidth = size * 0.022;
+      ctx.strokeText(ch, 0, 0);
+    }
+    ctx.restore();
+  });
+}
+
 export function drawPopLetters(
   ctx: CanvasRenderingContext2D,
   clip: KineticCaptionClip,
@@ -270,12 +363,12 @@ export function drawPopLetters(
     });
     const own = line.font ?? clip.font;
     const font = (px: number) =>
-      own ? `800 ${px.toFixed(1)}px "${own.replace(/["\\]/g, "")}", ${family}`
+      own ? `${line.look === "cinema" ? 500 : 800} ${px.toFixed(1)}px "${own.replace(/["\\]/g, "")}", ${family}`
       : line.look === "tube" ? `600 ${px.toFixed(1)}px 'Cormorant Garamond', Georgia, serif` : `800 ${px.toFixed(1)}px ${family}`;
     const cx = ((line.x + (line.drift?.[0] ?? 0) * travel) / 100) * width;
     const cy = ((line.y + (line.drift?.[1] ?? 0) * travel) / 100) * height;
 
-    if (line.look === "metal3d") {
+    if (line.look === "metal3d" || line.look === "emblem3d") {
       drawTitle3D(ctx, {
         line, font, size: line.size * s, x: cx, y: cy,
         age: lineUs / 1e6, left: leftUs / 1e6, life: clip.durationUs / 1e6 - line.at,
@@ -287,6 +380,12 @@ export function drawPopLetters(
     ctx.translate(cx, cy);
     ctx.rotate(((line.tilt ?? 0) * Math.PI) / 180);
     ctx.textBaseline = "middle";
+
+    if (line.look === "cinema" || line.look === "ice") {
+      drawStill(ctx, line, base, font(base), lineUs / 1e6, leftUs / 1e6, s);
+      ctx.restore();
+      return;
+    }
 
     if (line.look === "wire") {
       ctx.globalAlpha = clamp01(leftUs / LETTER_OUT_US);

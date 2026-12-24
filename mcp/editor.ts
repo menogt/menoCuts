@@ -33,6 +33,8 @@ export interface SavedProject {
   files: Record<string, string>;
   /** Font name -> file on this computer */
   fonts?: Record<string, string>;
+  /** Colour table id -> .cube file on this computer */
+  luts?: Record<string, string>;
 }
 
 async function answers(url: string): Promise<boolean> {
@@ -44,6 +46,7 @@ export class Editor {
   private page: Page | null = null;
   private files = new Map<string, string>();
   private fontFiles = new Map<string, string>();
+  private lutFiles = new Map<string, string>();
   /** Kept so a closed window does not lose the edit */
   private last: SavedProject | null = null;
   url = "";
@@ -77,7 +80,7 @@ export class Editor {
       );
     }
     this.page = page;
-    if (this.last && (Object.keys(this.last.files).length || this.fontFiles.size)) {
+    if (this.last && (Object.keys(this.last.files).length || this.fontFiles.size || this.lutFiles.size)) {
       const saved = this.last;
       this.last = null;
       await this.restore(saved);
@@ -99,7 +102,7 @@ export class Editor {
       // Thumbnails are big and of no use here
       return { ...d, materials: { ...d.materials, videos: d.materials.videos.map((m) => ({ ...m, thumbnailUrl: undefined })) } };
     });
-    this.last = { format: "menocuts-agent-project", version: 1, draft, files: Object.fromEntries(this.files), fonts: Object.fromEntries(this.fontFiles) };
+    this.last = { format: "menocuts-agent-project", version: 1, draft, files: Object.fromEntries(this.files), fonts: Object.fromEntries(this.fontFiles), luts: Object.fromEntries(this.lutFiles) };
     return draft;
   }
 
@@ -135,19 +138,36 @@ export class Editor {
     return id;
   }
 
-  /** Returns the name to use for the font */
-  async importFont(file: string): Promise<string> {
+  private async addOne(file: string, kind: "addFont" | "addLut"): Promise<string> {
     const page = await this.open();
     const input = await page.evaluateHandle(() => Object.assign(document.createElement("input"), { type: "file" }));
     await input.asElement()!.setInputFiles(file);
     const result = await page.evaluate(
-      (el) => (window as unknown as PageWindow).menoCutsAgent.addFont((el as HTMLInputElement).files![0]).then((name) => ({ name, error: "" }), (e: Error) => ({ name: "", error: e.message })),
-      input
+      ([el, add]) => (window as unknown as PageWindow).menoCutsAgent[add]((el as HTMLInputElement).files![0]).then((name) => ({ name, error: "" }), (e: Error) => ({ name: "", error: e.message })),
+      [input, kind] as const
     );
     await input.dispose();
     if (!result.name) throw new EditError(result.error);
-    this.fontFiles.set(result.name, file);
     return result.name;
+  }
+
+  /** Returns the name to use for the font */
+  async importFont(file: string): Promise<string> {
+    const name = await this.addOne(file, "addFont");
+    this.fontFiles.set(name, file);
+    return name;
+  }
+
+  /** Returns the id to use for the colour table */
+  async importLut(file: string): Promise<string> {
+    const id = await this.addOne(file, "addLut");
+    this.lutFiles.set(id, file);
+    return id;
+  }
+
+  async luts(): Promise<string[]> {
+    const page = await this.open();
+    return page.evaluate(() => (window as unknown as PageWindow).menoCutsAgent.luts());
   }
 
   async fonts(): Promise<string[]> {
@@ -280,10 +300,16 @@ export class Editor {
       signal.progress = (await status.textContent({ timeout: 500 }).catch(() => null)) ?? signal.progress;
       await page.waitForTimeout(700);
     }
-    if (!(await link.isVisible())) throw new EditError(`Export failed: ${await failed.first().textContent()}`);
+    // The dialog has to go after a failure too, or it covers the button for the next export
+    const close = () => page.getByRole("button", { name: "Close", exact: true }).last().click({ timeout: 5_000 }).catch(() => {});
+    if (!(await link.isVisible())) {
+      const reason = await failed.first().textContent();
+      await close();
+      throw new EditError(`Export failed: ${reason}`);
+    }
     const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
     await download.saveAs(file);
-    await page.getByRole("button", { name: "Close", exact: true }).last().click().catch(() => {});
+    await close();
   }
 
   async save(): Promise<SavedProject> {
@@ -303,6 +329,10 @@ export class Editor {
     for (const file of Object.values(saved.fonts ?? {})) {
       if (!existsSync(file)) notes.push(`Missing font, its titles use the standard one: ${file}`);
       else await this.importFont(file);
+    }
+    for (const file of Object.values(saved.luts ?? {})) {
+      if (!existsSync(file)) notes.push(`Missing colour table, its clips keep their own colour: ${file}`);
+      else await this.importLut(file);
     }
     await this.change((now) => {
       const lost = saved.draft.videoSegments.filter((s) => s.mask?.matteMaterialId && !ids.has(s.mask.matteMaterialId)).map((s) => s.id);

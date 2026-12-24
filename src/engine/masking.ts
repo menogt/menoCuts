@@ -485,15 +485,17 @@ export function compositeMaskedSubject(
     actx.restore();
 
     const s = h / 720;
-    const gain = Math.min(1, mask.rimGlow);
+    // Above 1 the halo is laid on again, up to a burning outline
+    const layers = [];
+    for (let left = Math.min(3, mask.rimGlow); left > 0.02; left -= 1) layers.push(Math.min(1, left));
     targetCtx.save();
     targetCtx.globalCompositeOperation = "screen";
-    for (const [radius, alpha] of [
-      [18, 0.85],
-      [5, 0.8],
-    ]) {
+    for (const [radius, alpha] of layers.flatMap((gain) => [
+      [18, 0.85 * gain],
+      [5, 0.8 * gain],
+    ])) {
       targetCtx.filter = `blur(${(radius * s).toFixed(2)}px)`;
-      targetCtx.globalAlpha = tr.opacity * gain * alpha;
+      targetCtx.globalAlpha = tr.opacity * alpha;
       targetCtx.drawImage(alphaCanvas, 0, 0);
     }
     targetCtx.restore();

@@ -30,16 +30,19 @@ uniform vec3 u_pos;      // letter position in the scene, px
 uniform mat3 u_rot;      // letter -> scene
 uniform vec3 u_tint;
 uniform float u_glint;
+uniform float u_bevel;
+uniform bool u_emblem;   // flat coloured faces with a bright rim instead of metal
+uniform vec3 u_face;
+uniform vec3 u_rim;
 out vec4 fragColor;
 
 const float HALF_DEPTH = 0.125;
-const float BEVEL = 0.052;
 
 float shape(vec3 p) {
   vec2 uv = p.xy / ${GLYPH_SPAN.toFixed(6)} + 0.5;
   float flat2d = textureLod(u_sdf, clamp(uv, 0.002, 0.998), 0.0).r - 0.024;
   float z = abs(p.z);
-  float chamfer = (flat2d + z - (HALF_DEPTH - BEVEL)) * 0.70711;
+  float chamfer = (flat2d + z - (HALF_DEPTH - u_bevel)) * 0.70711;
   return max(max(flat2d, z - HALF_DEPTH), chamfer);
 }
 
@@ -96,6 +99,17 @@ void main() {
   float face = smoothstep(0.93, 0.99, abs(n.z));
   float wall = 1.0 - smoothstep(0.05, 0.3, abs(n.z));
 
+  float depth = u_camera - (u_rot * p * u_em + u_pos).z;
+  gl_FragDepth = clamp(depth / (u_camera * 3.0), 0.0, 1.0);
+  if (u_emblem) {
+    float up = max(0.0, dot(wn, normalize(vec3(-0.3, 0.8, 0.5))));
+    float shine = smoothstep(0.22, 0.0, abs(p.x * 0.8 + p.y * 0.6 - u_glint));
+    vec3 flatFace = u_face * (0.86 + 0.3 * (p.y + 0.35)) + u_rim * shine * 0.1;
+    vec3 edge = u_rim * (0.72 + 0.5 * up);
+    fragColor = vec4(clamp(mix(mix(edge, u_face * 0.3, wall), flatFace, face), 0.0, 1.0), 1.0);
+    return;
+  }
+
   vec3 light = studio(mirror);
   // Faces are smoked glass, bevels bright chrome, side walls darker steel
   float sweep = smoothstep(0.16, 0.0, abs(p.x * 0.8 + p.y * 0.6 - u_glint));
@@ -108,9 +122,6 @@ void main() {
   vec3 col = mix(mix(chrome, steel, wall), glass, face);
   col = 1.0 - exp(-col * 1.55);
   fragColor = vec4(col, 1.0);
-
-  float depth = u_camera - (u_rot * p * u_em + u_pos).z;
-  gl_FragDepth = clamp(depth / (u_camera * 3.0), 0.0, 1.0);
 }`;
 
 type Mat3 = [number, number, number, number, number, number, number, number, number];
@@ -274,7 +285,7 @@ const hash = (n: number) => {
 };
 const clamp01 = (t: number) => Math.max(0, Math.min(1, t));
 const TINTS: Record<string, [number, number, number]> = {
-  w: [0.24, 0.86, 0.95], g: [0.1, 0.95, 0.6], t: [0.24, 0.95, 0.86], p: [0.95, 0.4, 1], b: [0.2, 0.42, 1], s: [0.45, 0.75, 1],
+  w: [0.24, 0.86, 0.95], g: [0.1, 0.95, 0.6], t: [0.24, 0.95, 0.86], p: [0.95, 0.4, 1], b: [0.2, 0.42, 1], s: [0.45, 0.75, 1], r: [1, 0.2, 0.12],
 };
 
 export interface Title3D {
@@ -311,11 +322,47 @@ function pose(t: Title3D, age: number, left: number, i: number, count: number) {
   return { group, zoom, letter: turn(pitch, yaw, roll), show: clamp01(own * 9) * (1 - leave), lift: (hash(i * 7 + 3) - 0.5) * 0.12 * (t.line.wobble ?? 0.5) };
 }
 
+/** Gold letters fall in one by one, stand on a shallow arc and drift with the camera */
+function emblemPose(t: Title3D, age: number, i: number, count: number) {
+  const swing = t.line.swing ?? 1;
+  const landed = 1 - (1 - clamp01(age / 0.5)) ** 3;
+  const u = clamp01(age / Math.max(0.01, t.life));
+  const own = clamp01((age + 0.06 - (i % 3) * (t.line.stagger ?? 0.02)) / 0.52);
+  const settle = (1 - own) ** 3;
+  const from = i % 4 === 2 ? -1.3 : 1.5 + hash(i + 2) * 0.9;
+  const place = count > 1 ? i / (count - 1) - 0.5 : 0;
+  const group = turn((-5 + 4 * u) * swing, (9 - 16 * u) * swing, -(t.line.tilt ?? 0));
+  const roll = -place * 17 + (hash(i * 3 + 1) - 0.5) * 9 * (t.line.wobble ?? 0.5);
+  const letter = turn((hash(i + 9) - 0.5) * 60 * settle, Math.sin(age * 1.7 + i * 2.1) * 9 * swing + (hash(i) - 0.5) * 70 * settle, roll + (hash(i + 4) - 0.5) * 40 * settle);
+  return {
+    group, letter, show: 1,
+    zoom: (1 + 0.35 * (1 - landed)) * (1 + ((t.line.grow ?? 1.06) - 1) * u),
+    lift: from * settle - place * place * 0.55 + (hash(i * 7 + 3) - 0.5) * 0.1 * (t.line.wobble ?? 0.5),
+    side: (hash(i * 11 + 5) - 0.5) * 1.6 * settle,
+  };
+}
+
+/** Light wanders off every letter but one, which ends up fully lit */
+function emblemLight(age: number, life: number, i: number, count: number): number {
+  const start = [0.96, 0.72, 0.9, 0.62, 0.3][i % 5];
+  const u = clamp01(age / Math.max(0.01, life));
+  const ease = (x: number) => x * x * (3 - 2 * x);
+  if (i === Math.floor(count * 0.3)) return start + (1 - start) * ease(clamp01(u * 1.5));
+  return start + (0.1 + 0.32 * hash(i * 2 + count) - start) * ease(clamp01((u - 0.16) / 0.55));
+}
+const RAMP: Array<[number, number, number, number]> = [[0, 0.05, 0.01, 0.01], [0.25, 0.32, 0.04, 0.03], [0.5, 0.6, 0.38, 0.22], [0.75, 0.93, 0.76, 0.57], [1, 1, 0.93, 0.93]];
+function ramp(level: number): [number, number, number] {
+  const k = Math.min(RAMP.length - 2, Math.floor(clamp01(level) * (RAMP.length - 1)));
+  const f = clamp01((clamp01(level) - RAMP[k][0]) / (RAMP[k + 1][0] - RAMP[k][0]));
+  return [1, 2, 3].map((c) => RAMP[k][c] + (RAMP[k + 1][c] - RAMP[k][c]) * f) as [number, number, number];
+}
+
 export function drawTitle3D(ctx: CanvasRenderingContext2D, t: Title3D): void {
   const r = getRenderer();
   if (!r) return;
   const { gl, canvas, sum } = r;
   const chars = [...t.line.text];
+  const emblem = t.line.look === "emblem3d";
   ctx.save();
   ctx.font = t.font(t.size);
   const widths = chars.map((ch) => ctx.measureText(ch).width * 1.06);
@@ -341,6 +388,8 @@ export function drawTitle3D(ctx: CanvasRenderingContext2D, t: Title3D): void {
   const camera = Math.max(t.size * 5, total * 1.7) * ss;
   gl.uniform1f(r.uniform("u_camera"), camera);
   gl.uniform1f(r.uniform("u_em"), t.size * ss);
+  gl.uniform1f(r.uniform("u_bevel"), emblem ? 0.026 : 0.052);
+  gl.uniform1i(r.uniform("u_emblem"), emblem ? 1 : 0);
 
   // Motion blur: average a few moments inside the frame while the letters move fast
   const moving = t.age < 0.42 || t.left < 0.2;
@@ -356,10 +405,10 @@ export function drawTitle3D(ctx: CanvasRenderingContext2D, t: Title3D): void {
       const center = x + widths[i] / 2;
       x += widths[i];
       if (ch === " ") return;
-      const at = pose(t, age, t.left + shift, i, chars.length);
+      const at = emblem ? emblemPose(t, age, i, chars.length) : { ...pose(t, age, t.left + shift, i, chars.length), side: 0 };
       if (at.show <= 0) return;
       const m = multiply(at.group, at.letter);
-      const flat = [center * ss * at.zoom, at.lift * t.size * ss, 0];
+      const flat = [(center + at.side * t.size) * ss * at.zoom, at.lift * t.size * ss, 0];
       const pos = [0, 1, 2].map((row) => at.group[row * 3] * flat[0] + at.group[row * 3 + 1] * flat[1] + at.group[row * 3 + 2] * flat[2]);
       // Letters grow in and shrink out, since a solid cannot be see-through
       const em = t.size * ss * at.zoom * (0.45 + 0.55 * at.show);
@@ -372,6 +421,11 @@ export function drawTitle3D(ctx: CanvasRenderingContext2D, t: Title3D): void {
       gl.uniform3f(r.uniform("u_pos"), pos[0], pos[1], pos[2]);
       gl.uniformMatrix3fv(r.uniform("u_rot"), true, m);
       gl.uniform3fv(r.uniform("u_tint"), TINTS[t.line.colors?.[i] ?? "w"] ?? TINTS.w);
+      if (emblem) {
+        const level = emblemLight(age, t.life, i, chars.length);
+        gl.uniform3fv(r.uniform("u_face"), ramp(level));
+        gl.uniform3fv(r.uniform("u_rim"), ramp(0.42 + level * 0.6).map((c, k) => c * [1.12, 1, 0.86][k]));
+      }
       gl.uniform1f(r.uniform("u_glint"), ((age * 1.5 - i * 0.12) % 1.6) * 1.6 - 0.9);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     });
@@ -382,7 +436,17 @@ export function drawTitle3D(ctx: CanvasRenderingContext2D, t: Title3D): void {
 
   ctx.save();
   ctx.imageSmoothingQuality = "high";
-  ctx.shadowColor = "rgba(90, 225, 245, 0.55)";
+  ctx.shadowColor = emblem ? "rgba(255, 128, 48, 0.7)" : "rgba(90, 225, 245, 0.55)";
+  if (emblem) {
+    // Lands out of focus, and rushes past the camera at the end
+    const leave = clamp01(1 - t.left / 0.1) ** 2;
+    const soft = (1 - clamp01(t.age / 0.24)) ** 2 * 0.16 + leave * 0.12;
+    if (soft > 0.004) ctx.filter = `blur(${(soft * t.size).toFixed(1)}px)`;
+    ctx.translate(t.x, t.y);
+    ctx.scale(1 + 1.9 * leave, 1 + 1.9 * leave);
+    ctx.translate(-t.x, -t.y);
+    ctx.globalAlpha *= 1 - leave ** 2;
+  }
   ctx.shadowBlur = t.size * 0.14;
   ctx.drawImage(sum, t.x - spanW / 2, t.y - spanH / 2, spanW, spanH);
   ctx.restore();

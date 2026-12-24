@@ -1,6 +1,7 @@
 "use client";
 
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
+import { parseCubeLut } from "@/engine/colorMath";
 import { addedFonts, addFont } from "@/engine/fonts";
 import { US_PER_SEC, type DraftDocument } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
@@ -23,6 +24,9 @@ export interface AgentBridge {
   /** Adds a font file to this browser and returns the name to use for it */
   addFont: (file: File) => Promise<string>;
   fonts: () => string[];
+  /** Adds a .cube colour table for this session and returns the id to use for it */
+  addLut: (file: File) => Promise<string>;
+  luts: () => string[];
   makeCutout: (segmentId: string) => Promise<string>;
   hasGeneratedMatte: (id: string) => boolean;
 }
@@ -67,6 +71,13 @@ const bridge: AgentBridge = {
 
   addFont,
   fonts: addedFonts,
+
+  addLut: async (file) => {
+    const lut = parseCubeLut(file.name, await file.text());
+    useEditorStore.getState().registerLut(lut);
+    return lut.id;
+  },
+  luts: () => useEditorStore.getState().luts.map((l) => l.id),
 
   makeCutout: async (segmentId) => {
     const { draft } = useEditorStore.getState();

@@ -137,7 +137,7 @@ export function MusicSyncPanel() {
   const setCurrentTimeUs = useEditorStore((s) => s.setCurrentTimeUs);
 
   return (
-    <section aria-label="Sync to music" className="p-2.5 rounded bg-void border border-hairline space-y-2.5">
+    <section aria-label="Sync to music" className="p-2.5 rounded bg-field border border-hairline space-y-2.5">
       <h3 className="text-xs font-semibold text-ink">Sync to music</h3>
       <Choice label="Cuts" options={CUT_MODES} labels={CUT_LABELS} value={options.cuts} onChange={(cuts) => setOptions({ cuts })} />
       <label className="flex items-center justify-between gap-2 text-xs text-muted">

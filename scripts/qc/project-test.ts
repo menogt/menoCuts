@@ -159,7 +159,7 @@ const count = (page: Page, shelf: string) =>
   );
 const openMenu = async (page: Page) => {
   const menu = page.getByRole("dialog", { name: "Projects" });
-  if (!(await menu.isVisible())) await page.locator('header button[aria-haspopup="dialog"]').click();
+  if (!(await menu.isVisible())) await page.locator('header button[aria-haspopup="dialog"]').first().click();
   await menu.waitFor();
   return menu;
 };

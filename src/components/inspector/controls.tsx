@@ -29,13 +29,13 @@ export function undoable(edit: () => void): void {
 
 export const chipClass = (active: boolean) =>
   `py-1.5 px-2 rounded border text-xs ${
-    active ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-void text-muted hover:text-ink"
+    active ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-field text-muted hover:text-ink"
   }`;
 
 export const buttonClass =
-  "py-1.5 px-2 rounded border border-hairline bg-void text-[11px] text-ink hover:border-red-brand disabled:opacity-40 disabled:hover:border-hairline";
+  "py-1.5 px-2 rounded border border-hairline bg-field text-[11px] text-ink hover:border-red-brand disabled:opacity-40 disabled:hover:border-hairline";
 
-export const fieldClass = "w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink";
+export const fieldClass = "w-full px-2.5 py-1.5 rounded bg-field border border-hairline text-xs text-ink";
 
 export function SliderRow({
   id,
@@ -158,7 +158,7 @@ export function XYPicker({
         onPointerMove={(e) => {
           if (e.currentTarget.hasPointerCapture(e.pointerId)) place(e);
         }}
-        className="relative mx-auto rounded border border-hairline bg-void bg-cover bg-center overflow-hidden cursor-crosshair touch-none select-none"
+        className="relative mx-auto rounded border border-hairline bg-field bg-cover bg-center overflow-hidden cursor-crosshair touch-none select-none"
         style={{
           aspectRatio: `${aw} / ${ah}`,
           width: `min(100%, ${(180 * aw) / ah}px)`,

@@ -21,7 +21,7 @@ export function FontControls() {
     }
   };
   return (
-    <div className="space-y-1.5 p-2 rounded bg-void border border-hairline">
+    <div className="space-y-1.5 p-2 rounded bg-field border border-hairline">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-ink">My fonts</p>
         <label className="px-2.5 py-1 rounded border border-hairline text-[11px] text-ink hover:border-red-brand cursor-pointer focus-within:border-red-brand">
@@ -49,7 +49,7 @@ export function FontPicker({ value, onChange }: { value?: string; onChange: (fon
   return (
     <div className="space-y-1.5">
       <label htmlFor="sel-cap-font" className="text-xs text-muted">Font</label>
-      <select id="sel-cap-font" value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink">
+      <select id="sel-cap-font" value={value ?? ""} onChange={(e) => onChange(e.target.value || undefined)} className="w-full px-2.5 py-1.5 rounded bg-field border border-hairline text-xs text-ink">
         <option value="">Standard</option>
         {[...new Set([...(value ? [value] : []), ...fonts])].map((f) => (
           <option key={f} value={f}>{f}</option>

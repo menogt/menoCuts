@@ -1,17 +1,35 @@
 @import "tailwindcss";
 
 :root {
-  --bg-void: #07080c;
-  --bg-surface: #0e1118;
-  --bg-elevated: #181d28;
+  --bg-void: #06070a;
+  --bg-rail: #090b0f;
+  --bg-bar: #0f1117;
+  --bg-surface: #11141b;
+  --bg-field: #181c26;
+  --bg-elevated: #212635;
   --brand-slate: #373e51;
-  --brand-red: #fe1f20;
-  --brand-red-cta: #d91618;
-  --brand-red-text: #ff5c5d;
+  --brand-red: #ef4444;
+  --brand-red-cta: #dc2626;
+  --brand-red-text: #ff6b6b;
   --ink-primary: #f5f6f8;
-  --ink-muted: #b0b7c6;
-  --border-hairline: rgba(176, 183, 198, 0.16);
+  --ink-muted: #a3abbc;
+  --border-hairline: rgba(176, 183, 198, 0.13);
   --border-strong: rgba(176, 183, 198, 0.34);
+}
+
+/* Every kind of timeline track has its own colour: the fill of its clips and their edge */
+@theme {
+  --radius: 0.4375rem;
+  --color-caption: #35200d;
+  --color-caption-edge: #c2621a;
+  --color-sticker: #371329;
+  --color-sticker-edge: #c2407f;
+  --color-overlay: #27144b;
+  --color-overlay-edge: #7c4ddb;
+  --color-fx: #0b3031;
+  --color-fx-edge: #159489;
+  --color-sound: #0f2038;
+  --color-sound-edge: #3b7ddd;
 }
 
 @theme inline {
@@ -21,7 +39,10 @@
   --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 
   --color-void: var(--bg-void);
+  --color-rail: var(--bg-rail);
+  --color-bar: var(--bg-bar);
   --color-surface: var(--bg-surface);
+  --color-field: var(--bg-field);
   --color-elevated: var(--bg-elevated);
   --color-slate-brand: var(--brand-slate);
   --color-red-brand: var(--brand-red);
@@ -102,7 +123,7 @@
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(217, 22, 24, 0.85);
+    background: rgba(120, 130, 155, 0.9);
   }
 }
 
@@ -145,7 +166,7 @@
   appearance: none;
   width: 13px;
   height: 13px;
-  border-radius: 2px;
+  border-radius: 50%;
   background: var(--ink-primary);
   border: 1.5px solid var(--bg-void);
 }

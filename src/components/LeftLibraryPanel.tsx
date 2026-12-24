@@ -19,6 +19,7 @@ import { BeatCorrection } from "./inspector/BeatCorrection";
 import { BeatDipPanel } from "./inspector/BeatDipControls";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
 import { mayLeave, takeProjectFile } from "./projectStore";
+import { Icon } from "./icons";
 import { mediaRuntime } from "./mediaRuntime";
 import { MusicSyncPanel } from "./MusicSyncPanel";
 
@@ -50,7 +51,7 @@ const CAPTION_STYLES: Array<{ id: CaptionStylePreset; label: string; desc: strin
 const EFFECT_CATS = ["All", "AMV", "Trending", "Retro", "Lens", "Nightclub", "Glitch", "Distortion"] as const;
 
 function TabIcon({ id }: { id: LeftTabId }) {
-  const cls = "w-3.5 h-3.5 shrink-0";
+  const cls = "w-[18px] h-[18px] shrink-0";
   switch (id) {
     case "media":
       return (
@@ -103,7 +104,13 @@ function TabIcon({ id }: { id: LeftTabId }) {
   }
 }
 
+const clipLength = (us: number) => {
+  const sec = Math.max(1, Math.round(us / US_PER_SEC));
+  return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+};
+
 export function LeftLibraryPanel() {
+  const [mediaSearch, setMediaSearch] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -148,7 +155,7 @@ export function LeftLibraryPanel() {
     { id: "text", label: "Text" },
     { id: "stickers", label: "Stickers" },
     { id: "effects", label: "Effects" },
-    { id: "transitions", label: "Trans." },
+    { id: "transitions", label: "Transitions" },
     { id: "filters", label: "Filters" },
   ];
 
@@ -258,19 +265,20 @@ export function LeftLibraryPanel() {
     return catOk && qOk;
   });
 
+  const foundVideos = draft.materials.videos.filter((v) => v.name.toLowerCase().includes(mediaSearch.trim().toLowerCase()));
+
   const lutCats = ["All", ...Array.from(new Set(luts.map((l) => l.category)))];
   const filteredLuts = luts.filter((l) => filterCat === "All" || l.category === filterCat);
 
   return (
     <aside
-      aria-label="CapCut-Style Media, Audio, Text, Stickers, Effects, Transitions, and Filters"
-      className="flex flex-col bg-surface border-r border-hairline w-full lg:w-[360px] shrink-0 min-h-0"
+      aria-label="Media and effects"
+      className="flex flex-col lg:flex-row bg-surface border-r border-hairline w-full shrink-0 min-h-0"
     >
-      {/* 7-Tab CapCut Icon+Label Strip */}
       <div
         role="tablist"
         aria-label="Asset categories"
-        className="grid grid-cols-7 border-b border-hairline bg-void px-0.5"
+        className="grid grid-cols-7 lg:flex lg:flex-col lg:w-[74px] shrink-0 lg:gap-1 lg:overflow-y-auto lg:border-r border-b lg:border-b-0 border-hairline bg-rail p-1.5"
       >
         {tabs.map((tab) => {
           const active = leftTab === tab.id;
@@ -281,10 +289,8 @@ export function LeftLibraryPanel() {
               type="button"
               aria-selected={active}
               onClick={() => setLeftTab(tab.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[9.5px] font-medium transition-colors border-b-2 ${
-                active
-                  ? "border-red-brand text-ink bg-surface"
-                  : "border-transparent text-muted hover:text-ink"
+              className={`flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[10px] font-medium transition-colors ${
+                active ? "bg-elevated text-ink" : "text-muted hover:text-ink hover:bg-field"
               }`}
             >
               <TabIcon id={tab.id} />
@@ -294,6 +300,7 @@ export function LeftLibraryPanel() {
         })}
       </div>
 
+      <div className="flex flex-col flex-1 lg:flex-none lg:w-[290px] min-w-0 min-h-0">
       {busyMsg && (
         <div role="status" className="px-3 py-2 bg-elevated border-b border-hairline text-xs text-ink">
           {busyMsg}
@@ -308,27 +315,33 @@ export function LeftLibraryPanel() {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      <div
+        className={`flex-1 overflow-y-auto p-3 space-y-3 ${dragOver ? "bg-elevated ring-2 ring-inset ring-red-brand" : ""}`}
+        onDragOver={(e) => {
+          if (leftTab !== "media" || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => leftTab === "media" && onDrop(e)}
+      >
         {leftTab === "media" && (
           <>
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={onDrop}
-              className={`rounded border border-dashed p-4 text-center transition-colors ${
-                dragOver ? "border-red-brand bg-elevated" : "border-hairline bg-void hover:border-muted/60"
-              }`}
-            >
-              <label className="flex flex-col items-center justify-center gap-2 cursor-pointer">
-                <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand transition-colors">
-                  + Import
-                </span>
-                <span className="text-xs text-muted leading-snug">
-                  Drag and drop videos, photos, and audio files here
-                </span>
+            <div className="flex gap-2">
+              <label className="relative flex-1 min-w-0">
+                <span className="sr-only">Search clips</span>
+                <Icon name="search" className="absolute left-2.5 top-2 w-4 h-4 text-muted pointer-events-none" />
+                <input
+                  type="search"
+                  value={mediaSearch}
+                  onChange={(e) => setMediaSearch(e.target.value)}
+                  placeholder="Search clips..."
+                  className="w-full h-8 pl-8 pr-2 rounded border border-hairline bg-field text-xs text-ink placeholder:text-muted"
+                />
+              </label>
+              <label className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded border border-hairline bg-elevated text-xs font-semibold text-ink hover:border-muted/60 focus-within:outline-2 focus-within:outline-red-text">
+                <Icon name="plus" className="w-3.5 h-3.5" />
+                Import
                 <input
                   type="file"
                   multiple
@@ -343,36 +356,41 @@ export function LeftLibraryPanel() {
             </div>
 
             {draft.materials.videos.length === 0 ? (
-              <div className="pt-2 space-y-2.5">
-                <p className="text-[11px] text-center text-muted">
-                  No media yet? Start with sample footage
-                </p>
+              <>
+                <div className="rounded-lg border border-dashed border-muted/30 px-4 py-10 text-center space-y-1.5">
+                  <p className="text-sm font-semibold text-ink">Drop your clips here</p>
+                  <p className="text-xs text-muted leading-relaxed">Videos, photos and a song. They stay on this computer.</p>
+                </div>
                 <button
                   type="button"
                   onClick={() => mayLeave() && triggerLoadDemoProject()}
-                  className="w-full p-3 rounded border border-hairline bg-void hover:border-muted/70 hover:bg-elevated text-left transition-colors space-y-1"
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded border border-hairline bg-field hover:bg-elevated text-left"
                 >
-                  <p className="text-xs font-semibold text-ink">Load Demo Project</p>
-                  <p className="text-[11px] text-muted">
-                    3 animated cinema clips + 124 BPM beat track + kinetic captions
-                  </p>
+                  <span>
+                    <span className="block text-xs font-medium text-ink">Load Demo Project</span>
+                    <span className="block text-[11px] text-muted">Three clips, a beat and captions to play with</span>
+                  </span>
+                  <Icon name="arrow" className="w-3.5 h-3.5 text-muted" />
                 </button>
-              </div>
+              </>
             ) : (
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-[11px] text-muted">
-                  <span className="font-mono uppercase">Imported ({draft.materials.videos.length})</span>
-                  <span className="text-[10px]">+ Main | PIP Overlay | x Del</span>
+                <div className="flex items-center justify-between text-xs">
+                  <h2 className="font-medium text-ink">Project media</h2>
+                  <span className="font-mono text-[11px] text-muted">
+                    {draft.materials.videos.length} clip{draft.materials.videos.length === 1 ? "" : "s"}
+                  </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {draft.materials.videos.map((v) => (
+                {foundVideos.length === 0 && <p className="py-6 text-center text-xs text-muted">No clip has that name.</p>}
+                <div className="grid grid-cols-2 gap-x-2.5 gap-y-3">
+                  {foundVideos.map((v) => (
                     <div
                       key={v.id}
                       draggable
                       onDragStart={(e) => e.dataTransfer.setData("application/x-meno-material", v.id)}
-                      className="rounded border border-hairline bg-void overflow-hidden hover:border-muted/70 transition-colors"
+                      className="group min-w-0"
                     >
-                      <div className="relative aspect-video bg-elevated overflow-hidden">
+                      <div className="relative aspect-video rounded overflow-hidden bg-elevated ring-1 ring-hairline group-hover:ring-muted/60">
                         {v.thumbnailUrl ? (
                           <img src={v.thumbnailUrl} alt={v.name} width={240} height={135} className="w-full h-full object-cover" />
                         ) : (
@@ -380,43 +398,41 @@ export function LeftLibraryPanel() {
                             {v.kind.toUpperCase()}
                           </div>
                         )}
-                        <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-void/85 font-mono text-[9px] text-ink">
-                          {(v.durationUs / US_PER_SEC).toFixed(1)}s
+                        <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-sm bg-black/75 font-mono text-[10px] text-white">
+                          {clipLength(v.durationUs)}
                         </span>
-                        <button
-                          type="button"
-                          // Its media stays loaded until the project closes, so undo brings the clips back
-                          onClick={() => removeVideoMaterial(v.id)}
-                          aria-label={`Delete ${v.name}`}
-                          title="Delete from project"
-                          className="absolute top-1 right-1 w-5 h-5 rounded bg-void/90 border border-hairline text-[11px] font-mono text-muted hover:text-red-text hover:border-red-brand flex items-center justify-center"
-                        >
-                          x
-                        </button>
-                        <div className="absolute bottom-1 right-1 flex gap-1">
-                          <button
-                            type="button"
-                            onClick={() => appendVideoToTimeline(v.id, 1)}
-                            aria-label={`Add ${v.name} as V2 PIP overlay`}
-                            title="Add as V2 Overlay (PIP)"
-                            className="px-1.5 h-5 rounded bg-void/90 border border-hairline text-[9px] font-mono text-ink hover:border-red-brand flex items-center justify-center"
-                          >
-                            PIP
-                          </button>
+                        <div className="absolute inset-x-1 top-1 flex gap-1 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 transition-opacity">
                           <button
                             type="button"
                             onClick={() => appendVideoToTimeline(v.id, 0)}
                             aria-label={`Add ${v.name} to main track`}
-                            title="Add to V1 Main Track"
-                            className="w-5 h-5 rounded bg-red-cta text-white text-xs font-bold hover:bg-red-brand flex items-center justify-center"
+                            title="Add to the main track"
+                            className="w-6 h-6 rounded bg-red-cta text-white hover:bg-red-brand flex items-center justify-center"
                           >
-                            +
+                            <Icon name="plus" className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => appendVideoToTimeline(v.id, 1)}
+                            aria-label={`Add ${v.name} as V2 PIP overlay`}
+                            title="Add on top, as an overlay"
+                            className="h-6 px-1.5 rounded bg-black/75 text-[10px] font-medium text-white hover:bg-overlay"
+                          >
+                            Overlay
+                          </button>
+                          <button
+                            type="button"
+                            // Its media stays loaded until the project closes, so undo brings the clips back
+                            onClick={() => removeVideoMaterial(v.id)}
+                            aria-label={`Delete ${v.name}`}
+                            title="Delete from project"
+                            className="ml-auto w-6 h-6 rounded bg-black/75 text-white hover:bg-red-cta flex items-center justify-center"
+                          >
+                            <Icon name="close" className="w-3 h-3" />
                           </button>
                         </div>
                       </div>
-                      <div className="px-2 py-1">
-                        <p className="text-[11px] font-medium text-ink truncate" title={v.name}>{v.name}</p>
-                      </div>
+                      <p className="mt-1 font-mono text-[11px] text-muted truncate" title={v.name}>{v.name}</p>
                     </div>
                   ))}
                 </div>
@@ -436,7 +452,7 @@ export function LeftLibraryPanel() {
                   className={`px-2 py-1 rounded border text-[11px] font-medium transition-colors ${
                     recordingMic
                       ? "border-red-brand bg-red-cta text-white"
-                      : "border-hairline bg-void text-ink hover:border-red-brand"
+                      : "border-hairline bg-field text-ink hover:border-red-brand"
                   }`}
                 >
                   {recordingMic ? "Stop Rec" : "Record Mic"}
@@ -457,7 +473,7 @@ export function LeftLibraryPanel() {
             </div>
 
             {draft.materials.audios.length === 0 ? (
-              <div className="p-3.5 rounded border border-dashed border-hairline bg-void text-center space-y-2">
+              <div className="p-3.5 rounded border border-dashed border-hairline bg-field text-center space-y-2">
                 <p className="text-xs text-muted">
                   Upload MP3/WAV music, record a voiceover, or drop built-in sound effects below.
                 </p>
@@ -480,7 +496,7 @@ export function LeftLibraryPanel() {
                     <div
                       key={aud.id}
                       className={`p-2 rounded border ${
-                        active ? "border-red-brand bg-elevated" : "border-hairline bg-void"
+                        active ? "border-red-brand bg-elevated" : "border-hairline bg-field"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -529,7 +545,7 @@ export function LeftLibraryPanel() {
             )}
 
             {activeAudio && (
-              <div className="p-2.5 rounded bg-void border border-hairline space-y-2">
+              <div className="p-2.5 rounded bg-field border border-hairline space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-muted">Beat Density</span>
                   <div className="flex gap-1">
@@ -576,7 +592,7 @@ export function LeftLibraryPanel() {
                     key={sfx.kind}
                     type="button"
                     onClick={() => handleAddSfx(sfx.kind)}
-                    className="p-2 rounded border border-hairline bg-void hover:border-red-brand text-left transition-colors"
+                    className="p-2 rounded border border-hairline bg-field hover:border-red-brand text-left transition-colors"
                   >
                     <div className="flex items-center justify-between gap-1">
                       <p className="text-[11px] font-semibold text-ink truncate">{sfx.name}</p>
@@ -604,7 +620,7 @@ export function LeftLibraryPanel() {
               {CAPTION_STYLES.map((st) => {
                 const active = draft.captions[0]?.style === st.id;
                 return (
-                  <button key={st.id} type="button" onClick={() => setCaptionsStyle(st.id)} aria-pressed={active} className={`p-2 rounded border text-left ${active ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"}`}>
+                  <button key={st.id} type="button" onClick={() => setCaptionsStyle(st.id)} aria-pressed={active} className={`p-2 rounded border text-left ${active ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>
                     <p className="text-xs font-semibold text-ink">{st.label}</p>
                     <p className="text-[10px] text-muted mt-0.5">{st.desc}</p>
                   </button>
@@ -613,13 +629,13 @@ export function LeftLibraryPanel() {
             </div>
             <FontControls />
             {draft.captions.length === 0 ? (
-              <p className="text-xs text-muted p-3 rounded bg-void border border-hairline">
+              <p className="text-xs text-muted p-3 rounded bg-field border border-hairline">
                 No captions on timeline. Click "+ Add Text" to insert an animated caption at the playhead.
               </p>
             ) : (
               <div className="space-y-2 pt-2 border-t border-hairline">
                 {draft.captions.map((cap, idx) => (
-                  <div key={cap.id} className="p-2 rounded bg-void border border-hairline space-y-1.5">
+                  <div key={cap.id} className="p-2 rounded bg-field border border-hairline space-y-1.5">
                     <div className="flex items-center justify-between text-[10px] font-mono text-muted">
                       <span>Cue #{idx + 1} ({formatTimecode(cap.startUs, draft.fps)})</span>
                       <button type="button" onClick={() => deleteCaption(cap.id)} aria-label={`Delete caption ${idx + 1}`} className="text-muted hover:text-red-text">
@@ -648,7 +664,7 @@ export function LeftLibraryPanel() {
                   key={st.kind}
                   type="button"
                   onClick={() => addSticker(st.kind)}
-                  className="text-left p-2.5 rounded border border-hairline bg-void hover:border-red-brand hover:bg-elevated transition-colors space-y-1"
+                  className="text-left p-2.5 rounded border border-hairline bg-field hover:border-red-brand hover:bg-elevated transition-colors space-y-1"
                 >
                   <p className="text-xs font-semibold text-ink">{st.name}</p>
                   <p className="font-mono text-[9px] uppercase text-muted">{st.category}</p>
@@ -672,7 +688,7 @@ export function LeftLibraryPanel() {
                 onChange={(e) => setEffectSearch(e.target.value)}
                 placeholder="Search effects (VHS, glitch, blur, neon...)"
                 aria-label="Search video effects"
-                className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink placeholder:text-muted/70"
+                className="w-full px-2.5 py-1.5 rounded bg-field border border-hairline text-xs text-ink placeholder:text-muted/70"
               />
               <div className="flex flex-wrap gap-1" role="group" aria-label="Effect categories">
                 {EFFECT_CATS.map((cat) => (
@@ -684,7 +700,7 @@ export function LeftLibraryPanel() {
                     className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
                       effectCat === cat
                         ? "border-red-brand bg-elevated text-ink"
-                        : "border-hairline bg-void text-muted hover:text-ink"
+                        : "border-hairline bg-field text-muted hover:text-ink"
                     }`}
                   >
                     {cat}
@@ -702,7 +718,7 @@ export function LeftLibraryPanel() {
                     type="button"
                     onClick={() => addEffect(fx.kind)}
                     className={`text-left p-2.5 rounded border transition-colors flex flex-col justify-between gap-1.5 ${
-                      isActive ? "border-red-brand bg-elevated" : "border-hairline bg-void hover:border-muted/70"
+                      isActive ? "border-red-brand bg-elevated" : "border-hairline bg-field hover:border-muted/70"
                     }`}
                   >
                     <div>
@@ -735,7 +751,7 @@ export function LeftLibraryPanel() {
                   key={tr.kind}
                   type="button"
                   onClick={() => applyTransitionCard(tr.kind)}
-                  className="text-left p-2.5 rounded border border-hairline bg-void hover:border-red-brand hover:bg-elevated transition-colors space-y-1"
+                  className="text-left p-2.5 rounded border border-hairline bg-field hover:border-red-brand hover:bg-elevated transition-colors space-y-1"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <p className="text-xs font-semibold text-ink truncate">{tr.name}</p>
@@ -785,7 +801,7 @@ export function LeftLibraryPanel() {
                   aria-pressed={filterCat === cat}
                   onClick={() => setFilterCat(cat)}
                   className={`px-2 py-0.5 rounded text-[10px] border ${
-                    filterCat === cat ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted"
+                    filterCat === cat ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted"
                   }`}
                 >
                   {cat}
@@ -803,7 +819,7 @@ export function LeftLibraryPanel() {
                     onClick={() => updateColorGrade({ lutId: lut.id })}
                     aria-pressed={active}
                     className={`text-left p-2.5 rounded border transition-colors ${
-                      active ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-ink hover:border-muted/60"
+                      active ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-ink hover:border-muted/60"
                     }`}
                   >
                     <p className="text-xs font-semibold truncate">{lut.name}</p>
@@ -814,6 +830,7 @@ export function LeftLibraryPanel() {
             </div>
           </>
         )}
+      </div>
       </div>
     </aside>
   );

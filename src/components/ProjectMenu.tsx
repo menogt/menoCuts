@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { US_PER_SEC } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
+import { Icon } from "./icons";
 import {
   addMissingFiles, deleteProject, downloadProjectFile, listProjects, listVersions, newProject, openProject, openProjectFile, openVersion,
   useProjects, type ProjectInfo,
@@ -10,7 +11,7 @@ import {
 
 const DOT = { new: "bg-muted/50", saving: "bg-amber-400 animate-pulse", saved: "bg-emerald-400", problem: "bg-red-brand" };
 const LABEL = { new: "Nothing to save", saving: "Saving", saved: "Saved", problem: "Not saved" };
-const BUTTON = "px-2 py-1.5 rounded border border-hairline bg-void text-[11px] text-ink hover:border-muted/70";
+const BUTTON = "px-2 py-1.5 rounded border border-hairline bg-field text-[11px] text-ink hover:border-muted/70";
 
 function ago(ms: number): string {
   const min = Math.round((Date.now() - ms) / 60_000);
@@ -83,7 +84,7 @@ export function ProjectMenu() {
         aria-expanded={open}
         title={message || "Projects"}
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-2 max-w-[42vw] md:max-w-xs px-2 py-1 rounded border border-transparent hover:border-hairline text-xs"
+        className="flex items-center gap-2 h-8 max-w-[38vw] sm:max-w-sm px-3 rounded-full border border-hairline bg-field/70 hover:bg-elevated text-xs"
       >
         <span className="text-ink font-medium truncate">{name}</span>
         {status !== "new" && (
@@ -92,14 +93,14 @@ export function ProjectMenu() {
             {LABEL[status]}
           </span>
         )}
-        <span aria-hidden="true" className="text-[9px] text-muted">▼</span>
+        <Icon name="chevron" className="w-3.5 h-3.5 text-muted" />
       </button>
 
       {open && (
         <div
           role="dialog"
           aria-label="Projects"
-          className="fixed sm:absolute left-2 right-2 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-12 sm:top-9 z-50 sm:w-[340px] rounded border border-hairline bg-surface shadow-2xl p-3 space-y-3"
+          className="fixed sm:absolute left-2 right-2 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-12 sm:top-10 z-50 sm:w-[340px] rounded-xl border border-hairline bg-surface shadow-2xl p-3 space-y-3"
         >
           <label className="block space-y-1">
             <span className="text-[10px] text-muted">Project name</span>
@@ -109,7 +110,7 @@ export function ProjectMenu() {
               maxLength={120}
               onBlur={(e) => e.target.value.trim() !== name && setProjectName(e.target.value)}
               onKeyDown={(e) => (e.key === "Enter" || (e.key === "s" && (e.ctrlKey || e.metaKey))) && e.currentTarget.blur()}
-              className="w-full px-2 py-1.5 rounded border border-hairline bg-void text-xs text-ink"
+              className="w-full px-2 py-1.5 rounded border border-hairline bg-field text-xs text-ink"
             />
           </label>
           {message && <p className={`text-[11px] ${status === "problem" ? "text-red-text" : "text-muted"}`}>{message}</p>}

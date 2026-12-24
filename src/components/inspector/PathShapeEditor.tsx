@@ -200,7 +200,7 @@ export function PathShapeEditor({
         onPointerMove={move}
         onPointerUp={() => (drag.current = null)}
         onPointerCancel={() => (drag.current = null)}
-        className="block mx-auto rounded border border-hairline bg-void touch-none select-none max-w-full"
+        className="block mx-auto rounded border border-hairline bg-field touch-none select-none max-w-full"
         style={{ width: `${(220 * (W + 16)) / (H + 16)}px`, height: "auto" }}
       >
         <rect x={0} y={0} width={W} height={H} fill="#111" />

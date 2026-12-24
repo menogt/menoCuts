@@ -18,6 +18,7 @@ import {
   type ScratchCanvases,
 } from "./frameRenderer";
 import { installAgentBridge } from "./agentBridge";
+import { Icon } from "./icons";
 import { mediaRuntime } from "./mediaRuntime";
 import { acceptPlan, dropPlan } from "./MusicSyncPanel";
 import { playbackClock } from "./playbackClock";
@@ -33,7 +34,16 @@ function getDimensionsForAspect(ratio: AspectRatio): { width: number; height: nu
 const SETTLE_MS = 1500;
 const RESTING_MS = 250;
 
+const VIEWS = [
+  { id: "edit", label: "Edit", title: "Your edit" },
+  { id: "split", label: "Split", title: "Before and after the grade, with a line you can drag" },
+  { id: "raw", label: "Raw + Edit", title: "The untouched footage above the edit. The export shows it like this too" },
+] as const;
+const ROUND = "w-8 h-8 rounded-full inline-flex items-center justify-center text-muted hover:text-ink hover:bg-elevated";
+const TOGGLE = "h-7 px-2 rounded text-[11px] font-medium transition-colors";
+
 export function PreviewCanvas() {
+  const playerRef = useRef<HTMLElement | null>(null);
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const exportCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -403,37 +413,40 @@ export function PreviewCanvas() {
     };
   }, []);
 
+  const view = choperisCompare ? "raw" : compareSplitEnabled ? "split" : "edit";
+
   const stepFrame = (delta: number) => {
     setCurrentTimeUs(playbackClock.getTimeUs() + delta * Math.round(US_PER_SEC / draft.fps));
   };
 
   return (
     <section
+      ref={playerRef}
       aria-label="Player"
-      className="flex flex-col bg-void border-b border-hairline min-h-0 flex-1"
+      className="@container flex flex-col bg-void min-h-0 flex-1"
     >
       {shadowProposal && (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-elevated border-b border-red-brand/60 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-overlay border-b border-overlay-edge/60 text-xs"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-block w-2 h-2 rounded-full bg-red-brand shrink-0" aria-hidden="true" />
+            <span className="inline-block w-2 h-2 rounded-full bg-violet-400 shrink-0" aria-hidden="true" />
             <span className="font-semibold text-ink">
-              {!previewingShadow ? "Original Timeline" : isSync ? "Sync to music" : "Shadow Draft Preview"}
+              {!previewingShadow ? "Your timeline" : isSync ? "Sync to music" : "Preview of the AI edit"}
             </span>
             {!isSync && (
               <span className="text-muted truncate hidden sm:inline">
-                ({shadowProposal.ops.length} AI edits)
+                ({shadowProposal.ops.length} changes)
               </span>
             )}
           </div>
           <div className="flex items-center gap-1.5">
             <button type="button" onClick={() => setPreviewingShadow(!previewingShadow)} className="px-2 py-1 rounded border border-hairline bg-surface text-ink">
-              {previewingShadow ? "Show Original" : isSync ? "Show Plan" : "Show Shadow"}
+              {previewingShadow ? "Show original" : isSync ? "Show plan" : "Show AI edit"}
             </button>
             <button type="button" disabled={outdatedSync} onClick={() => (isSync ? acceptPlan() : commitShadowProposal())} className="px-2.5 py-1 rounded bg-red-cta text-white font-semibold hover:bg-red-brand disabled:opacity-40">
-              Commit
+              Apply
             </button>
             <button type="button" onClick={() => (isSync ? dropPlan() : discardShadowProposal())} className="px-2 py-1 rounded border border-hairline text-muted hover:text-ink">
               Discard
@@ -442,14 +455,8 @@ export function PreviewCanvas() {
         </div>
       )}
 
-      <div className="px-3.5 py-1.5 flex items-center justify-between text-[11px] text-muted border-b border-hairline/60 bg-surface/40">
-        <span>Player</span>
-        <span className="font-mono text-[10px]">
-          {dims.width}x{dims.height} | {draft.fps} fps
-        </span>
-      </div>
-
-      <div className="relative flex-1 flex items-center justify-center p-3 sm:p-4 overflow-hidden bg-void min-h-[240px]">
+      <div className="relative flex-1 bg-void min-h-[44vh] lg:min-h-[200px]">
+        <div className="absolute inset-3 sm:inset-5 flex items-center justify-center" style={{ containerType: "size" }}>
         {webglError ? (
           <div role="alert" className="max-w-md p-4 rounded border border-red-brand/50 bg-surface text-xs space-y-1">
             <p className="font-semibold text-ink">WebGL2 Unavailable</p>
@@ -457,13 +464,10 @@ export function PreviewCanvas() {
           </div>
         ) : (
           <div
-            className="relative flex items-center justify-center max-h-full max-w-full border border-hairline/70 bg-black overflow-hidden"
+            className="relative shrink-0 rounded-lg bg-black overflow-hidden ring-1 ring-hairline"
             style={{
               aspectRatio: `${dims.width} / ${dims.height}`,
-              height: draft.aspectRatio === "9:16" ? "100%" : "auto",
-              width: draft.aspectRatio === "9:16" ? "auto" : "100%",
-              maxWidth: draft.aspectRatio === "9:16" ? "320px" : "820px",
-              maxHeight: "100%",
+              width: `min(100cqw, ${((100 * dims.width) / dims.height).toFixed(3)}cqh)`,
             }}
           >
             <canvas ref={glCanvasRef} width={dims.width} height={dims.height} className="block w-full h-full object-contain" aria-label="Live video preview canvas" />
@@ -471,9 +475,9 @@ export function PreviewCanvas() {
 
             {!hasVisuals && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-void/90 text-center px-6">
-                <p className="text-xs font-medium text-ink">Player ready</p>
-                <p className="text-[11px] text-muted mt-1">
-                  Import a video or photo on the left, or drop media onto the timeline below.
+                <p className="text-sm font-semibold text-ink">Your video plays here</p>
+                <p className="text-xs text-muted mt-1">
+                  Import your clips, or drop them on the timeline.
                 </p>
               </div>
             )}
@@ -497,77 +501,92 @@ export function PreviewCanvas() {
             )}
           </div>
         )}
+        </div>
       </div>
 
-      <div className="grid grid-cols-3 items-center gap-2 px-3.5 py-2 bg-surface border-t border-hairline">
-        <div className="font-mono text-[11px] text-ink tabular-nums">
-          <span ref={timecodeRef}>{formatTimecode(0, draft.fps)}</span>
-          <span className="text-muted"> / {formatTimecode(draft.durationUs, draft.fps)}</span>
+      <div className="flex flex-wrap @[560px]:grid @[560px]:grid-cols-[1fr_auto_1fr] items-center justify-center gap-x-3 gap-y-2 px-3 py-2 bg-bar border-y border-hairline">
+        <div role="group" aria-label="View" className="hidden @[560px]:flex w-fit items-center gap-0.5 p-0.5 rounded-full border border-hairline bg-void">
+          {VIEWS.map(({ id, label, title }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={view === id}
+              title={title}
+              onClick={() => {
+                if (compareSplitEnabled !== (id === "split")) setCompareSplitEnabled(id === "split");
+                if (choperisCompare !== (id === "raw")) setChoperisCompare(id === "raw");
+              }}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
+                view === id ? "bg-elevated text-ink" : "text-muted hover:text-ink"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
-        <div className="flex items-center justify-center gap-1.5">
-          <button type="button" onClick={() => stepFrame(-1)} aria-label="Previous frame" className="px-2 py-1 rounded border border-hairline bg-void text-[11px] font-mono text-muted hover:text-ink">
-            -1F
+        <div className="flex items-center gap-1.5">
+          <button type="button" onClick={() => stepFrame(-1)} aria-label="Previous frame" title="One frame back" className={ROUND}>
+            <Icon name="prev" />
           </button>
-          <button type="button" onClick={togglePlaying} aria-label={isPlaying ? "Pause" : "Play"} className="min-w-[68px] px-3 py-1 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand transition-colors">
-            {isPlaying ? "Pause" : "Play"}
+          <button
+            type="button"
+            onClick={togglePlaying}
+            aria-label={isPlaying ? "Pause" : "Play"}
+            title={`${isPlaying ? "Pause" : "Play"} (Space)`}
+            className="w-9 h-9 rounded-full bg-ink text-void inline-flex items-center justify-center hover:bg-white active:scale-95 transition-transform"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4" aria-hidden="true">
+              <path d={isPlaying ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M8 4.500v15L20 12 8 4.500z"} />
+            </svg>
           </button>
-          <button type="button" onClick={() => stepFrame(1)} aria-label="Next frame" className="px-2 py-1 rounded border border-hairline bg-void text-[11px] font-mono text-muted hover:text-ink">
-            +1F
+          <button type="button" onClick={() => stepFrame(1)} aria-label="Next frame" title="One frame forward" className={ROUND}>
+            <Icon name="next" />
           </button>
+          <div className="ml-1.5 font-mono text-xs text-ink tabular-nums whitespace-nowrap">
+            <span ref={timecodeRef}>{formatTimecode(0, draft.fps)}</span>
+            <span className="text-muted @min-[560px]:@max-[700px]:hidden"> / {formatTimecode(draft.durationUs, draft.fps)}</span>
+          </div>
         </div>
 
-        <div className="flex items-center justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={() => setAspectRatio(draft.aspectRatio === "16:9" ? "9:16" : draft.aspectRatio === "9:16" ? "1:1" : "16:9")}
-            title="Cycle canvas aspect ratio"
-            className="px-2 py-1 rounded border border-hairline bg-void text-[11px] font-mono text-ink hover:border-muted"
-          >
-            {draft.aspectRatio}
-          </button>
-          <button
-            type="button"
-            onClick={() => setCompareSplitEnabled(!compareSplitEnabled)}
-            aria-pressed={compareSplitEnabled}
-            title="Left/Right A/B grade comparison wipe"
-            className={`hidden sm:inline-block px-2 py-1 rounded border text-[11px] ${
-              compareSplitEnabled ? "border-red-brand text-ink bg-elevated" : "border-hairline text-muted hover:text-ink bg-void"
-            }`}
-          >
-            A/B
-          </button>
-          <button
-            type="button"
-            onClick={() => setChoperisCompare(!choperisCompare)}
-            aria-pressed={choperisCompare}
-            title="Choperis Raw-vs-Edit stacked comparison view (works in live preview and export)"
-            className={`hidden md:inline-block px-2 py-1 rounded border text-[11px] ${
-              choperisCompare ? "border-red-brand text-white bg-red-cta" : "border-hairline text-muted hover:text-ink bg-void"
-            }`}
-          >
-            Raw vs Edit
-          </button>
+        <div className="flex items-center justify-end gap-1">
           <button
             type="button"
             onClick={() => toggleSwitch("motionBlurEnabled")}
             aria-pressed={motionBlurEnabled}
-            title="Toggle velocity-linked GPU Motion Blur (Gio AMV rule: check graphs OFF first, then turn ON)"
-            className={`hidden sm:inline-block px-2 py-1 rounded border text-[11px] font-mono ${
-              motionBlurEnabled ? "border-cyan-400/60 text-cyan-300 bg-elevated" : "border-hairline text-muted hover:text-ink bg-void"
-            }`}
+            title="Motion blur that follows the speed of the clips"
+            className={`${TOGGLE} ${motionBlurEnabled ? "bg-fx text-teal-200" : "text-muted hover:text-ink"}`}
           >
-            MB
+            Blur
           </button>
           <button
             type="button"
             onClick={() => toggleSwitch("captionsEnabled")}
             aria-pressed={captionsEnabled}
-            className={`hidden sm:inline-block px-2 py-1 rounded border text-[11px] ${
-              captionsEnabled ? "border-muted/50 text-ink bg-elevated" : "border-hairline text-muted hover:text-ink bg-void"
-            }`}
+            title="Show captions"
+            className={`${TOGGLE} ${captionsEnabled ? "bg-fx text-teal-200" : "text-muted hover:text-ink"}`}
           >
             CC
+          </button>
+          <select
+            value={draft.aspectRatio}
+            onChange={(e) => setAspectRatio(e.target.value as AspectRatio)}
+            aria-label="Picture format"
+            title={`Picture format, ${dims.width} x ${dims.height}`}
+            className="h-7 px-1.5 rounded border border-hairline bg-field font-mono text-[11px] text-ink"
+          >
+            {(["16:9", "9:16", "1:1"] as const).map((r) => (
+              <option key={r}>{r}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : playerRef.current?.requestFullscreen?.())}
+            aria-label="Full screen"
+            title="Full screen"
+            className={ROUND}
+          >
+            <Icon name="full" />
           </button>
         </div>
       </div>

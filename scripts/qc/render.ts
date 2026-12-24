@@ -112,10 +112,10 @@ export async function runRender(opts: Record<string, string>): Promise<RenderRep
       await page.getByRole("button", { name: /AI Pilot/ }).last().click();
       await page.locator("#ai-pilot-input").fill(opts.prompt);
       await page.locator("#ai-pilot-input").press("Enter");
-      const apply = page.getByRole("dialog", { name: /AI Pilot/ }).getByRole("button", { name: /^(Apply|Commit)$/ });
+      const apply = page.getByRole("region", { name: "AI Pilot" }).getByRole("button", { name: /^(Apply|Commit)$/ });
       await apply.click({ timeout: 180_000 });
       if (opts.matte === "true") {
-        const drawer = page.getByRole("dialog", { name: /AI Pilot/ });
+        const drawer = page.getByRole("region", { name: "AI Pilot" });
         const started = Date.now();
         await drawer.getByRole("button", { name: /^Run AI matting/ }).click({ timeout: 15_000 });
         const done = drawer.getByText(/^Matte ready for|failed/i).first();
@@ -124,7 +124,7 @@ export async function runRender(opts: Record<string, string>): Promise<RenderRep
         console.log(`matting: ${said} (${((Date.now() - started) / 1000).toFixed(0)}s)`);
         if (!/^Matte ready for [1-9]/.test(said)) throw new Error(`Matting did not finish: ${said}`);
       }
-      await page.getByRole("button", { name: "Close AI Pilot" }).click();
+      await page.getByRole("tab", { name: "Inspector" }).click();
       if (opts.bake === "true") {
         const started = Date.now();
         await page.locator('[data-mask="ai-matte"]').first().click();

@@ -8,7 +8,6 @@ import { US_PER_SEC } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { AiPilotDrawer } from "./AiPilotDrawer";
 import {
-  triggerLoadDemoProject,
   triggerLoadEmeraldPopPack,
   triggerLoadObsidianVelocityPack,
   triggerLoadRztrcRemakeProject,
@@ -21,8 +20,10 @@ import { LeftLibraryPanel } from "./LeftLibraryPanel";
 import { mediaRuntime } from "./mediaRuntime";
 import { PreviewCanvas } from "./PreviewCanvas";
 import { ConnectAi } from "./ConnectAi";
+import { GitHubMark, Icon } from "./icons";
 import { ProjectBar, ProjectMenu } from "./ProjectMenu";
-import { exportProblem, mayLeave, saveNow, startProjects, useProjects } from "./projectStore";
+import { exportProblem, saveNow, startProjects, useProjects } from "./projectStore";
+import { TemplatesMenu } from "./TemplatesMenu";
 import { TimelinePanel } from "./TimelinePanel";
 
 export function StudioShell() {
@@ -49,10 +50,10 @@ export function StudioShell() {
   const statusNotice = useEditorStore((s) => s.statusNotice);
   const aiDrawerOpen = useEditorStore((s) => s.aiDrawerOpen);
   const shadowProposal = useEditorStore((s) => s.shadowProposal);
+  const selection = useEditorStore((s) => s.selection);
 
   const setStatusNotice = useEditorStore((s) => s.setStatusNotice);
   const setAiDrawerOpen = useEditorStore((s) => s.setAiDrawerOpen);
-  const clearTimeline = useEditorStore((s) => s.clearTimeline);
   const togglePlaying = useEditorStore((s) => s.togglePlaying);
   const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
   const trimLeftAtPlayhead = useEditorStore((s) => s.trimLeftAtPlayhead);
@@ -493,93 +494,61 @@ export function StudioShell() {
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-void text-ink lg:overflow-hidden">
-      {/* Clean CapCut-Style Top Bar */}
-      <header className="h-11 px-3.5 flex items-center justify-between gap-3 bg-surface border-b border-hairline shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
-            <img
-              src="/brand/menocuts-icon.png"
-              alt="menoCuts logo"
-              width={26}
-              height={26}
-              className="w-6 h-6 rounded-[5px] border border-white/10 shrink-0"
-            />
-            <h1 className="max-sm:sr-only font-editorial text-xl font-semibold tracking-tight text-ink whitespace-nowrap leading-none">
-              meno<span className="text-red-brand">Cuts</span>
-            </h1>
-          </div>
-          <div className="hidden sm:flex items-center gap-1.5 border-l border-hairline pl-3">
-            <button
-              type="button"
-              onClick={() => mayLeave() && triggerLoadDemoProject()}
-              className="px-2 py-1 rounded border border-hairline bg-void text-[11px] text-muted hover:text-ink"
-            >
-              Demo
-            </button>
-            <button
-              type="button"
-              disabled={loadingAmv}
-              onClick={() => {
-                if (!mayLeave()) return;
-                setLoadingAmv(true);
-                void triggerLoadEmeraldPopPack()
-                  .catch((err) =>
-                    setStatusNotice(err instanceof Error ? err.message : "Could not load style pack.")
-                  )
-                  .finally(() => setLoadingAmv(false));
-              }}
-              className="px-2 py-1 rounded border border-emerald-400/60 bg-void text-[11px] text-emerald-300 hover:bg-emerald-500 hover:text-void disabled:opacity-50 transition-colors"
-            >
-              {loadingAmv ? "Loading..." : "Emerald Glow Pop"}
-            </button>
-            <button
-              type="button"
-              disabled={loadingAmv}
-              onClick={() => {
-                if (!mayLeave()) return;
-                setLoadingAmv(true);
-                void triggerLoadObsidianVelocityPack()
-                  .catch((err) =>
-                    setStatusNotice(err instanceof Error ? err.message : "Could not load style pack.")
-                  )
-                  .finally(() => setLoadingAmv(false));
-              }}
-              className="px-2 py-1 rounded border border-cyan-400/60 bg-void text-[11px] text-cyan-300 hover:bg-cyan-500 hover:text-void disabled:opacity-50 transition-colors"
-            >
-              Obsidian Velocity
-            </button>
-            {draft.videoSegments.length > 0 && (
-              <button
-                type="button"
-                onClick={clearTimeline}
-                className="px-2 py-1 rounded border border-hairline bg-void text-[11px] text-muted hover:text-red-text"
-              >
-                Clear
-              </button>
-            )}
-          </div>
+      <header className="h-12 px-3 flex lg:grid lg:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 sm:gap-3 bg-bar border-b border-hairline shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <img
+            src="/brand/menocuts-icon.png"
+            alt="menoCuts logo"
+            width={26}
+            height={26}
+            className="w-6 h-6 rounded-[6px] shrink-0"
+          />
+          <h1 className="max-sm:sr-only font-display text-[15px] font-bold tracking-tight text-ink whitespace-nowrap leading-none">
+            meno<span className="text-red-brand">Cuts</span>
+          </h1>
+          <span aria-hidden="true" className="hidden sm:block w-px h-4 bg-hairline ml-1" />
+          <TemplatesMenu />
         </div>
 
         <ProjectMenu />
 
-        <div className="flex items-center gap-2">
-          <ConnectAi />
+        <div className="flex items-center justify-end gap-1.5 sm:gap-2">
           <a
             href="https://github.com/menogt/menoCuts"
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded border border-hairline bg-void text-xs text-muted hover:text-ink transition-colors"
-            title="View menoCuts on GitHub"
+            className="hidden md:inline-flex w-8 h-8 items-center justify-center rounded text-muted hover:text-ink hover:bg-elevated"
+            aria-label="menoCuts on GitHub"
+            title="menoCuts on GitHub"
           >
-            GitHub
+            <GitHubMark />
           </a>
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="hidden sm:block px-2.5 py-1 rounded border border-hairline bg-void text-xs text-muted hover:text-ink"
+            className="hidden md:inline-flex w-8 h-8 items-center justify-center rounded text-muted hover:text-ink hover:bg-elevated"
+            aria-label="Shortcuts"
+            title="Keyboard shortcuts"
           >
-            Shortcuts
+            <Icon name="keyboard" />
           </button>
+          <button
+            type="button"
+            aria-pressed={aiDrawerOpen}
+            onClick={() => {
+              setAiDrawerOpen(!aiDrawerOpen);
+              setMobilePane("inspector");
+            }}
+            className={`hidden lg:flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-medium transition-colors ${
+              aiDrawerOpen || shadowProposal
+                ? "border-overlay-edge bg-overlay text-white"
+                : "border-overlay-edge/60 text-ink hover:bg-overlay"
+            }`}
+          >
+            <Icon name="spark" className="w-3.5 h-3.5 text-violet-300" />
+            AI Pilot
+          </button>
+          <ConnectAi />
           <button
             type="button"
             onClick={() => {
@@ -587,7 +556,7 @@ export function StudioShell() {
               setExportError(null);
               setExportOpen(true);
             }}
-            className="px-3.5 py-1 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand transition-colors"
+            className="h-8 px-3.5 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand transition-colors"
           >
             Export
           </button>
@@ -595,47 +564,51 @@ export function StudioShell() {
       </header>
 
       <ProjectBar />
-      {statusNotice && (
-        <p
-          role="status"
-          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-40 max-w-[90vw] px-3 py-1.5 rounded bg-elevated border border-hairline shadow-lg text-[11px] text-ink pointer-events-none"
-        >
-          {statusNotice}
-        </p>
-      )}
-
       {/* Mobile View Switcher */}
       <nav
         aria-label="Mobile workspace view switcher"
-        className="grid grid-cols-3 lg:hidden border-b border-hairline bg-void"
+        className="grid grid-cols-4 lg:hidden border-b border-hairline bg-field"
       >
         {(
           [
             { id: "library", label: "Media & FX" },
             { id: "monitor", label: "Player" },
             { id: "inspector", label: "Details" },
+            { id: "ai", label: "AI Pilot" },
           ] as const
-        ).map((pane) => (
-          <button
-            key={pane.id}
-            type="button"
-            aria-current={mobilePane === pane.id ? "page" : undefined}
-            onClick={() => setMobilePane(pane.id)}
-            className={`py-2.5 text-xs font-medium border-b-2 ${
-              mobilePane === pane.id
-                ? "border-red-brand text-ink bg-surface"
-                : "border-transparent text-muted"
-            }`}
-          >
-            {pane.label}
-          </button>
-        ))}
+        ).map((pane) => {
+          const active = pane.id === "ai" || pane.id === "inspector" ? mobilePane === "inspector" && aiDrawerOpen === (pane.id === "ai") : mobilePane === pane.id;
+          return (
+            <button
+              key={pane.id}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => {
+                setMobilePane(pane.id === "ai" ? "inspector" : pane.id);
+                if (pane.id === "ai" || pane.id === "inspector") setAiDrawerOpen(pane.id === "ai");
+              }}
+              className={`py-2.5 text-xs font-medium border-b-2 ${
+                active ? "border-red-brand text-ink bg-surface" : "border-transparent text-muted"
+              }`}
+            >
+              {pane.label}
+            </button>
+          );
+        })}
       </nav>
 
       {/* 3-Panel Top + Full-Width Bottom Timeline */}
       <main id="editor-main" className="flex-1 flex flex-col min-h-0">
-        <div className="flex-1 flex flex-col lg:flex-row min-h-0">
-          <div className={`${mobilePane === "library" ? "flex" : "hidden"} lg:flex min-h-0`}>
+        <div className="relative flex-1 flex flex-col lg:flex-row min-h-0">
+          {statusNotice && (
+            <p
+              role="status"
+              className="fixed lg:absolute bottom-4 lg:bottom-[72px] left-1/2 -translate-x-1/2 z-40 w-max max-w-[90vw] lg:max-w-md px-3.5 py-2 rounded-lg bg-elevated border border-hairline shadow-lg text-xs text-ink pointer-events-none"
+            >
+              {statusNotice}
+            </p>
+          )}
+          <div className={`${mobilePane === "library" ? "flex flex-1" : "hidden"} lg:flex lg:flex-none min-h-0`}>
             <LeftLibraryPanel />
           </div>
 
@@ -643,33 +616,37 @@ export function StudioShell() {
             <PreviewCanvas />
           </div>
 
-          <div className={`${mobilePane === "inspector" ? "flex" : "hidden"} lg:flex min-h-0`}>
-            <InspectorPanel />
+          <div className={`${mobilePane === "inspector" ? "flex" : "hidden"} lg:flex flex-col w-full lg:w-[336px] shrink-0 min-h-0 bg-surface border-l border-hairline`}>
+            <div className="hidden lg:block p-2 border-b border-hairline">
+              <div role="tablist" aria-label="Right panel" className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg bg-void">
+                {([false, true] as const).map((ai) => (
+                  <button
+                    key={String(ai)}
+                    type="button"
+                    role="tab"
+                    aria-selected={aiDrawerOpen === ai}
+                    onClick={() => setAiDrawerOpen(ai)}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-medium transition-colors ${
+                      aiDrawerOpen === ai ? "bg-elevated text-ink" : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    {ai ? "AI Pilot" : "Inspector"}
+                    {!aiDrawerOpen === ai && (ai ? shadowProposal : selection) && (
+                      <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${ai ? "bg-violet-400" : "bg-muted"}`} />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className={aiDrawerOpen ? "hidden" : "flex flex-1 min-h-0"}>
+              <InspectorPanel />
+            </div>
+            <AiPilotDrawer />
           </div>
         </div>
 
         <TimelinePanel />
       </main>
-
-      {/* Floating Bottom-Right AI Pilot Trigger (CapCut EditPilot Placement) */}
-      <button
-        type="button"
-        onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
-        aria-expanded={aiDrawerOpen}
-        className={`fixed bottom-4 right-4 z-40 px-3.5 py-2 rounded-full border text-xs font-semibold shadow-lg transition-colors flex items-center gap-2 ${
-          aiDrawerOpen || shadowProposal
-            ? "bg-red-cta border-red-brand text-white"
-            : "bg-elevated border-hairline text-ink hover:border-red-brand"
-        }`}
-      >
-        <span
-          className={`w-2 h-2 rounded-full ${shadowProposal ? "bg-white" : "bg-red-brand"}`}
-          aria-hidden="true"
-        />
-        <span>AI Pilot</span>
-      </button>
-
-      <AiPilotDrawer />
 
       {/* Export Dialog */}
       {exportOpen && (
@@ -679,7 +656,7 @@ export function StudioShell() {
           aria-labelledby="export-dialog-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
         >
-          <div className="w-full max-w-md rounded border border-hairline bg-surface p-5 space-y-4">
+          <div className="w-full max-w-md rounded-xl border border-hairline bg-surface shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 id="export-dialog-title" className="text-sm font-semibold text-ink">
                 Export Video
@@ -705,7 +682,7 @@ export function StudioShell() {
                   className={`p-2 rounded border text-left ${
                     exportMode === "browser-mp4"
                       ? "border-red-brand bg-elevated text-ink"
-                      : "border-hairline bg-void text-muted hover:text-ink"
+                      : "border-hairline bg-field text-muted hover:text-ink"
                   }`}
                 >
                   <p className="text-xs font-semibold">Master HD MP4</p>
@@ -719,7 +696,7 @@ export function StudioShell() {
                   className={`p-2 rounded border text-left ${
                     exportMode === "live-webm"
                       ? "border-red-brand bg-elevated text-ink"
-                      : "border-hairline bg-void text-muted hover:text-ink"
+                      : "border-hairline bg-field text-muted hover:text-ink"
                   }`}
                 >
                   <p className="text-xs font-semibold">Quick Live WebM</p>
@@ -734,7 +711,7 @@ export function StudioShell() {
                     className={`p-2 rounded border text-left ${
                       exportMode === "local-ffmpeg"
                         ? "border-red-brand bg-elevated text-ink"
-                        : "border-hairline bg-void text-muted hover:text-ink"
+                        : "border-hairline bg-field text-muted hover:text-ink"
                     }`}
                   >
                     <p className="text-xs font-semibold">Local FFmpeg</p>
@@ -744,7 +721,7 @@ export function StudioShell() {
               </div>
 
               {(exportMode === "browser-mp4" || exportMode === "local-ffmpeg") && (
-                <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-void border border-hairline text-xs">
+                <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-field border border-hairline text-xs">
                   <div className="flex items-center gap-1">
                     <span className="text-muted text-[11px] mr-1">Res:</span>
                     {(["720p", "1080p"] as const).map((r) => (
@@ -787,7 +764,7 @@ export function StudioShell() {
               )}
             </div>
 
-            <div className="p-3 rounded bg-void border border-hairline text-xs space-y-1 text-muted font-mono">
+            <div className="p-3 rounded bg-field border border-hairline text-xs space-y-1 text-muted font-mono">
               <p>Project: {draft.name}</p>
               <p>
                 {draft.aspectRatio} | {exportMode === "browser-mp4" || exportMode === "local-ffmpeg" ? `${exportRes} @ ${exportFps} fps` : `${draft.fps} fps`} | {(draft.durationUs / US_PER_SEC).toFixed(1)}s
@@ -877,7 +854,7 @@ export function StudioShell() {
           aria-labelledby="shortcuts-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
         >
-          <div className="w-full max-w-sm rounded border border-hairline bg-surface p-5 space-y-4">
+          <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 id="shortcuts-title" className="text-sm font-semibold text-ink">
                 Keyboard Shortcuts

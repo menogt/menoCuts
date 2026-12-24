@@ -62,7 +62,7 @@ export function FollowControls({
         const { label, show, onlyUp } = VALUES[f.value];
         const limit = limits[f.value] ?? 1;
         return (
-          <div key={i} role="group" aria-label={`${label} follows ${PART_LABELS[f.part]}`} className="p-2 rounded bg-void border border-hairline space-y-1.5">
+          <div key={i} role="group" aria-label={`${label} follows ${PART_LABELS[f.part]}`} className="p-2 rounded bg-field border border-hairline space-y-1.5">
             <div className="flex items-center gap-1.5">
               <select
                 aria-label={`Value ${i + 1} that follows the music`}

@@ -40,7 +40,7 @@ function withoutHits(draft: DraftDocument, segId: string): DraftDocument {
 export function HitMovesNote({ seg, draft }: { seg: VideoSegment; draft: DraftDocument }) {
   if (!hasHitMoves(seg) && !hitEffectsOver(draft, seg).length) return null;
   return (
-    <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-void border border-hairline text-xs">
+    <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-field border border-hairline text-xs">
       <span className="text-muted">This clip has hit moves</span>
       <button
         type="button"

@@ -232,7 +232,7 @@ export function SpeedGraphEditor({ seg }: { seg: VideoSegment }) {
         onPointerUp={() => (grab.current = null)}
         onPointerCancel={() => (grab.current = null)}
         onDoubleClick={(e) => addKey(toGraph(e as unknown as PointerEvent).u)}
-        className="block w-full max-w-md mx-auto rounded border border-hairline bg-void touch-none select-none"
+        className="block w-full max-w-md mx-auto rounded border border-hairline bg-field touch-none select-none"
       >
         {grid.map((v) => (
           <g key={v}>

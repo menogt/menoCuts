@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { connectAgent, disconnectAgent, newAgentLink, resumeAgentLink, useAgentLink } from "./agentLink";
 
 const DOT = { off: "bg-muted/50", connecting: "bg-amber-400 animate-pulse", on: "bg-emerald-400", elsewhere: "bg-muted/50", problem: "bg-red-brand" };
-const BUTTON = "px-2 py-1.5 rounded border border-hairline bg-void text-[11px] text-ink hover:border-muted/70";
+const BUTTON = "px-2 py-1.5 rounded border border-hairline bg-field text-[11px] text-ink hover:border-muted/70";
 const PROMPT = "Use menoCuts. Look at the footage and the song in my project, offer me a few directions for an edit, then show me a rough cut.";
 
 /** Lets the person's own AI edit in this tab, through mcp.menopixels.studio */
@@ -50,7 +50,7 @@ export function ConnectAi() {
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-hairline bg-void text-xs text-ink hover:border-muted/70 whitespace-nowrap"
+        className="flex items-center gap-1.5 h-8 px-2.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted/70 whitespace-nowrap"
       >
         <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${doing ? "bg-emerald-400 animate-pulse" : DOT[status]}`} />
         Connect AI
@@ -60,7 +60,7 @@ export function ConnectAi() {
         <div
           role="dialog"
           aria-label="Connect your AI"
-          className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-12 sm:top-9 z-50 sm:w-[340px] rounded border border-hairline bg-surface shadow-2xl p-3 space-y-3 text-[11px] text-muted"
+          className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-12 sm:top-10 z-50 sm:w-[340px] rounded-xl border border-hairline bg-surface shadow-2xl p-3 space-y-3 text-[11px] text-muted"
         >
           {status === "off" ? (
             <>
@@ -80,7 +80,7 @@ export function ConnectAi() {
                   <div className="space-y-1">
                     <p>1. Copy your link. In your AI, add it as a custom connector (MCP server) without a login.</p>
                     <div className="flex gap-1.5">
-                      <input readOnly aria-label="Your link" value={link} onFocus={(e) => e.target.select()} className="min-w-0 flex-1 px-2 py-1.5 rounded border border-hairline bg-void text-[11px] text-ink" />
+                      <input readOnly aria-label="Your link" value={link} onFocus={(e) => e.target.select()} className="min-w-0 flex-1 px-2 py-1.5 rounded border border-hairline bg-field text-[11px] text-ink" />
                       <button type="button" className={BUTTON} onClick={() => copy("link", link)}>{copied === "link" ? "Copied" : "Copy"}</button>
                     </div>
                   </div>

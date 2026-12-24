@@ -44,7 +44,7 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
   - **Null 1 (Incoming)** and **Null 2 (Outgoing)** with independent cubic Bezier Value/Speed graphs and custom focal anchor points.
   - **Null 3 (Circular X/Y Shake + Flow Swing + Secondary Scale)** staggering X and Y phase midpoints so motion traces smooth elliptical paths instead of rigid diagonal bounces.
   - **GPU Motion Tile** (`mirrorUV`) preventing black border leaks during rapid zooms and shakes.
-  - **8-Tap Velocity-Linked Directional Motion Blur** driven by centered finite-difference derivatives of the rig transform, with a live `MB` toggle in the player toolbar so curves can be inspected raw before turning blur back on.
+  - **8-Tap Velocity-Linked Directional Motion Blur** driven by centered finite-difference derivatives of the rig transform, with a live `Blur` toggle in the player toolbar so curves can be inspected raw before turning blur back on.
 
 ### 3. Subject Masking & Layered Compositing (`src/engine/masking.ts`, `src/engine/clientMatting.ts`)
 - **In-Browser AI Matting (User Uploads)**: Runs quantized **IS-Net (`isnet-general-use-q8` / `isnet_quint8`)** directly in the browser via **ONNX Runtime Web** (`webgpu` with `wasm` fallback), cached locally with Cache API after first download (~44 MB, zero GPU server bill).
@@ -88,13 +88,13 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
 
 ## Royalty-Free Style Packs
 
-Load any clean, royalty-free procedural style pack directly from the top toolbar:
+Load any clean, royalty-free procedural style pack directly from the **Templates** menu in the top bar:
 
 | Style Pack | Query URL | Highlights |
 | :--- | :--- | :--- |
 | **Emerald Glow Pop** | `/?pack=emerald` | Centered `bloom-whip` & `silky-whip` cuts, `bokeh-defocus` into 3D starfield card, Dual-Null circular shakes, bokeh orbs, stepped `Inter Tight` captions |
 | **Obsidian Velocity** | `/?pack=obsidian` | Beat-synced Twixtor speed curves, `tile-zoom-warp`, `eye-zoom-punch`, `fisheye-suction`, `deep-glow`, `optics-warp`, and `s-shake` |
-| **Demo Project** | `/` (click **Demo**) | Procedural multi-scene canvas testbench for experimenting without importing files |
+| **Demo Project** | `/` (**Templates**, then **Demo project**) | Procedural multi-scene canvas testbench for experimenting without importing files |
 
 > Archived non-commercial technical study presets remain reachable via query URL (`/?amv=rztrc`, `/?amv=xenoz`) strictly for personal architecture reference and are not featured on the public toolbar.
 

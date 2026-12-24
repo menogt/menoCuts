@@ -10,14 +10,28 @@ import { footageMaterials } from "@/engine/aiDirectorRecut";
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
 import { US_PER_SEC, type DraftDocument, type SceneCuts, type VideoSegment } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
+import { Icon } from "./icons";
 import { mediaRuntime } from "./mediaRuntime";
 import { scanSceneCuts } from "./sceneCuts";
 
 const STARTER_BRIEFS = [
-  "Create a Zyper-style high-velocity AMV with letterbox intro, Twixtor drop, masking transitions, rotoscoped text behind subject, and beat-synced optical flares",
-  "Sync cuts to the beat drops, apply Teal & Ember cinema grade, add beat zoom punch and whip-pan transitions",
-  "Warm 35mm vintage film look with halation bloom, matte fade, film grain, and editorial serif captions",
-  "Midnight Neon hype music edit with glitch slices on downbeats, punchy bass EQ, and crimson box captions",
+  {
+    name: "Cut to the beat drops",
+    brief: "Sync cuts to the beat drops, apply Teal & Ember cinema grade, add beat zoom punch and whip-pan transitions",
+  },
+  {
+    name: "High-velocity AMV",
+    brief:
+      "Create a Zyper-style high-velocity AMV with letterbox intro, Twixtor drop, masking transitions, rotoscoped text behind subject, and beat-synced optical flares",
+  },
+  {
+    name: "Warm 35mm film",
+    brief: "Warm 35mm vintage film look with halation bloom, matte fade, film grain, and editorial serif captions",
+  },
+  {
+    name: "Midnight neon hype",
+    brief: "Midnight Neon hype music edit with glitch slices on downbeats, punchy bass EQ, and crimson box captions",
+  },
 ];
 
 const FALLBACK_TEXT: Record<FallbackReason, string> = {
@@ -149,10 +163,10 @@ export function AiPilotDrawer() {
 
   const aiDrawerOpen = useEditorStore((s) => s.aiDrawerOpen);
   const draft = useEditorStore((s) => s.draft);
+  const song = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
   const proposal = useEditorStore((s) => s.shadowProposal);
   const previewing = useEditorStore((s) => s.previewingShadow);
 
-  const setAiDrawerOpen = useEditorStore((s) => s.setAiDrawerOpen);
   const stageShadowProposal = useEditorStore((s) => s.stageShadowProposal);
   const setPreviewingShadow = useEditorStore((s) => s.setPreviewingShadow);
   const commitShadowProposal = useEditorStore((s) => s.commitShadowProposal);
@@ -168,8 +182,8 @@ export function AiPilotDrawer() {
   }
   useEffect(() => () => inFlight.current?.abort(), [draft.id]);
   useEffect(() => {
-    logEnd.current?.scrollIntoView({ block: "nearest" });
-  }, [turns, aiDrawerOpen]);
+    if (turns.length) logEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [turns, proposal, aiDrawerOpen]);
 
   // If the timeline was edited by hand since staging, show what Apply would do now
   const target = useMemo(() => {
@@ -367,34 +381,27 @@ export function AiPilotDrawer() {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-label="AI Pilot Shadow-Draft Director"
-      className="fixed bottom-16 right-4 z-40 w-[min(400px,calc(100vw-2rem))] max-h-[82vh] flex flex-col rounded border border-hairline bg-surface shadow-2xl overflow-hidden"
-    >
-      <div className="flex items-center justify-between px-4 py-3 bg-void border-b border-hairline">
-        <div>
-          <h2 className="text-xs font-semibold text-ink">AI Pilot</h2>
-          <p className="text-[11px] text-muted">Stages edits in a Shadow Draft before changing your timeline.</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setAiDrawerOpen(false)}
-          aria-label="Close AI Pilot"
-          className="px-2 py-1 text-xs font-mono text-muted hover:text-ink"
-        >
-          ESC
-        </button>
+    <section aria-label="AI Pilot" className="flex-1 min-h-0 w-full flex flex-col">
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-hairline">
+        <h2 className="flex items-center gap-2 text-xs font-semibold text-ink">
+          <Icon name="spark" className="w-4 h-4 text-violet-400" />
+          Your editing assistant
+        </h2>
+        {song && (
+          <span className="px-2 py-1 rounded bg-field font-mono text-[10px] text-muted whitespace-nowrap">
+            {Math.round(song.beatMap.bpm)} BPM
+          </span>
+        )}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3">
-        {turns.length > 0 && (
+        {(turns.length > 0 || loading) && (
           <div className="space-y-1.5" aria-live="polite">
             {turns.map((t) => (
               <div
                 key={t.id}
-                className={`rounded p-2 text-[11px] leading-snug ${
-                  t.role === "user" ? "bg-elevated text-ink ml-6" : "bg-void text-muted mr-2 border border-hairline"
+                className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${
+                  t.role === "user" ? "bg-overlay border border-overlay-edge/50 text-ink ml-6" : "bg-void text-muted mr-2 border border-hairline"
                 }`}
               >
                 <p>{t.text}</p>
@@ -409,16 +416,16 @@ export function AiPilotDrawer() {
                 )}
               </div>
             ))}
-            <div ref={logEnd} />
+            {loading && <p className="px-1 text-xs text-muted animate-pulse">Planning your edit...</p>}
           </div>
         )}
 
         {proposal && (
-          <div className="p-3 rounded bg-void border border-red-brand/60 space-y-2">
+          <div className="p-3 rounded-lg bg-field border border-overlay-edge/60 space-y-2">
             <div className="flex items-center justify-between text-[10px] font-mono">
-              <span className="text-red-text uppercase">Shadow Draft Ready</span>
+              <span className="font-sans text-xs font-semibold text-violet-300">Ready to look at</span>
               <span className="text-muted">
-                {proposal.ops.length} ops · base rev #{proposal.baseRevision}
+                {proposal.ops.length} change{proposal.ops.length === 1 ? "" : "s"}
               </span>
             </div>
             {proposal.baseRevision !== draft.revision && (
@@ -433,7 +440,7 @@ export function AiPilotDrawer() {
                 onClick={() => setPreviewingShadow(!previewing)}
                 className="flex-1 py-1.5 rounded border border-hairline bg-elevated text-xs text-ink"
               >
-                {previewing ? "Show Original" : "Show Shadow"}
+                {previewing ? "Show original" : "Show AI edit"}
               </button>
               <button
                 type="button"
@@ -466,7 +473,7 @@ export function AiPilotDrawer() {
         )}
 
         {(pending.length > 0 || matting.text) && (
-          <div className="p-2.5 rounded bg-void border border-amber-400/50 space-y-1.5 text-[11px]">
+          <div className="p-2.5 rounded bg-field border border-amber-400/50 space-y-1.5 text-[11px]">
             {pending.length > 0 && (
               <p className="text-amber-200">
                 {pending.length} rotoscoped clip(s) have no matte yet, so the text is not behind the subject until one is made.
@@ -494,20 +501,26 @@ export function AiPilotDrawer() {
 
         {!turns.length && !proposal && (
           <div className="space-y-1.5">
-            <p className="font-mono text-[10px] uppercase text-muted">Quick Edit Recipes</p>
-            {STARTER_BRIEFS.map((brief) => (
+            <p className="pb-1 text-xs text-muted leading-relaxed">
+              Say what you want. You see the edit first and decide if it goes on your timeline.
+            </p>
+            <p className="text-[11px] font-medium text-muted">Start with</p>
+            {STARTER_BRIEFS.map(({ name, brief }) => (
               <button
-                key={brief}
+                key={name}
                 type="button"
                 disabled={loading}
+                title={brief}
                 onClick={() => void runPrompt(brief)}
-                className="w-full text-left p-2 rounded border border-hairline bg-void text-[11px] text-muted hover:text-ink hover:border-muted/60 leading-snug"
+                className="group w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded border border-hairline bg-field text-left text-xs font-medium text-ink hover:bg-elevated"
               >
-                {brief}
+                {name}
+                <Icon name="arrow" className="w-3.5 h-3.5 text-muted group-hover:text-ink" />
               </button>
             ))}
           </div>
         )}
+        <div ref={logEnd} />
       </div>
 
       <form
@@ -515,7 +528,7 @@ export function AiPilotDrawer() {
           e.preventDefault();
           void runPrompt(prompt);
         }}
-        className="space-y-2 p-3.5 border-t border-hairline"
+        className="flex flex-wrap gap-2 p-3 border-t border-hairline"
       >
         <label htmlFor="ai-pilot-input" className="sr-only">
           Edit instruction
@@ -535,33 +548,35 @@ export function AiPilotDrawer() {
           placeholder={
             proposal
               ? "Refine: make the drop 2x faster, add a mask wipe at 14.8s..."
-              : "Describe your look, beat cuts, transitions, or effects..."
+              : "Describe your edit..."
           }
-          className="w-full p-2.5 rounded bg-void border border-hairline text-xs text-ink placeholder:text-muted/70 resize-none"
+          className="flex-1 min-w-0 px-2.5 py-2 rounded bg-field border border-hairline text-xs text-ink placeholder:text-muted resize-none"
         />
-        <div className="flex gap-1.5">
+        {loading ? (
+          <button type="button" onClick={cancel} className="px-3 rounded border border-hairline bg-field text-xs text-ink hover:bg-elevated">
+            Cancel
+          </button>
+        ) : (
           <button
             type="submit"
-            disabled={loading || !prompt.trim()}
-            className="flex-1 py-2 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand disabled:opacity-45 transition-colors"
+            disabled={!prompt.trim()}
+            className="px-3.5 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand disabled:opacity-45 transition-colors"
           >
-            {loading ? "Staging Shadow Draft..." : proposal ? "Refine Shadow Draft" : "Preview in Shadow Draft"}
+            {proposal ? "Refine" : "Run"}
           </button>
-          {loading && (
-            <button type="button" onClick={cancel} className="px-3 rounded border border-hairline text-xs text-muted">
-              Cancel
-            </button>
-          )}
-        </div>
-        <label className="flex items-center gap-1.5 text-[10px] text-muted">
-          <input type="checkbox" checked={sendThumbnails} onChange={(e) => setSendThumbnails(e.target.checked)} />
-          Let the AI see small clip thumbnails
-        </label>
-        <p className="text-[10px] text-muted leading-snug">
-          With an AI key set, your request and timeline timings go to that provider. Clip names are sent only if you type
-          them.
-        </p>
+        )}
+        <details className="basis-full text-[11px] text-muted">
+          <summary>What the AI gets to see</summary>
+          <p className="mt-1.5 leading-snug">
+            With an AI key set, your request and timeline timings go to that provider. Clip names are sent only if you type
+            them.
+          </p>
+          <label className="mt-1.5 flex items-center gap-1.5">
+            <input type="checkbox" checked={sendThumbnails} onChange={(e) => setSendThumbnails(e.target.checked)} />
+            Also show it small pictures of the clips
+          </label>
+        </details>
       </form>
-    </div>
+    </section>
   );
 }

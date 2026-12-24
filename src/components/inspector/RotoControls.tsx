@@ -100,7 +100,7 @@ export function PathMaskControls({ seg }: { seg: VideoSegment }) {
           Keys: {keys.map((k) => `${(k.offsetUs / US_PER_SEC).toFixed(2)}s`).join(", ")}
         </p>
       )}
-      <label className="flex items-center justify-between p-2 rounded bg-void border border-hairline text-xs">
+      <label className="flex items-center justify-between p-2 rounded bg-field border border-hairline text-xs">
         <span className="text-ink">Invert shape</span>
         <input type="checkbox" checked={Boolean(mask.invert)} onChange={(e) => undoable(() => setMask({ invert: e.target.checked }))} />
       </label>

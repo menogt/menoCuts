@@ -159,21 +159,21 @@ export function InspectorPanel() {
   if (!selectedVideo && !selectedEffect && !selectedSticker && !selectedCaption && !selectedAudioSeg) {
     const activeAudio = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
     return (
-      <aside aria-label="Project Details Inspector" className="flex flex-col bg-surface border-l border-hairline w-full lg:w-80 shrink-0 min-h-0">
+      <aside aria-label="Project Details Inspector" className="flex flex-col bg-surface w-full min-h-0">
         <div className="px-4 py-3 border-b border-hairline">
-          <h2 className="text-xs font-semibold text-red-text">Details</h2>
+          <h2 className="text-xs font-semibold text-ink">Project</h2>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
           <div className="space-y-1.5">
             <label htmlFor="proj-name-input" className="text-muted block">Project Name</label>
-            <input id="proj-name-input" type="text" value={draft.name} onChange={(e) => setProjectName(e.target.value)} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-ink text-xs" />
+            <input id="proj-name-input" type="text" value={draft.name} onChange={(e) => setProjectName(e.target.value)} className="w-full px-2.5 py-1.5 rounded bg-field border border-hairline text-ink text-xs" />
           </div>
           <dl className="space-y-2.5 pt-2 border-t border-hairline">
             <div className="flex items-center justify-between">
               <dt className="text-muted">Aspect Ratio</dt>
               <dd className="flex gap-1">
                 {(["16:9", "9:16", "1:1"] as AspectRatio[]).map((r) => (
-                  <button key={r} type="button" onClick={() => setAspectRatio(r)} aria-pressed={draft.aspectRatio === r} className={`px-2 py-0.5 rounded font-mono text-[11px] border ${draft.aspectRatio === r ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"}`}>
+                  <button key={r} type="button" onClick={() => setAspectRatio(r)} aria-pressed={draft.aspectRatio === r} className={`px-2 py-0.5 rounded font-mono text-[11px] border ${draft.aspectRatio === r ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>
                     {r}
                   </button>
                 ))}
@@ -198,7 +198,7 @@ export function InspectorPanel() {
   // CASE 2: Sticker selected
   if (selectedSticker) {
     return (
-      <aside aria-label="Sticker Inspector" className="flex flex-col bg-surface border-l border-hairline w-full lg:w-80 shrink-0 min-h-0">
+      <aside aria-label="Sticker Inspector" className="flex flex-col bg-surface w-full min-h-0">
         <div className="flex items-center justify-between px-4 py-3 border-b border-hairline">
           <h2 className="text-xs font-semibold text-ink truncate">{selectedSticker.name}</h2>
           <button type="button" onClick={() => deleteSticker(selectedSticker.id)} className="px-2 py-1 rounded border border-red-brand/60 text-[11px] text-red-text hover:bg-red-cta hover:text-white">
@@ -208,7 +208,7 @@ export function InspectorPanel() {
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="st-lbl" className="text-xs text-muted">Label Text</label>
-            <input id="st-lbl" type="text" value={selectedSticker.labelText} onChange={(e) => updateSticker(selectedSticker.id, { labelText: e.target.value })} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink" />
+            <input id="st-lbl" type="text" value={selectedSticker.labelText} onChange={(e) => updateSticker(selectedSticker.id, { labelText: e.target.value })} className="w-full px-2.5 py-1.5 rounded bg-field border border-hairline text-xs text-ink" />
           </div>
           <StickerControls st={selectedSticker} draft={draft} />
           <SliderRow id="st-sc" recordUndo label="Scale" value={selectedSticker.scale} min={0.3} max={2.4} display={`${Math.round(selectedSticker.scale * 100)}%`} onChange={(scale) => updateSticker(selectedSticker.id, { scale })} />
@@ -224,7 +224,7 @@ export function InspectorPanel() {
     const sorted = [...draft.effects].sort((a, b) => a.zOrder - b.zOrder);
     const idx = sorted.findIndex((e) => e.id === selectedEffect.id);
     return (
-      <aside aria-label="Effect Inspector" className="flex flex-col bg-surface border-l border-hairline w-full lg:w-80 shrink-0 min-h-0">
+      <aside aria-label="Effect Inspector" className="flex flex-col bg-surface w-full min-h-0">
         <div className="flex items-center justify-between px-4 py-3 border-b border-hairline">
           <h2 className="text-xs font-semibold text-ink truncate">{selectedEffect.name}</h2>
           <button type="button" onClick={() => removeEffect(selectedEffect.id)} className="px-2 py-1 rounded border border-red-brand/60 text-[11px] text-red-text hover:bg-red-cta hover:text-white">
@@ -232,27 +232,27 @@ export function InspectorPanel() {
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+          <label className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
             <span className="text-ink">Effect Enabled</span>
             <input type="checkbox" checked={selectedEffect.enabled} onChange={(e) => updateEffect(selectedEffect.id, { enabled: e.target.checked })} />
           </label>
           <SliderRow id="sel-fx-int" recordUndo label="Intensity" value={selectedEffect.intensity} min={0} max={1} onChange={(intensity) => updateEffect(selectedEffect.id, { intensity })} />
           {selectedEffect.strength && (
-            <div className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+            <div className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
               <span className="text-muted">Strength follows a curve</span>
               <button type="button" onClick={() => updateEffect(selectedEffect.id, { strength: undefined })} className="px-2 py-1 rounded border border-hairline text-[11px] text-ink">Make constant</button>
             </div>
           )}
           <SliderRow id="sel-fx-spd" recordUndo label="Speed" value={selectedEffect.speed} min={0.1} max={2} onChange={(speed) => updateEffect(selectedEffect.id, { speed })} />
-          <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+          <label className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
             <span className="text-muted">Sync Strength to Song Beats</span>
             <input type="checkbox" checked={selectedEffect.beatReactive} onChange={(e) => updateEffect(selectedEffect.id, { beatReactive: e.target.checked })} />
           </label>
           {selectedEffect.kind === "beat-dip" && <BeatDipControls fx={selectedEffect} draft={draft} />}
           <FollowControls kind="effect" follow={selectedEffect.follow} onChange={(follow) => updateEffect(selectedEffect.id, { follow })} />
           <div className="flex gap-2 pt-2 border-t border-hairline">
-            <button type="button" disabled={idx <= 0} onClick={() => reorderEffect(selectedEffect.id, -1)} className="flex-1 py-1.5 rounded border border-hairline bg-void text-xs text-ink disabled:opacity-35">Move Earlier</button>
-            <button type="button" disabled={idx >= sorted.length - 1} onClick={() => reorderEffect(selectedEffect.id, 1)} className="flex-1 py-1.5 rounded border border-hairline bg-void text-xs text-ink disabled:opacity-35">Move Later</button>
+            <button type="button" disabled={idx <= 0} onClick={() => reorderEffect(selectedEffect.id, -1)} className="flex-1 py-1.5 rounded border border-hairline bg-field text-xs text-ink disabled:opacity-35">Move Earlier</button>
+            <button type="button" disabled={idx >= sorted.length - 1} onClick={() => reorderEffect(selectedEffect.id, 1)} className="flex-1 py-1.5 rounded border border-hairline bg-field text-xs text-ink disabled:opacity-35">Move Later</button>
           </div>
         </div>
       </aside>
@@ -262,7 +262,7 @@ export function InspectorPanel() {
   // CASE 4: Caption selected
   if (selectedCaption) {
     return (
-      <aside aria-label="Caption Inspector" className="flex flex-col bg-surface border-l border-hairline w-full lg:w-80 shrink-0 min-h-0">
+      <aside aria-label="Caption Inspector" className="flex flex-col bg-surface w-full min-h-0">
         <div className="flex items-center justify-between px-4 py-3 border-b border-hairline">
           <h2 className="text-xs font-semibold text-ink">Text & Captions</h2>
           <button type="button" onClick={() => deleteCaption(selectedCaption.id)} className="px-2 py-1 rounded border border-red-brand/60 text-[11px] text-red-text hover:bg-red-cta hover:text-white">
@@ -272,7 +272,7 @@ export function InspectorPanel() {
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="sel-cap-txt" className="text-xs text-muted">Caption Words</label>
-            <input id="sel-cap-txt" type="text" value={selectedCaption.words.map((w) => w.text).join(" ")} onChange={(e) => editCaptionText(e.target.value)} className="w-full px-2.5 py-2 rounded bg-void border border-hairline text-xs text-ink" />
+            <input id="sel-cap-txt" type="text" value={selectedCaption.words.map((w) => w.text).join(" ")} onChange={(e) => editCaptionText(e.target.value)} className="w-full px-2.5 py-2 rounded bg-field border border-hairline text-xs text-ink" />
           </div>
           {selectedCaption.words.length > 0 && (
             <div className="space-y-1.5">
@@ -290,7 +290,7 @@ export function InspectorPanel() {
                         })
                       )
                     }
-                    className={`px-2 py-1 rounded border text-[11px] ${w.accent ? "border-red-brand bg-red-cta text-white" : "border-hairline bg-void text-muted hover:text-ink"}`}
+                    className={`px-2 py-1 rounded border text-[11px] ${w.accent ? "border-red-brand bg-red-cta text-white" : "border-hairline bg-field text-muted hover:text-ink"}`}
                   >
                     {w.text}
                   </button>
@@ -300,7 +300,7 @@ export function InspectorPanel() {
           )}
           <div className="space-y-1.5">
             <label htmlFor="sel-cap-style" className="text-xs text-muted">Animation Preset</label>
-            <select id="sel-cap-style" value={selectedCaption.style} onChange={(e) => updateCaptionProps(selectedCaption.id, { style: e.target.value as CaptionStylePreset })} className="w-full px-2.5 py-1.5 rounded bg-void border border-hairline text-xs text-ink">
+            <select id="sel-cap-style" value={selectedCaption.style} onChange={(e) => updateCaptionProps(selectedCaption.id, { style: e.target.value as CaptionStylePreset })} className="w-full px-2.5 py-1.5 rounded bg-field border border-hairline text-xs text-ink">
               <option value="zyper-cinematic">Zyper Cinematic</option>
               <option value="metal-3d">3D Metal Title</option>
               <option value="soft-serif">Soft Serif Subtitle</option>
@@ -340,7 +340,7 @@ export function InspectorPanel() {
                   className={`py-1 rounded border text-[11px] uppercase font-mono ${
                     (selectedCaption.align ?? "center") === al
                       ? "border-red-brand bg-elevated text-ink"
-                      : "border-hairline bg-void text-muted hover:text-ink"
+                      : "border-hairline bg-field text-muted hover:text-ink"
                   }`}
                 >
                   {al}
@@ -351,7 +351,7 @@ export function InspectorPanel() {
           <SliderRow id="sel-cap-size" recordUndo label="Font Size" value={selectedCaption.fontSizePx} min={24} max={96} step={1} display={`${selectedCaption.fontSizePx}px`} onChange={(fontSizePx) => updateCaptionProps(selectedCaption.id, { fontSizePx })} />
           <SliderRow id="sel-cap-x" recordUndo label="Horizontal Position" value={selectedCaption.xPercent ?? 50} min={5} max={95} step={1} display={`${selectedCaption.xPercent ?? 50}%`} onChange={(xPercent) => updateCaptionProps(selectedCaption.id, { xPercent })} />
           <SliderRow id="sel-cap-y" recordUndo label="Vertical Position" value={selectedCaption.yPercent} min={12} max={92} step={1} display={`${selectedCaption.yPercent}%`} onChange={(yPercent) => updateCaptionProps(selectedCaption.id, { yPercent })} />
-          <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+          <label className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
             <span className="text-ink">Place Text Behind Dark Subject</span>
             <input
               type="checkbox"
@@ -361,7 +361,7 @@ export function InspectorPanel() {
               }
             />
           </label>
-          <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+          <label className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
             <span className="text-ink">Move With The Clip&apos;s Camera</span>
             <input
               type="checkbox"
@@ -385,7 +385,7 @@ export function InspectorPanel() {
           : `R ${Math.round(selectedAudioSeg.pan * 100)}%`;
 
     return (
-      <aside aria-label="Audio Clip Inspector" className="flex flex-col bg-surface border-l border-hairline w-full lg:w-80 shrink-0 min-h-0">
+      <aside aria-label="Audio Clip Inspector" className="flex flex-col bg-surface w-full min-h-0">
         <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-hairline">
           <h2 className="text-xs font-semibold text-ink truncate">
             {selectedAudioMat?.name ?? "Audio Clip"}
@@ -400,7 +400,7 @@ export function InspectorPanel() {
         </div>
 
         {/* Audio Quick Actions */}
-        <div className="grid grid-cols-3 gap-1 px-3 py-2 border-b border-hairline bg-void">
+        <div className="grid grid-cols-3 gap-1 px-3 py-2 border-b border-hairline bg-field">
           <button
             type="button"
             onClick={splitAtPlayhead}
@@ -434,7 +434,7 @@ export function InspectorPanel() {
         </div>
 
         {/* Basic vs Voice FX Sub-Tabs */}
-        <div role="tablist" aria-label="Audio inspector sections" className="grid grid-cols-2 border-b border-hairline bg-void">
+        <div role="tablist" aria-label="Audio inspector sections" className="grid grid-cols-2 border-b border-hairline bg-field">
           <button
             role="tab"
             type="button"
@@ -466,7 +466,7 @@ export function InspectorPanel() {
         <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
           {audioSubTab === "basic" ? (
             <>
-              <div className="p-2.5 rounded bg-void border border-hairline font-mono text-[10.5px] text-muted space-y-1">
+              <div className="p-2.5 rounded bg-field border border-hairline font-mono text-[10.5px] text-muted space-y-1">
                 <p className="text-ink">
                   Start {(selectedAudioSeg.targetRange.startUs / US_PER_SEC).toFixed(2)}s | Dur{" "}
                   {(selectedAudioSeg.targetRange.durationUs / US_PER_SEC).toFixed(2)}s
@@ -545,7 +545,7 @@ export function InspectorPanel() {
                 onChange={(pan) => updateAudioSegment(selectedAudioSeg.id, { pan })}
               />
 
-              <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+              <label className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
                 <span className="text-ink">Noise Reduction (Rumble & Hiss)</span>
                 <input
                   type="checkbox"
@@ -627,7 +627,7 @@ export function InspectorPanel() {
                       className={`p-2 rounded border text-left transition-colors ${
                         active
                           ? "border-red-brand bg-elevated text-ink"
-                          : "border-hairline bg-void text-muted hover:text-ink"
+                          : "border-hairline bg-field text-muted hover:text-ink"
                       }`}
                     >
                       <p className="text-xs font-semibold text-ink">{fx.label}</p>
@@ -658,7 +658,7 @@ export function InspectorPanel() {
   const hslBand = draft.hsl[activeHsl];
 
   return (
-    <aside aria-label="Selected Video Clip Inspector" className="flex flex-col bg-surface border-l border-hairline w-full lg:w-80 shrink-0 min-h-0">
+    <aside aria-label="Selected Video Clip Inspector" className="flex flex-col bg-surface w-full min-h-0">
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-hairline">
         <h2 className="text-xs font-semibold text-ink truncate">
           {selectedVideoMat?.name ?? "Clip"}
@@ -669,7 +669,7 @@ export function InspectorPanel() {
         </button>
       </div>
 
-      <div role="tablist" aria-label="Clip properties" className="flex overflow-x-auto border-b border-hairline bg-void">
+      <div role="tablist" aria-label="Clip properties" className="flex flex-wrap gap-1 px-3 py-2 border-b border-hairline">
         {videoTabs.map((t) => (
           <button
             key={t.id}
@@ -677,8 +677,8 @@ export function InspectorPanel() {
             type="button"
             aria-selected={inspectorTab === t.id}
             onClick={() => setInspectorTab(t.id)}
-            className={`px-2.5 py-2 text-[11px] font-medium border-b-2 shrink-0 transition-colors ${
-              inspectorTab === t.id ? "border-red-brand text-ink bg-surface" : "border-transparent text-muted hover:text-ink"
+            className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+              inspectorTab === t.id ? "bg-elevated text-ink" : "text-muted hover:text-ink hover:bg-field"
             }`}
           >
             {t.label}
@@ -690,10 +690,10 @@ export function InspectorPanel() {
         {inspectorTab === "basic" && selectedVideo && (
           <>
             <div className="grid grid-cols-2 gap-1.5">
-              <button type="button" onClick={splitAtPlayhead} className="py-1.5 rounded border border-hairline bg-void text-xs text-ink hover:border-muted">Split (S)</button>
-              <button type="button" onClick={() => duplicateSegment(selectedVideo.id)} className="py-1.5 rounded border border-hairline bg-void text-xs text-ink hover:border-muted">Duplicate</button>
-              <button type="button" disabled={selectedVideoIdx <= 0} onClick={() => moveSegmentOrder(selectedVideo.id, -1)} className="py-1.5 rounded border border-hairline bg-void text-xs text-ink hover:border-muted disabled:opacity-35">Move Left</button>
-              <button type="button" disabled={selectedVideoIdx >= sameTrackVideos.length - 1} onClick={() => moveSegmentOrder(selectedVideo.id, 1)} className="py-1.5 rounded border border-hairline bg-void text-xs text-ink hover:border-muted disabled:opacity-35">Move Right</button>
+              <button type="button" onClick={splitAtPlayhead} className="py-1.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted">Split (S)</button>
+              <button type="button" onClick={() => duplicateSegment(selectedVideo.id)} className="py-1.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted">Duplicate</button>
+              <button type="button" disabled={selectedVideoIdx <= 0} onClick={() => moveSegmentOrder(selectedVideo.id, -1)} className="py-1.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted disabled:opacity-35">Move Left</button>
+              <button type="button" disabled={selectedVideoIdx >= sameTrackVideos.length - 1} onClick={() => moveSegmentOrder(selectedVideo.id, 1)} className="py-1.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted disabled:opacity-35">Move Right</button>
             </div>
 
             {/* Overlay PIP Track Switcher + Keyframe Diamond */}
@@ -703,18 +703,18 @@ export function InspectorPanel() {
                 onClick={() => toggleSegmentTrack(selectedVideo.id)}
                 className="py-1.5 rounded border border-hairline bg-elevated text-[11px] text-ink hover:border-red-brand"
               >
-                {selectedVideo.trackIndex === 0 ? "Move to V2 PIP" : "Move to V1 Main"}
+                {selectedVideo.trackIndex === 0 ? "Move to Overlay" : "Move to Main"}
               </button>
               <button
                 type="button"
                 onClick={() => toggleKeyframeAtPlayhead(selectedVideo.id)}
-                className="py-1.5 rounded border border-amber-400/60 bg-void text-[11px] text-amber-300 hover:bg-elevated"
+                className="py-1.5 rounded border border-amber-400/60 bg-field text-[11px] text-amber-300 hover:bg-elevated"
               >
                 + Keyframe ({selectedVideo.keyframes.length})
               </button>
             </div>
             {selectedVideo.keyframes.length > 0 && (
-              <div className="flex items-center justify-between px-2 py-1 rounded bg-void border border-hairline text-[10px] font-mono text-muted">
+              <div className="flex items-center justify-between px-2 py-1 rounded bg-field border border-hairline text-[10px] font-mono text-muted">
                 <span>{selectedVideo.keyframes.length} transform keyframe(s)</span>
                 <button type="button" onClick={() => clearKeyframes(selectedVideo.id)} className="text-red-text hover:underline">
                   Clear KFs
@@ -724,9 +724,9 @@ export function InspectorPanel() {
             <HitMovesNote seg={selectedVideo} draft={draft} />
 
             <div className="grid grid-cols-3 gap-1.5">
-              <button type="button" aria-pressed={selectedVideo.flipH} onClick={() => updateSegment(selectedVideo.id, { flipH: !selectedVideo.flipH })} className={`py-1.5 rounded border text-[11px] ${selectedVideo.flipH ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"}`}>Flip H</button>
-              <button type="button" aria-pressed={selectedVideo.flipV} onClick={() => updateSegment(selectedVideo.id, { flipV: !selectedVideo.flipV })} className={`py-1.5 rounded border text-[11px] ${selectedVideo.flipV ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"}`}>Flip V</button>
-              <button type="button" onClick={() => updateSegment(selectedVideo.id, { rotationDeg: ((selectedVideo.rotationDeg + 90 + 180) % 360) - 180 })} className="py-1.5 rounded border border-hairline bg-void text-[11px] text-muted hover:text-ink">Rotate 90</button>
+              <button type="button" aria-pressed={selectedVideo.flipH} onClick={() => updateSegment(selectedVideo.id, { flipH: !selectedVideo.flipH })} className={`py-1.5 rounded border text-[11px] ${selectedVideo.flipH ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>Flip H</button>
+              <button type="button" aria-pressed={selectedVideo.flipV} onClick={() => updateSegment(selectedVideo.id, { flipV: !selectedVideo.flipV })} className={`py-1.5 rounded border text-[11px] ${selectedVideo.flipV ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>Flip V</button>
+              <button type="button" onClick={() => updateSegment(selectedVideo.id, { rotationDeg: ((selectedVideo.rotationDeg + 90 + 180) % 360) - 180 })} className="py-1.5 rounded border border-hairline bg-field text-[11px] text-muted hover:text-ink">Rotate 90</button>
             </div>
 
             <div className="pt-3 border-t border-hairline space-y-3">
@@ -742,7 +742,7 @@ export function InspectorPanel() {
               {selectedVideo.trackIndex === 0 && (
                 <>
                   <SliderRow id="clip-mblur" recordUndo label="Camera motion blur" value={selectedVideo.motionBlur ?? 0} min={0} max={1.5} display={`${Math.round((selectedVideo.motionBlur ?? 0) * 100)}%`} onChange={(motionBlur) => updateSegment(selectedVideo.id, { motionBlur })} />
-                  <button type="button" aria-pressed={!!selectedVideo.mirrorEdges} onClick={() => updateSegment(selectedVideo.id, { mirrorEdges: !selectedVideo.mirrorEdges })} className={`w-full py-1.5 rounded border text-[11px] ${selectedVideo.mirrorEdges ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"}`}>Mirror edges</button>
+                  <button type="button" aria-pressed={!!selectedVideo.mirrorEdges} onClick={() => updateSegment(selectedVideo.id, { mirrorEdges: !selectedVideo.mirrorEdges })} className={`w-full py-1.5 rounded border text-[11px] ${selectedVideo.mirrorEdges ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>Mirror edges</button>
                 </>
               )}
             </div>
@@ -769,7 +769,7 @@ export function InspectorPanel() {
                     aria-pressed={selectedVideo.animIn === a.id}
                     onClick={() => updateSegment(selectedVideo.id, { animIn: a.id })}
                     className={`py-1.5 px-2 rounded border text-xs ${
-                      selectedVideo.animIn === a.id ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-void text-muted hover:text-ink"
+                      selectedVideo.animIn === a.id ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-field text-muted hover:text-ink"
                     }`}
                   >
                     {a.label}
@@ -789,7 +789,7 @@ export function InspectorPanel() {
                     aria-pressed={selectedVideo.animOut === a.id}
                     onClick={() => updateSegment(selectedVideo.id, { animOut: a.id })}
                     className={`py-1.5 px-2 rounded border text-xs ${
-                      selectedVideo.animOut === a.id ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-void text-muted hover:text-ink"
+                      selectedVideo.animOut === a.id ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-field text-muted hover:text-ink"
                     }`}
                   >
                     {a.label}
@@ -828,7 +828,7 @@ export function InspectorPanel() {
                         },
                       })
                     }
-                    className="w-full px-1.5 py-1 rounded bg-void border border-hairline text-[11px] text-ink"
+                    className="w-full px-1.5 py-1 rounded bg-field border border-hairline text-[11px] text-ink"
                   >
                     <option value="none">None</option>
                     <option value="zoom-in-settle">Zoom In Settle</option>
@@ -853,7 +853,7 @@ export function InspectorPanel() {
                         },
                       })
                     }
-                    className="w-full px-1.5 py-1 rounded bg-void border border-hairline text-[11px] text-ink"
+                    className="w-full px-1.5 py-1 rounded bg-field border border-hairline text-[11px] text-ink"
                   >
                     <option value="none">None</option>
                     <option value="zoom-out-suction">Zoom Out Suction</option>
@@ -960,7 +960,7 @@ recordUndo
                       )
                     }
                     className={`p-2 rounded border text-left ${
-                      selectedVideo.speedCurve === c.id ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-void text-muted hover:text-ink"
+                      selectedVideo.speedCurve === c.id ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"
                     }`}
                   >
                     <p className="text-xs font-semibold text-ink">{c.label}</p>
@@ -981,7 +981,7 @@ recordUndo
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               {(["contain", "cover"] as const).map((mode) => (
-                <button key={mode} type="button" aria-pressed={selectedVideo.fitMode === mode} onClick={() => updateSegment(selectedVideo.id, { fitMode: mode })} className={`py-1.5 rounded border text-xs ${selectedVideo.fitMode === mode ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-void text-muted hover:text-ink"}`}>
+                <button key={mode} type="button" aria-pressed={selectedVideo.fitMode === mode} onClick={() => updateSegment(selectedVideo.id, { fitMode: mode })} className={`py-1.5 rounded border text-xs ${selectedVideo.fitMode === mode ? "border-red-brand bg-elevated text-ink font-medium" : "border-hairline bg-field text-muted hover:text-ink"}`}>
                   {mode === "contain" ? "Fit Frame" : "Fill Frame"}
                 </button>
               ))}
@@ -997,7 +997,7 @@ recordUndo
           <div className="space-y-4">
             <p className="font-mono text-[10px] uppercase text-muted">Original Clip Audio</p>
             <SliderRow id="clip-vol" recordUndo label="Clip Volume" value={selectedVideo.volume} min={0} max={1} display={`${Math.round(selectedVideo.volume * 100)}%`} onChange={(volume) => updateSegment(selectedVideo.id, { volume })} />
-            <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+            <label className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
               <span className="text-ink">Mute Clip Audio</span>
               <input type="checkbox" checked={selectedVideo.muted} onChange={(e) => updateSegment(selectedVideo.id, { muted: e.target.checked })} />
             </label>
@@ -1032,7 +1032,7 @@ recordUndo
                     setExtracting(false);
                   }
                 }}
-                className="w-full py-2 rounded border border-hairline bg-void text-xs text-ink hover:border-red-brand disabled:opacity-40"
+                className="w-full py-2 rounded border border-hairline bg-field text-xs text-ink hover:border-red-brand disabled:opacity-40"
               >
                 {extracting ? "Extracting Audio..." : "Extract Audio to Track"}
               </button>
@@ -1072,7 +1072,7 @@ recordUndo
               { key: "gamma", title: "Gamma (Midtones)", min: 0.5, max: 1.6 },
               { key: "gain", title: "Gain (Highlights)", min: 0.5, max: 1.6 },
             ] as const).map((w) => (
-              <div key={w.key} className="p-2.5 rounded bg-void border border-hairline space-y-2">
+              <div key={w.key} className="p-2.5 rounded bg-field border border-hairline space-y-2">
                 <p className="text-[11px] font-mono uppercase text-ink">{w.title}</p>
                 <SliderRow id={`w-${w.key}-r`} label="Red" value={draft.colorWheels[w.key][0]} min={w.min} max={w.max} onChange={(v) => updateWheelAxis(w.key, 0, v)} />
                 <SliderRow id={`w-${w.key}-g`} label="Green" value={draft.colorWheels[w.key][1]} min={w.min} max={w.max} onChange={(v) => updateWheelAxis(w.key, 1, v)} />
@@ -1087,13 +1087,13 @@ recordUndo
           <div className="space-y-3">
             <div className="grid grid-cols-4 gap-1.5">
               {HSL_CHANNELS.map((ch) => (
-                <button key={ch.id} type="button" onClick={() => setActiveHsl(ch.id)} aria-pressed={activeHsl === ch.id} className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[11px] ${activeHsl === ch.id ? "border-ink bg-elevated text-ink font-medium" : "border-hairline bg-void text-muted hover:text-ink"}`}>
+                <button key={ch.id} type="button" onClick={() => setActiveHsl(ch.id)} aria-pressed={activeHsl === ch.id} className={`flex items-center gap-1 px-1.5 py-1 rounded border text-[11px] ${activeHsl === ch.id ? "border-ink bg-elevated text-ink font-medium" : "border-hairline bg-field text-muted hover:text-ink"}`}>
                   <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: ch.swatch }} aria-hidden="true" />
                   <span className="truncate">{ch.label}</span>
                 </button>
               ))}
             </div>
-            <div className="p-3 rounded bg-void border border-hairline space-y-2.5">
+            <div className="p-3 rounded bg-field border border-hairline space-y-2.5">
               <p className="text-xs font-semibold text-ink capitalize">{activeHsl} Band</p>
               <SliderRow id="hsl-h" label="Hue" value={hslBand.hue} min={-30} max={30} step={0.5} display={`${hslBand.hue.toFixed(1)} deg`} onChange={(hue) => updateHslChannel(activeHsl, { hue })} />
               <SliderRow id="hsl-s" label="Saturation" value={hslBand.saturation} min={-1} max={1} onChange={(saturation) => updateHslChannel(activeHsl, { saturation })} />
@@ -1144,7 +1144,7 @@ recordUndo
                         className={`py-1.5 px-2 rounded border text-xs ${
                           active
                             ? "border-red-brand bg-elevated text-ink font-medium"
-                            : "border-hairline bg-void text-muted hover:text-ink"
+                            : "border-hairline bg-field text-muted hover:text-ink"
                         }`}
                       >
                         {m.label}
@@ -1164,7 +1164,7 @@ recordUndo
                         selectedVideoMat?.kind === "video" || selectedVideoMat?.kind === "image";
 
                       return (
-                        <div className="p-2.5 rounded bg-void border border-hairline space-y-2">
+                        <div className="p-2.5 rounded bg-field border border-hairline space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <span
                               className={`inline-flex items-center px-2 py-0.5 rounded font-mono text-[10px] border ${
@@ -1272,7 +1272,7 @@ recordUndo
                             },
                           })
                         }
-                        className="w-full px-2 py-1.5 rounded bg-void border border-hairline text-xs text-ink"
+                        className="w-full px-2 py-1.5 rounded bg-field border border-hairline text-xs text-ink"
                       >
                         <option value="emerald-studio">Emerald Backlit Studio</option>
                         <option value="feet-stage">Dual-Zone Lit Floor Stage</option>
@@ -1318,7 +1318,7 @@ recordUndo
                         })
                       }
                     />
-                    <label className="flex items-center justify-between p-2 rounded bg-void border border-hairline text-xs">
+                    <label className="flex items-center justify-between p-2 rounded bg-field border border-hairline text-xs">
                       <span className="text-ink">Tuck Stickers Behind Subject</span>
                       <input
                         type="checkbox"
@@ -1339,7 +1339,7 @@ recordUndo
               </div>
             )}
             <div className="space-y-3">
-              <label className="flex items-center justify-between p-2.5 rounded bg-void border border-hairline text-xs">
+              <label className="flex items-center justify-between p-2.5 rounded bg-field border border-hairline text-xs">
                 <span className="font-semibold text-ink">Chroma Key (Green Screen)</span>
                 <input type="checkbox" checked={draft.chromaKey.enabled} onChange={(e) => updateChromaKey({ enabled: e.target.checked })} />
               </label>

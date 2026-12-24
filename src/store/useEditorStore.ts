@@ -1879,7 +1879,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({
       shadowProposal: proposal,
       previewingShadow: true,
-      statusNotice: `Shadow Draft ready (${proposal.ops.length} ops). Previewing live.`,
+      statusNotice: "This is a preview. Apply it or discard it.",
     }),
 
   setPreviewingShadow: (previewingShadow) => set({ previewingShadow }),
@@ -1912,5 +1912,5 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   discardShadowProposal: () =>
-    set({ shadowProposal: null, previewingShadow: false, statusNotice: "Discarded Shadow Draft." }),
+    set({ shadowProposal: null, previewingShadow: false, statusNotice: "Discarded. Your timeline is unchanged." }),
 }));

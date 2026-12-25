@@ -84,7 +84,7 @@ export function ProjectMenu() {
         aria-expanded={open}
         title={message || "Projects"}
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-2 h-8 max-w-[38vw] sm:max-w-sm px-3 rounded-full border border-hairline bg-field/70 hover:bg-elevated text-xs"
+        className="flex items-center gap-2 h-8 lg:h-7 max-w-[38vw] sm:max-w-sm px-3 rounded-full border border-hairline bg-field/70 hover:bg-elevated text-xs"
       >
         <span className="text-ink font-medium truncate">{name}</span>
         {status !== "new" && (

@@ -494,7 +494,7 @@ export function StudioShell() {
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-void text-ink lg:overflow-hidden">
-      <header className="h-12 px-3 flex lg:grid lg:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 sm:gap-3 topbar border-b border-hairline shrink-0">
+      <header className="h-12 lg:h-10 px-3 flex lg:grid lg:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 sm:gap-3 topbar border-b border-hairline shrink-0">
         <div className="flex items-center gap-2 min-w-0 max-sm:shrink-0">
           <img
             src="/brand/menocuts-icon.png?v=2"
@@ -517,7 +517,7 @@ export function StudioShell() {
             href="https://github.com/menogt/menoCuts"
             target="_blank"
             rel="noopener noreferrer"
-            className="hidden md:inline-flex w-8 h-8 items-center justify-center rounded text-muted hover:text-ink hover:bg-elevated"
+            className="hidden md:inline-flex w-8 h-8 lg:h-7 items-center justify-center rounded text-muted hover:text-ink hover:bg-elevated"
             aria-label="menoCuts on GitHub"
             title="menoCuts on GitHub"
           >
@@ -526,7 +526,7 @@ export function StudioShell() {
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="hidden md:inline-flex w-8 h-8 items-center justify-center rounded text-muted hover:text-ink hover:bg-elevated"
+            className="hidden md:inline-flex w-8 h-8 lg:h-7 items-center justify-center rounded text-muted hover:text-ink hover:bg-elevated"
             aria-label="Shortcuts"
             title="Keyboard shortcuts"
           >
@@ -539,7 +539,7 @@ export function StudioShell() {
               setAiDrawerOpen(!aiDrawerOpen);
               setMobilePane("inspector");
             }}
-            className={`hidden lg:flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-medium transition-colors ${
+            className={`hidden lg:flex items-center gap-1.5 h-7 px-3 rounded-full border text-xs font-medium transition-colors ${
               aiDrawerOpen || shadowProposal
                 ? "border-overlay-edge bg-overlay text-white"
                 : "border-overlay-edge/60 text-ink hover:bg-overlay"
@@ -556,7 +556,7 @@ export function StudioShell() {
               setExportError(null);
               setExportOpen(true);
             }}
-            className="cta h-8 px-4 rounded-full text-white text-xs font-semibold"
+            className="cta h-8 lg:h-7 px-4 rounded-full text-white text-xs font-semibold"
           >
             Export
           </button>

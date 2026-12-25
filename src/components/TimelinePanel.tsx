@@ -982,7 +982,7 @@ export function TimelinePanel() {
       ) : (
         <div className="flex overflow-x-auto bg-rail max-h-72 lg:max-h-[40vh] overflow-y-auto">
           <div className="w-32 sm:w-40 shrink-0 border-r border-hairline bg-surface select-none">
-            <div className="h-8 px-2 flex items-center justify-between border-b border-hairline font-mono text-[10px] text-muted">
+            <div className="h-8 lg:h-6 px-2 flex items-center justify-between border-b border-hairline font-mono text-[10px] text-muted">
               <span>{song ? `${Math.round(song.beatMap.bpm)} BPM` : "No song"}</span>
               <span>{draft.fps} fps</span>
             </div>
@@ -1007,7 +1007,7 @@ export function TimelinePanel() {
                 onPointerMove={handleRulerMove}
                 onPointerUp={handleRulerUp}
                 onPointerCancel={handleRulerUp}
-                className="ruler relative h-8 border-b border-hairline cursor-ew-resize"
+                className="ruler relative h-8 lg:h-6 border-b border-hairline cursor-ew-resize"
                 style={{ "--tick": `${((tickStep / 5) * US_PER_SEC * areaWidth) / displayDurationUs}px` } as CSSProperties}
               >
                 {rulerTicks.map((sec) => {
@@ -1028,7 +1028,7 @@ export function TimelinePanel() {
                   <span
                     key={us}
                     aria-hidden="true"
-                    className="pointer-events-none absolute bottom-1.5 w-[5px] h-[5px] -ml-[2.5px] rounded-full bg-red-brand shadow-[0_0_6px_rgba(239,68,68,.8)]"
+                    className="pointer-events-none absolute bottom-1.5 lg:bottom-[3px] w-[5px] h-[5px] -ml-[2.5px] rounded-full bg-red-brand shadow-[0_0_6px_rgba(239,68,68,.8)]"
                     style={{ left: `${(us / displayDurationUs) * 100}%` }}
                   />
                 ))}
@@ -1523,7 +1523,7 @@ export function TimelinePanel() {
                   onPointerMove={handleRulerMove}
                   onPointerUp={handleRulerUp}
                   onPointerCancel={handleRulerUp}
-                  className="playhead-grip pointer-events-auto absolute top-0 -left-[11px] w-[22px] h-8 cursor-ew-resize"
+                  className="playhead-grip pointer-events-auto absolute top-0 -left-[11px] w-[22px] h-8 lg:h-6 cursor-ew-resize"
                 />
                 <span ref={timeTagRef} className={`absolute top-1 left-3 px-1.5 py-1 rounded-md bg-red-cta text-white text-[10px] font-medium leading-none tabular-nums transition-opacity ${scrubbing ? "opacity-100" : "opacity-0"}`} />
               </div>

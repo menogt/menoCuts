@@ -50,7 +50,7 @@ export function ConnectAi() {
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-1.5 h-8 px-2.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted/70 whitespace-nowrap"
+        className="flex items-center gap-1.5 h-8 lg:h-7 px-2.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted/70 whitespace-nowrap"
       >
         <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${doing ? "bg-emerald-400 animate-pulse" : DOT[status]}`} />
         Connect AI

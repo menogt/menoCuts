@@ -306,7 +306,7 @@ export function LeftLibraryPanel() {
       <div
         role="tablist"
         aria-label="Asset categories"
-        className="grid grid-cols-7 lg:flex lg:flex-col lg:w-[74px] shrink-0 lg:gap-1 lg:overflow-y-auto lg:border-r border-b lg:border-b-0 border-hairline bg-rail p-1.5"
+        className="grid grid-cols-7 lg:flex lg:flex-col lg:w-[60px] shrink-0 lg:gap-0.5 lg:overflow-y-auto lg:border-r border-b lg:border-b-0 border-hairline bg-rail p-1.5 lg:p-1"
       >
         {tabs.map((tab) => {
           const active = leftTab === tab.id;
@@ -317,7 +317,7 @@ export function LeftLibraryPanel() {
               type="button"
               aria-selected={active}
               onClick={() => setLeftTab(tab.id)}
-              className={`flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[10px] font-medium transition-colors ${
+              className={`flex flex-col items-center justify-center gap-1 lg:gap-[3px] py-2 lg:py-1 rounded-lg text-[10px] lg:leading-[12px] lg:tracking-tight font-medium transition-colors ${
                 active ? "rail-on text-ink" : "text-muted hover:text-ink hover:bg-field"
               }`}
             >

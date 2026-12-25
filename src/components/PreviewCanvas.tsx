@@ -41,7 +41,7 @@ const VIEWS = [
   { id: "split", label: "Split", title: "Before and after the grade, with a line you can drag" },
   { id: "raw", label: "Raw + Edit", title: "The untouched footage above the edit. The export shows it like this too" },
 ] as const;
-const ROUND = "w-8 h-8 rounded-full inline-flex items-center justify-center text-muted hover:text-ink hover:bg-elevated";
+const ROUND = "w-8 h-8 lg:w-7 lg:h-7 rounded-full inline-flex items-center justify-center text-muted hover:text-ink hover:bg-elevated";
 const TOGGLE = "h-7 px-2 rounded text-[11px] font-medium transition-colors";
 
 export function PreviewCanvas() {
@@ -512,7 +512,7 @@ export function PreviewCanvas() {
         </div>
       </div>
 
-      <div className="flex flex-wrap @[560px]:grid @[560px]:grid-cols-[1fr_auto_1fr] items-center justify-center gap-x-3 gap-y-2 px-3 py-2 bg-bar border-y border-hairline">
+      <div className="flex flex-wrap @[560px]:grid @[560px]:grid-cols-[1fr_auto_1fr] items-center justify-center gap-x-3 gap-y-2 px-3 py-2 lg:py-1 bg-bar border-y border-hairline">
         <div role="group" aria-label="View" className="hidden @[560px]:flex w-fit items-center gap-0.5 p-0.5 rounded-full border border-hairline bg-void">
           {VIEWS.map(({ id, label, title }) => (
             <button
@@ -524,7 +524,7 @@ export function PreviewCanvas() {
                 if (compareSplitEnabled !== (id === "split")) setCompareSplitEnabled(id === "split");
                 if (choperisCompare !== (id === "raw")) setChoperisCompare(id === "raw");
               }}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
+              className={`px-2.5 py-1 lg:py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
                 view === id ? "bg-elevated text-ink" : "text-muted hover:text-ink"
               }`}
             >
@@ -542,7 +542,7 @@ export function PreviewCanvas() {
             onClick={togglePlaying}
             aria-label={isPlaying ? "Pause" : "Play"}
             title={`${isPlaying ? "Pause" : "Play"} (Space)`}
-            className="w-9 h-9 rounded-full bg-ink text-void inline-flex items-center justify-center hover:bg-white active:scale-95 transition-transform"
+            className="w-9 h-9 lg:w-7 lg:h-7 rounded-full bg-ink text-void inline-flex items-center justify-center hover:bg-white active:scale-95 transition-transform"
           >
             <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4" aria-hidden="true">
               <path d={isPlaying ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M8 4.500v15L20 12 8 4.500z"} />

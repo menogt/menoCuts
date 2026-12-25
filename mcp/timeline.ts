@@ -18,6 +18,7 @@ import {
 import { SFX_CATALOG } from "../src/engine/audioEngine";
 import { STICKER_CATALOG } from "../src/engine/overlays";
 import { AD_RECIPE } from "./adRecipe";
+import { TECHNIQUES } from "./guide";
 import { endUs } from "../src/engine/aiDirectorGrid";
 import { addHits, canHit, hasHitMoves, HIT_ID, onFrameUs, removeHits } from "../src/engine/hitMoves";
 import { landOn, momentsOf, shotAround } from "../src/engine/landing";
@@ -820,6 +821,10 @@ export function finish(draft: DraftDocument): DraftDocument {
 export const followsMusic = (draft: DraftDocument) =>
   [draft.videoSegments, draft.captions, draft.effects, draft.stickers].some((list) => (list as Array<{ follow?: MusicFollow[] }>).some((x) => x.follow?.length));
 
+/** The first hard cut of the footage inside this stretch. The scan can be a frame off, so the very ends do not count */
+export const cutInside = (material: VideoMaterial | undefined, fromUs: number, toUs: number) =>
+  material?.sceneCuts?.cutsUs.find((t) => t > fromUs + 60_000 && t < toUs - 60_000);
+
 /** Things that are allowed but usually mistakes */
 export function warnings(draft: DraftDocument, hasMatte: (id: string) => boolean): string[] {
   const out: string[] = [];
@@ -835,6 +840,11 @@ export function warnings(draft: DraftDocument, hasMatte: (id: string) => boolean
   const moves = ["bend", "blur", "shake", "turn", "x", "y"];
   const open = v1.filter((s) => !s.mirrorEdges && !s.motionBlur && s.follow?.some((f) => moves.includes(f.value)));
   if (open.length) out.push(`These clips follow the music without mirror_edges or motion_blur, so black edges can show and bend and blur do nothing: ${open.map((s) => s.id).join(", ")}`);
+  const crossing = draft.videoSegments.flatMap((s) => {
+    const cut = cutInside(draft.materials.videos.find((m) => m.id === s.materialId), s.sourceRange.startUs, s.sourceRange.startUs + s.sourceRange.durationUs);
+    return cut === undefined ? [] : [`${s.id} (footage cut at ${sec(cut)} s)`];
+  });
+  if (crossing.length) out.push(`These clips run over a cut in the footage, so another shot shows up inside them: ${crossing.slice(0, 6).join(", ")}${crossing.length > 6 ? ` and ${crossing.length - 6} more` : ""}. Change source_start or source_duration, unless it is meant`);
   if (followsMusic(draft) && !activeBeatMap(draft)) out.push("Something follows the music, but the project has no song. Place one with set_project");
   // A song the person dropped in lies on the timeline already, and the agent's own one comes on top
   const songs = draft.audioSegments.filter((a) => !a.muted && a.volume > 0.2 && a.targetRange.durationUs > 8 * US_PER_SEC);
@@ -902,6 +912,7 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
   const pick = <T extends { id: string }>(list: T[]) => (ids ? list.filter((x) => ids.includes(x.id)) : list);
   const full = Boolean(ids);
   const song = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
+  const { plan, shots: seen = [] } = draft.director ?? {};
   const items = {
     clips: pick(draft.videoSegments).map((s) => describeClip(draft, s, full)),
     texts: pick(draft.captions).map((c) => trim({
@@ -921,6 +932,7 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
     grade: trim(Object.fromEntries(Object.entries(grade).map(([k, v]) => [k, v || undefined]))),
     lut: lutId === "none" ? undefined : { id: lutId, strength: lutIntensity },
     song: song && { media: song.name, bpm: song.beatMap.bpm },
+    idea: plan?.idea, shots_noted: seen.length || undefined,
     media: describeMedia(draft),
     ...items,
   };
@@ -1131,7 +1143,7 @@ const BACKGROUNDS: Record<ClipMaskBgMode, string> = {
   "teal-bloom": "soft teal glow", "teal-bloom-dark": "the same, darker", "teal-stage": "black above a bright teal floor", "night-sky": "near-black blue with drifting stars",
 };
 
-export const OPTION_KINDS = ["transitions", "effects", "stickers", "light-fx", "text-styles", "speed-curves", "cutout-backgrounds", "motion", "luts", "sounds", "ad-recipe"] as const;
+export const OPTION_KINDS = ["transitions", "effects", "stickers", "light-fx", "text-styles", "speed-curves", "cutout-backgrounds", "motion", "luts", "sounds", "ad-recipe", "techniques"] as const;
 export function listOptions(kind: (typeof OPTION_KINDS)[number]): unknown {
   switch (kind) {
     case "transitions": return TRANSITION_CATALOG.map((t) => `${t.kind}: ${t.desc}`);
@@ -1144,6 +1156,7 @@ export function listOptions(kind: (typeof OPTION_KINDS)[number]): unknown {
     case "motion": return { in: RIG_IN_PRESETS, out: RIG_OUT_PRESETS };
     case "sounds": return SFX_CATALOG.map((s) => `sfx:${s.kind}: ${s.description}, ${s.durationSec} s`);
     case "ad-recipe": return AD_RECIPE;
+    case "techniques": return TECHNIQUES.split("\n").map((line) => line.slice(2));
     case "luts": return createBuiltInLuts().map((l) => `${l.id}: ${l.description}`);
   }
 }

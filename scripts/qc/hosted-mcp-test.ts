@@ -71,6 +71,31 @@ async function main() {
   check("find_cuts", !r.error && JSON.parse(r.raw).cuts.length > 0, r);
   r = await call("get_beats", { from: 0, to: 5 });
   check("get_beats", !r.error && /bpm/.test(r.raw), r);
+
+  // The director tools
+  r = await call("list_shots", { media: "apothecary_raw.mp4" }, "shots");
+  if (/wait_for_job/.test(r.raw)) {
+    await wait();
+    r = await call("list_shots", { media: "apothecary_raw.mp4" }, "shots");
+  }
+  const names = [...new Set(r.raw.match(/\b[A-Z]{1,2}\d+\.\d\b/g) ?? [])];
+  check("list_shots shows named shots", !r.error && r.picture > 20_000 && names.length > 3, r);
+  r = await call("note_shots", { shots: names.slice(0, 4).map((shot, i) => ({ shot, who: "girl", size: i % 2 ? "close" : "wide", feeling: "calm", strength: i + 2 })) });
+  check("note_shots", !r.error && /4 shot\(s\) noted/.test(r.raw), r);
+  r = await call("fit_blueprint", { blueprint: "duel", media: "rztrc_audio.mp3", length: 12 });
+  if (/wait_for_job/.test(r.raw)) {
+    await wait();
+    r = await call("fit_blueprint", { blueprint: "duel", media: "rztrc_audio.mp3", length: 12 });
+  }
+  check("fit_blueprint", !r.error && /slots/.test(r.raw), r);
+  r = await call("plan_edit", { idea: "She finds what nobody else sees", lead: "girl", build: true, shots: names.slice(0, 4).map((shot, i) => ({ at: i, duration: 1, shot, job: `step ${i + 1}` })) });
+  check("plan_edit builds the rough cut", !r.error && /rough cut on V1/.test(r.raw), r);
+  r = await call("review_edit", {}, "review");
+  check("review_edit", !r.error && r.picture > 10_000 && /"score"/.test(r.raw) && /nobody else sees/.test(r.raw), r);
+  const cutAt = Number(names[1].replace(/^[A-Z]+/, ""));
+  r = await call("set_clips", { replace_all: true, clips: [{ media: "apothecary_raw.mp4", start: 0, duration: 1, source_start: Math.max(0, cutAt - 0.5), source_duration: 1 }] });
+  check("set_clips warns about a cut inside a clip", !r.error && /run over a cut/.test(r.raw), r);
+
   r = await call("set_clips", {
     replace_all: true,
     clips: [

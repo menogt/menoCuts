@@ -467,6 +467,12 @@ export function repairDraft(damaged: unknown, keepPreviews = false): { draft: Dr
   })) as unknown as DraftDocument["captions"];
   draft.markers = keep("markers", "marker", (m) => isTime(m.timeUs)).map((item) => fit(item, { label: "", color: "#fe1f20" })) as unknown as DraftDocument["markers"];
 
+  const { director } = raw;
+  if (director !== undefined && !(isBag(director) && listOf(director.shots, (s) => typeof s.mediaId === "string" && isTime(s.startUs) && isTime(s.endUs)) && (director.plan === undefined || (isBag(director.plan) && typeof director.plan.idea === "string")))) {
+    delete draft.director;
+    lost++;
+  }
+
   if (!isTime(raw.durationUs) || raw.durationUs < 0) {
     const clips = [...draft.videoSegments, ...draft.audioSegments].map((s) => s.targetRange);
     draft.durationUs = [...clips, ...draft.captions, ...draft.effects, ...draft.stickers].reduce((end, x) => Math.max(end, x.startUs + x.durationUs), 0);

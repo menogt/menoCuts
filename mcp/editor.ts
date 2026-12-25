@@ -7,6 +7,7 @@ import type { AgentBridge } from "../src/components/agentBridge";
 import { readProjectFile, type ProjectFile, type ProjectLut, type ProjectMedia } from "../src/engine/projectFile";
 import type { DraftDocument, SfxKind } from "../src/engine/types";
 import { contactSheet, type Sheet, type SheetCell } from "./contactSheet";
+import { frames } from "./footage";
 import { EditError } from "./timeline";
 
 const LOCAL = "http://localhost:3120";
@@ -178,6 +179,12 @@ export class Editor {
 
   fileOf(id: string): string | undefined {
     return this.files.get(id);
+  }
+
+  async footageFrames(mediaId: string, times: number[]): Promise<Array<string | null>> {
+    const file = this.files.get(mediaId);
+    if (!file) throw new EditError("This footage was not imported by an agent, so its file is not known here. Import it with import_media");
+    return frames(file, times, 480);
   }
 
   async mattes(draft: DraftDocument): Promise<Set<string>> {

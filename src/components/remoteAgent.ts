@@ -51,6 +51,11 @@ const port: EditorPort = {
       playbackClock.setTimeUs(at);
     }
   },
+  footageFrames: async (id, times) => {
+    const images: Array<string | null> = [];
+    for (const t of times) images.push(await frameOf(id, t));
+    return images;
+  },
   makeCutout: (id, onProgress) => watched(onProgress, bridge.makeCutout(id)),
   ensureMusic: (id) => bridge.ensureMusic(id),
   ensureFootage: (onProgress, parts) => watched(onProgress, bridge.ensureFootage(parts)),

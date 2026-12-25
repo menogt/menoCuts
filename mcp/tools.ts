@@ -9,6 +9,9 @@ import type { DraftDocument, SfxKind } from "../src/engine/types";
 import type { AgentBridge } from "../src/components/agentBridge";
 import type { Sheet, SheetCell } from "./contactSheet";
 import {
+  blockAt, blueprintShape, describeNotes, fitBlueprint, isScanned, listBlueprints, noteSchema, noteShots, planEdit, planShape, reviewEdit, shotPage,
+} from "./director";
+import {
   BEAT_FIXES, beatFix, builtInSounds, changeHits, clipSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
   effectSchema, finish, followsMusic, footageNamed, footagePart, footageToLand, gradeSchema, HIT_LISTS, hitSchema, listOptions, onFrame, OPTION_KINDS, setClips,
   missedHits, setOverlays, setSounds, setTexts, songOf, soundSchema, stickerSchema, syncOptions, syncShape, textSchema, warnings,
@@ -24,6 +27,8 @@ export interface EditorPort {
   addSfx(kinds: SfxKind[]): Promise<void>;
   mattes(draft: DraftDocument): Promise<Set<string>>;
   sheet(cells: SheetCell[], columns: number): Promise<Sheet>;
+  /** Pictures of imported footage as base64 JPEG, null where there is none */
+  footageFrames(mediaId: string, times: number[]): Promise<Array<string | null>>;
   makeCutout(clipId: string, onProgress: (text: string) => void): Promise<string>;
   ensureMusic(audioId: string): Promise<void>;
   ensureFootage(onProgress: (text: string) => void, parts?: Parameters<AgentBridge["ensureFootage"]>[0]): Promise<void>;
@@ -214,6 +219,58 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
         await editor.ensureFootage((progress) => (state.progress = progress), { [id]: footagePart(part) });
         return describeMoments(await editor.draft(), id, part);
       });
+    }, { readOnly: true });
+
+  tool("list_shots", "Look through footage shot by shot: a picture of each shot with its name, length and how much moves in it. 20 shots a call; go on with `from` until the end. The first call for a video scans it, which can take a minute or two.",
+    { media: z.string().describe("Media name or id"), from: second.optional().describe("Second of the footage to go on from") },
+    async ({ media, from = 0 }) => {
+      const material = footageNamed(await editor.draft(), media);
+      const part = blockAt(Math.min(from, material.durationUs / 1e6));
+      if (!isScanned(material, part)) {
+        const scan = await quickOrJob("Scanning the footage", async (state) => {
+          await editor.ensureFootage((progress) => (state.progress = progress), { [material.id]: part });
+          return "Scanned. Call list_shots again";
+        });
+        if (job?.state === "running") return scan;
+      }
+      const page = shotPage(await editor.draft(), material.id, from);
+      if (!page.cells.length) return [text(page.text)];
+      const images = await editor.footageFrames(material.id, page.cells.map((c) => c.at));
+      const { image } = await editor.sheet(page.cells.map((c, i) => ({ label: c.label, image: images[i] })), Math.min(5, page.cells.length));
+      return [{ type: "image", data: image, mimeType: "image/jpeg" }, text(page.text)];
+    }, { readOnly: true });
+
+  tool("note_shots", "Write down what you saw in the shots: who, how near, the feeling, how strong. plan_edit and review_edit work with these notes, and they stay in the project. Without `shots` it reads them back, strongest first.",
+    { shots: z.array(noteSchema).min(1).max(60).optional() },
+    async ({ shots }) => {
+      if (!shots) {
+        const notes = describeNotes(await editor.draft());
+        return [text(notes.length ? { notes } : "Nothing is noted yet. Start with list_shots")];
+      }
+      const after = await editor.change((d) => noteShots(d, shots), `Agent: looked at ${shots.length} shot(s)`);
+      return [text({ done: `${shots.length} shot(s) noted`, noted_in_all: after.director?.shots.length })];
+    });
+
+  tool("fit_blueprint", "Lay the build of a proven edit over the song in use: when to hold, when to cut, how near each shot is and what it has to show, in seconds of this song. Without `blueprint` it says what each one is for.",
+    blueprintShape,
+    async ({ blueprint, ...rest }) => [text(blueprint ? fitBlueprint(await withMusic(rest.media), { blueprint, ...rest }) : listBlueprints())], { readOnly: true });
+
+  tool("plan_edit", "Plan the edit before you cut: one sentence for the idea, and a job for every shot. Says what is weak in it. build: true puts the plan on V1 as a rough cut without effects.",
+    planShape,
+    async (input) => {
+      const before = await editor.draft();
+      const { planned, clips, answer } = planEdit(before.audioSegments.length ? await withMusic() : before, input);
+      const after = await editor.change((d) => (input.build ? setClips({ ...d, director: planned.director }, clips, true) : { ...d, director: planned.director }), input.build ? "Agent: rough cut" : "Agent: plan");
+      return [text(input.build ? { ...answer, ...(await outcome(after, "rough cut on V1", after.videoSegments.map((s) => s.id))) } : answer)];
+    });
+
+  tool("review_edit", "A cold look at the edit on the timeline: what is weak in it, worst first, with a score, and every shot as a picture in order. Use it on the rough cut and again after every round of changes.",
+    {},
+    async () => {
+      const draft = await editor.draft();
+      const { answer, cells } = reviewEdit(draft.audioSegments.length ? await withMusic() : draft);
+      const { image } = await editor.sheet(cells.map((c) => ({ label: c.label, timeSec: onFrame(c.at) / 1e6 })), Math.min(6, cells.length));
+      return [{ type: "image", data: image, mimeType: "image/jpeg" }, text(answer)];
     }, { readOnly: true });
 
   tool("view_timeline", "Look at finished frames of the edit as a labelled contact sheet, exactly as they will be exported. " + (referenceFrames ? "With a reference video, each frame is shown beside the reference with a difference score (0 = same). " : "") + "Takes 10 seconds or more for a full sheet; ask for fewer frames to go faster.",

@@ -918,6 +918,26 @@ export interface LutPreset {
   data?: Uint8Array;
 }
 
+/** What an agent saw in one shot of the footage */
+export interface ShotNote {
+  mediaId: string;
+  startUs: number;
+  endUs: number;
+  who?: string;
+  size?: "wide" | "half" | "close" | "detail";
+  feeling?: string;
+  about?: string;
+  moves?: "left" | "right" | "in" | "out" | "still";
+  /** 1 = filler, 5 = the pictures people remember */
+  strength?: number;
+}
+
+/** The idea behind an edit, kept with it so that a later look can be measured against it */
+export interface DirectorNotes {
+  shots: ShotNote[];
+  plan?: { idea: string; lead?: string; blueprint?: string; dropUs?: number };
+}
+
 export interface DraftDocument {
   id: string;
   name: string;
@@ -945,6 +965,7 @@ export interface DraftDocument {
   /** The CC and MB switches of the preview. The export follows them too; absent = on */
   captionsEnabled?: boolean;
   motionBlurEnabled?: boolean;
+  director?: DirectorNotes;
 }
 
 export type SelectionTarget =

@@ -22,7 +22,7 @@ const { tools, tool, startJob } = createToolbox(editor, (file, times) => frames(
 /** An imported file's path, or a path given directly */
 async function footagePath(source: string): Promise<string> {
   if (path.isAbsolute(source)) return localFile(source);
-  const media = describeMedia(await editor.draft()).filter((m) => m.id === source || m.name.toLowerCase() === source.toLowerCase());
+  const media = describeMedia(await editor.draft()).filter((m) => m.id === source || [source, source.replace(/\.[a-z0-9]{2,4}$/i, "")].some((n) => m.name.toLowerCase() === n.toLowerCase()));
   const file = media.length === 1 ? editor.fileOf(media[0].id) : undefined;
   if (!file) throw new EditError(`"${source}" is neither an imported file nor a full path`);
   return file;
@@ -60,7 +60,10 @@ function named(media?: string, source?: string): string {
   return name;
 }
 
-tool("find_cuts", "Find the hard cuts inside a video file, such as raw footage or a reference edit. Whip pans and flashes can show up as cuts.",
+/** Longer stretches run into the time limit of ffmpeg on big files */
+const MOST_SEC = 240;
+
+tool("find_cuts", "Find the hard cuts inside a video file, such as raw footage or a reference edit, up to 240 s a call. Whip pans and flashes can show up as cuts.",
   {
     ...footageShape,
     from: z.number().min(0).optional(), to: z.number().min(0).optional(),
@@ -69,7 +72,7 @@ tool("find_cuts", "Find the hard cuts inside a video file, such as raw footage o
   async ({ media, source, from = 0, to, sensitivity = 0.25 }) => {
     const file = await footagePath(named(media, source));
     const length = await videoLength(file);
-    const end = Math.min(to ?? length, length, from + 600);
+    const end = Math.min(to ?? length, length, from + MOST_SEC);
     if (end <= from) throw new EditError(`The video is only ${length} s long`);
     return [text({ length, searched: [from, end], cuts: await findCuts(file, from, end, sensitivity) })];
   }, { readOnly: true });

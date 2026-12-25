@@ -66,7 +66,7 @@ async function main() {
 
   try {
     const { tools } = await client.listTools();
-    check("tools are listed", tools.length === 22, tools.map((t) => t.name));
+    check("tools are listed", tools.length === 27, tools.map((t) => t.name));
     const odd = JSON.stringify(tools).match(/"(anyOf|oneOf|allOf|const|\$ref|prefixItems)":|"items":\[|"type":\[/g);
     check("tool formats use only what every model accepts", !odd, odd);
     console.log(`     tool list is ${JSON.stringify(tools).length} characters`);

@@ -62,6 +62,7 @@ Then ask for an edit, for example:
 | Step | Tools |
 | --- | --- |
 | Look at material | `import_media` (also font files and .cube colour tables), `get_beats`, `find_cuts`, `find_moments`, `view_footage` |
+| Make an ad | `list_options` with `ad-recipe` first, then `screen` in `set_clips` (floating phone or app window), `ui-card` stickers in `set_overlays` (typed prompt, to-do list, clean timeline, chat, counting number, headline, badge, pointer) and built-in sounds such as `sfx:click` in `set_project` |
 | Work with the music | `sync_to_audio` (a whole cut on the song, first as a plan), `add_hits`, `fix_beats` |
 | Edit | `set_clips`, `set_text`, `set_overlays`, `set_project`, `delete_items`, `undo`, `make_cutouts` |
 | Check | `view_timeline`, `get_project`, `list_options` |

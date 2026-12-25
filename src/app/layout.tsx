@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Cormorant_Garamond, Inter_Tight, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Archivo, Cormorant_Garamond, Inter_Tight, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
 const cormorant = Cormorant_Garamond({
@@ -7,6 +7,16 @@ const cormorant = Cormorant_Garamond({
   weight: ["500", "600", "700"],
   variable: "--font-cormorant",
   display: "swap",
+});
+
+/** The wide cut of it draws headlines and numbers in ads. Loaded when the editor starts, not with the page */
+const archivo = Archivo({
+  subsets: ["latin"],
+  axes: ["wdth"],
+  style: ["normal", "italic"],
+  variable: "--font-archivo",
+  display: "swap",
+  preload: false,
 });
 
 const interTight = Inter_Tight({
@@ -64,7 +74,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${cormorant.variable} ${jakarta.variable} ${jetbrains.variable} ${interTight.variable}`}
+      className={`${cormorant.variable} ${jakarta.variable} ${jetbrains.variable} ${interTight.variable} ${archivo.variable}`}
     >
       <body className="bg-void text-ink antialiased selection:bg-red-brand/30 selection:text-ink">
         <a href="#editor-main" className="skip-link">

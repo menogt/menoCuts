@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Browser-based WebGL2 GPU &amp; AI Video Editor</strong><br />
-  Built by <a href="https://menopixels.studio/">Meno Pixels Studio</a>: combining CapCut-class timeline ergonomics, After Effects Dual-Null motion curves, centered GPU transitions, client-side AI subject matting, kinetic display typography, and a Shadow-Draft AI Director inside the browser.
+  Built by <a href="https://www.menopixels.studio/">Meno Pixels Studio</a>: combining CapCut-class timeline ergonomics, After Effects Dual-Null motion curves, centered GPU transitions, client-side AI subject matting, kinetic display typography, and a Shadow-Draft AI Director inside the browser.
 </p>
 
 <p align="center">
@@ -80,6 +80,7 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
 
 ### 9. The Music Drives the Edit (`src/engine/musicMap.ts`, `src/engine/musicSync.ts`)
 - **Music map**: exact tempo that follows the song, kick, snare and hats, bars, sections and drops. The same song always gives the same map, and beats can be corrected by hand (`src/engine/beatEdit.ts`).
+- **Ads and app demos**: put a clip on a floating 3D phone, app window or card (Inspector > Screen), and add typed prompts, to-do lists that tick off, a clean timeline, chat messages, counting numbers, headlines and pointers. AI agents get the same tools and a recipe for a good ad.
 - **Sync to music**: cuts, speed ramps and hit moves from one button or one `sync_to_audio` call. It shows the plan first, and the same version number gives the same edit. Cuts and hits lie within half a frame of the map.
 - **Hit moves** (`src/engine/hitMoves.ts`): punch, shake, flash, colour split and one-frame glitch, written as normal keyframes and effects.
 - **Known weakness**: against beats marked by eye in six of our songs, 224 of 229 (97.8 %) are within 30 ms. Two songs miss the goal of 95 % per song: one cut into pieces (93.7 %) and one with almost no beat (6 of 7). So `scripts/qc/music-test.ts marks` reports two failures. Wrong beats can be corrected by hand or with `fix_beats`.

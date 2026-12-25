@@ -263,6 +263,42 @@ export interface CornerPin {
   border: number;
 }
 
+/** Where a floating screen is. x and y are percent of the frame, angles are degrees */
+export interface ScreenPose {
+  /** Seconds after the clip starts */
+  at: number;
+  x: number;
+  y: number;
+  /** 1 = as large as fits into the frame */
+  scale: number;
+  /** Turned like a door, tilted like a lid, rolled like a wheel */
+  turn: number;
+  tilt: number;
+  roll: number;
+  /** The point of the screen that sits at x, y: 0..1 from its left and its top */
+  lookX: number;
+  lookY: number;
+  /** The part of the screen that is there, 0..1 from its left. Default all of it */
+  left?: number;
+  right?: number;
+  /** How it gets here from the key before */
+  ease?: "smooth" | "snap" | "linear";
+}
+
+/** The clip plays on a device that floats in space */
+export interface ScreenFrame {
+  look: "phone" | "window" | "card";
+  /** Width divided by height. Default: a phone, or the shape of the footage */
+  ratio?: number;
+  /** Light and base colour behind it, main track only. Without it the background is black */
+  backdrop?: [string, string];
+  /** 0..1 */
+  shadow?: number;
+  /** Colour of the bright line where a screen with left or right is cut off */
+  edge?: string;
+  keys: ScreenPose[];
+}
+
 export interface TransformKeyframe {
   id: string;
   /** Offset in microseconds relative to segment start */
@@ -312,7 +348,8 @@ export type StickerKind =
   | "bokeh-orbs"
   | "cursor-like"
   | "iridescent-orb"
-  | "behind-text";
+  | "behind-text"
+  | "ui-card";
 
 /** Compositing depth: "behind-subject" items are drawn under the rotoscoped foreground. */
 export type OverlayLayer = "top" | "behind-subject";
@@ -341,6 +378,41 @@ export interface StickerOverlay {
   /** Optional tint for flares / behind-text */
   colorHex?: string;
   follow?: MusicFollow[];
+  /** ui-card: which piece of an app it is and what happens on it */
+  ui?: UiCard;
+}
+
+/** A piece of an app in front of the footage. Times are seconds after the sticker starts */
+export interface UiCard {
+  look: "prompt" | "chat" | "counter" | "headline" | "badge" | "pointer" | "tasks" | "timeline";
+  theme?: "light" | "dark";
+  /** chat: messages, headline: lines. Words between *stars* get the accent colour */
+  lines?: Array<{ text: string; at: number; /** tasks: the moment it is ticked off */ done?: number }>;
+  /** chat: how many messages stay on screen */
+  keep?: number;
+  /** prompt: px at 720p */
+  width?: number;
+  /** prompt: coloured words before the text, such as a command */
+  command?: string;
+  /** prompt: small words at the bottom */
+  footer?: string;
+  /** prompt: typing starts and ends */
+  type?: [number, number];
+  /** prompt: the button is pressed */
+  press?: number;
+  count?: { from: number; to: number; start?: number; end?: number; prefix?: string; suffix?: string };
+  /** pointer: moments of its clicks */
+  clicks?: number[];
+  /** timeline: where the clips meet, 0..1 of its length, from the first start to the last end */
+  cuts?: number[];
+  /** timeline: the clips land one after another between these moments */
+  land?: [number, number];
+  /** timeline: the playhead runs across between these moments */
+  play?: [number, number];
+  /** timeline: how loud the song is from start to end, 0..1 */
+  levels?: number[];
+  /** timeline: bars over the clips that grow in, each 0..1 long */
+  layers?: Array<{ text: string; at: number; from?: number; to?: number; color?: string }>;
 }
 
 export interface TimelineMarker {
@@ -475,7 +547,9 @@ export type SfxKind =
   | "glitch"
   | "shutter"
   | "ding"
-  | "vinyl-stop";
+  | "vinyl-stop"
+  | "click"
+  | "typing";
 
 export interface AudioMaterial {
   id: string;
@@ -655,6 +729,8 @@ export interface VideoSegment {
   keyframes: TransformKeyframe[];
   /** Four-corner warp onto a framed card over a night sky (the sky only under the main track) */
   cornerPin?: CornerPin;
+  /** Plays on a floating phone, window or card */
+  screen?: ScreenFrame;
   /** "ease" (default) settles on every key; "spline" flows through them, for dense or tracked keys */
   keyframeInterpolation?: "ease" | "spline";
   /** What hit moves switched on, so it goes away with them. `eased` = the keys eased before */

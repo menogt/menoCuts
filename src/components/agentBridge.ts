@@ -5,7 +5,7 @@ import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting
 import { parseCubeLut } from "@/engine/colorMath";
 import { addedFonts, addFont } from "@/engine/fonts";
 import { readProjectFile, type ProjectFile } from "@/engine/projectFile";
-import { US_PER_SEC, type BeatMap, type DraftDocument } from "@/engine/types";
+import { US_PER_SEC, type BeatMap, type DraftDocument, type SfxKind } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { importMediaFiles } from "./fileImporter";
 import type { FootageParts } from "./footageScan";
@@ -31,7 +31,7 @@ export type BeatAction = keyof typeof BEAT_ACTIONS;
  * so every agent edit shows up in the editor and in its undo history.
  */
 export interface AgentBridge {
-  version: 3;
+  version: 4;
   /** Text shown while a cutout is being made */
   progress: string;
   getDraft: () => DraftDocument;
@@ -45,6 +45,8 @@ export interface AgentBridge {
   /** Adds a .cube colour table for this session and returns the id to use for it */
   addLut: (file: File) => Promise<string>;
   luts: () => string[];
+  /** Puts built-in sound effects into the media list */
+  addSfx: (kinds: SfxKind[]) => void;
   makeCutout: (segmentId: string) => Promise<string>;
   hasGeneratedMatte: (id: string) => boolean;
   /** Finds the drums and sections of a song from an older project, the song of the edit without an id */
@@ -60,7 +62,7 @@ export interface AgentBridge {
 }
 
 export const bridge: AgentBridge = {
-  version: 3,
+  version: 4,
   progress: "",
   getDraft: () => useEditorStore.getState().draft,
 
@@ -106,6 +108,16 @@ export const bridge: AgentBridge = {
     return lut.id;
   },
   luts: () => useEditorStore.getState().luts.map((l) => l.id),
+
+  addSfx: (kinds) => {
+    const known = new Set(useEditorStore.getState().draft.materials.audios.map((a) => a.id));
+    const fresh = [...new Set(kinds)].map((kind) => mediaRuntime.ensureSfxBuffer(kind)).filter((s) => !known.has(s.id));
+    if (!fresh.length) return;
+    useEditorStore.getState().commitDraftMutation((d) => {
+      d.materials.audios.push(...fresh.map((s) => ({ ...s, kind: "sfx" as const })));
+      return d;
+    }, false);
+  },
 
   makeCutout: async (segmentId) => {
     const { draft } = useEditorStore.getState();

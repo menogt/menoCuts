@@ -116,6 +116,14 @@ async function main() {
     check("adds overlays", fx.data.ids?.length === 2, fx.raw);
     check("shows the edit", (await call("view_timeline", { times: [0.3, 0.9, 1.35, 1.45, 1.9, 2.3, 3.0, 3.8] }, "edit")).picture);
 
+    const ad = await call("set_overlays", { stickers: [{ id: "ask", kind: "ui-card", start: 0, duration: 1.2, label: "Cut this to the beat", ui: { look: "prompt", type: [0.1, 0.6], press: 0.8 } }] });
+    const floating = await call("set_clips", { clips: [{ id: edit.data.ids[0], screen: { look: "phone", backdrop: ["#ffffff", "#e3e6ef"], keys: [{ at: 0, turn: -25 }, { at: 1, turn: 15 }] } }] });
+    const clicks = await call("set_project", { sounds: [{ id: "tap", media: "sfx:click", start: 0.8 }] });
+    check("puts a clip on a phone, types a prompt and clicks without any file", !ad.error && !floating.error && clicks.data.ids?.join() === "tap", [ad.raw, floating.raw, clicks.raw].join(" "));
+    check("shows the phone", (await call("view_timeline", { times: [0.2, 0.7, 0.9] }, "ad")).picture);
+    await call("set_clips", { clips: [{ id: edit.data.ids[0], remove: ["screen"] }] });
+    await call("delete_items", { ids: ["ask", "tap"] });
+
     const id = edit.data.ids[1];
     const swing = { id, mirror_edges: true, motion_blur: 0.8, keyframe_flow: "spline", keyframes: [{ at: 0.25, scale: 2, rotation: 25, bend: -0.4 }, { at: 0.35, scale: 1.2, rotation: 8, bend: -0.1 }, { at: 0.45, scale: 1, rotation: 0 }] };
     check("a swinging camera with mirrored edges is kept", !(await call("set_clips", { clips: [swing] })).error);
@@ -241,8 +249,17 @@ async function main() {
     check("deletes", (await call("get_project")).data.clips.length === 0);
     const opened = await call("open_project", { path: file });
     const after = (await call("get_project")).data;
-    const shape = (p: any) => JSON.stringify([p.clips, p.texts, p.effects, p.stickers, p.sounds, p.media]);
+    const shape = (p: any) => JSON.stringify([p.clips, p.texts, p.effects, p.stickers, p.sounds, p.media.filter((m: any) => !/^audio-sfx-/.test(m.id))]); // files from before did not keep a built-in sound that nothing uses
     check("opens to the same timeline, with the same ids", !opened.error && shape(before) === shape(after), [opened.raw, shape(after)]);
+
+    const withClick = path.join(out, "click.json");
+    await call("set_project", { sounds: [{ id: "tap", media: "sfx:click", start: 0.5 }] });
+    await call("save_project", { path: withClick, overwrite: true });
+    await call("delete_items", { ids: ["tap"] });
+    const clicked = await call("open_project", { path: withClick });
+    const tap = (await call("get_project")).data.sounds.find((x: any) => x.id === "tap");
+    check("a built-in sound survives saving and opening", !clicked.error && !clicked.data.check && tap?.media === "Mouse Click", [clicked.raw, tap]);
+    await call("delete_items", { ids: ["tap"] });
 
     const saved = JSON.parse(readFileSync(file, "utf8"));
     const files = Object.fromEntries(saved.media.map((m: any) => [m.id, path.resolve(out, m.path)]));

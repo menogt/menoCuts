@@ -49,14 +49,25 @@ tool("import_media", "Import video, image, audio, font (.otf, .ttf, .woff2) and 
     return [text({ media: describeMedia(await editor.draft()), ...(fonts.length ? { fonts_added: fonts } : {}), ...(luts.length ? { luts_added: luts } : {}), ...(failed.length ? { not_imported: failed } : {}) })];
   });
 
+/** The hosted server says `media`, this one said `source` first. Both work */
+const footageShape = {
+  media: z.string().optional().describe("Media name, media id or full path"),
+  source: z.string().optional().describe("Older name of `media`"),
+};
+function named(media?: string, source?: string): string {
+  const name = media ?? source;
+  if (!name) throw new EditError("Give `media`: a media name, media id or full path");
+  return name;
+}
+
 tool("find_cuts", "Find the hard cuts inside a video file, such as raw footage or a reference edit. Whip pans and flashes can show up as cuts.",
   {
-    source: z.string().describe("Media name, media id or full path"),
+    ...footageShape,
     from: z.number().min(0).optional(), to: z.number().min(0).optional(),
     sensitivity: z.number().min(0.05).max(0.9).optional().describe("Lower finds more. Default 0.25"),
   },
-  async ({ source, from = 0, to, sensitivity = 0.25 }) => {
-    const file = await footagePath(source);
+  async ({ media, source, from = 0, to, sensitivity = 0.25 }) => {
+    const file = await footagePath(named(media, source));
     const length = await videoLength(file);
     const end = Math.min(to ?? length, length, from + 600);
     if (end <= from) throw new EditError(`The video is only ${length} s long`);
@@ -64,9 +75,9 @@ tool("find_cuts", "Find the hard cuts inside a video file, such as raw footage o
   }, { readOnly: true });
 
 tool("view_footage", "Look at frames of a video file as a labelled contact sheet.",
-  { source: z.string().describe("Media name, media id or full path"), ...timesShape },
-  async ({ source, ...pick }) => {
-    const file = await footagePath(source);
+  { ...footageShape, ...timesShape },
+  async ({ media, source, ...pick }) => {
+    const file = await footagePath(named(media, source));
     const times = pickTimes(pick, await videoLength(file));
     const images = await frames(file, times);
     const { image } = await editor.sheet(times.map((t, i) => ({ label: `${t.toFixed(2)}s`, image: images[i] })), Math.min(4, times.length));

@@ -36,6 +36,7 @@ const port: EditorPort = {
   undo: async () => bridge.undo(),
   luts: async () => bridge.luts(),
   fonts: async () => bridge.fonts(),
+  addSfx: async (kinds) => bridge.addSfx(kinds),
   mattes: async (draft: DraftDocument) => {
     const ids = draft.videoSegments.flatMap((s) => s.mask?.matteMaterialId ?? []);
     return new Set([...ids.filter((id) => bridge.hasGeneratedMatte(id)), ...draft.materials.videos.map((m) => m.id)]);

@@ -38,6 +38,8 @@ export const SFX_CATALOG: SfxCatalogItem[] = [
   { kind: "shutter", name: "Camera Shutter", category: "Camera", durationSec: 0.4, description: "Mechanical DSLR click for freeze frames" },
   { kind: "ding", name: "Studio Bell Ding", category: "UI", durationSec: 1.1, description: "Clean harmonic accent chime" },
   { kind: "vinyl-stop", name: "Tape Brake Stop", category: "Retro", durationSec: 1.0, description: "Turntable power-down pitch drop" },
+  { kind: "click", name: "Mouse Click", category: "UI", durationSec: 0.14, description: "Short click for buttons and pointers" },
+  { kind: "typing", name: "Keyboard Typing", category: "UI", durationSec: 2.4, description: "Soft keys, uneven like a person. Trim it to the text" },
 ];
 
 export const VOICE_EFFECT_OPTIONS: Array<{
@@ -129,6 +131,17 @@ export function synthesizeSfxBuffer(ctx: BaseAudioContext, kind: SfxKind): Audio
         env;
       sL = val;
       sR = val;
+    } else if (kind === "click" || kind === "typing") {
+      // Keys fall about 13 times a second, never quite evenly or equally loud
+      const slot = kind === "click" ? 0 : Math.floor(t * 13);
+      const wobble = Math.abs(Math.sin(slot * 91.7 + 1.3));
+      const since = kind === "click" ? t - 0.004 : t - (slot + wobble * 0.45) / 13;
+      const down = since > 0 ? Math.exp(-since * 420) : 0;
+      const up = since > 0.045 ? Math.exp(-(since - 0.045) * 520) * 0.45 : 0;
+      const loud = kind === "click" ? 0.85 : 0.3 + 0.35 * wobble;
+      const val = ((noise * 0.6 + Math.sin(2 * Math.PI * (1500 + wobble * 900) * t) * 0.4) * (down + up) + Math.sin(2 * Math.PI * 190 * t) * down * 0.5) * loud;
+      sL = val;
+      sR = val * 0.92;
     } else {
       // vinyl-stop
       const freq = Math.max(18, 420 * Math.pow(1 - u, 2.2));

@@ -15,7 +15,9 @@ import {
   TRANSITION_CATALOG,
   TRANSITION_KINDS,
 } from "../src/engine/catalog";
+import { SFX_CATALOG } from "../src/engine/audioEngine";
 import { STICKER_CATALOG } from "../src/engine/overlays";
+import { AD_RECIPE } from "./adRecipe";
 import { endUs } from "../src/engine/aiDirectorGrid";
 import { addHits, canHit, hasHitMoves, HIT_ID, onFrameUs, removeHits } from "../src/engine/hitMoves";
 import { landOn, momentsOf, shotAround } from "../src/engine/landing";
@@ -34,6 +36,8 @@ import {
   type KineticCaptionClip,
   type MusicFollow,
   type MusicHit,
+  type ScreenPose,
+  type SfxKind,
   type TransformKeyframe,
   type VideoMaterial,
   type VideoSegment,
@@ -182,6 +186,29 @@ export const clipSchema = z
       .object({ border: z.number().min(0).max(40).optional(), keys: z.array(z.object({ at: time, quad }).strict()).min(1).max(60) })
       .strict().optional()
       .describe("Pin the picture to four moving corners as a glowing 3D card. quad = x,y of top left, top right, bottom right, bottom left, 0..1"),
+    screen: z
+      .object({
+        look: z.enum(["phone", "window", "card"]).describe("phone = upright phone, window = app window for a screen recording, card = plain picture with round corners"),
+        ratio: z.number().min(0.1).max(10).optional().describe("Width / height. Default: phone shape, or the footage's own"),
+        backdrop: z.array(hex).length(2).optional().describe("V1 only: [soft light, base colour] behind it, for example [\"#ffffff\", \"#e9ebf2\"] or [\"#3a0d14\", \"#07080c\"]. Default black"),
+        shadow: unit.optional(),
+        edge: hex.optional().describe("Bright line where the screen is cut off by show"),
+        keys: z
+          .array(
+            z.object({
+              at: z.number().min(-3600).max(3600).describe("Seconds after the clip starts"),
+              x: z.number().min(-300).max(400), y: z.number().min(-300).max(400), scale: z.number().min(0.05).max(12),
+              turn: z.number().min(-85).max(85), tilt: z.number().min(-85).max(85), roll: z.number().min(-360).max(360),
+              look_at: pair.describe("The point of the screen, 0..1 from its left and top, that sits at x, y. [0.5, 0.9] with scale 2.2 flies to the bottom of an app"),
+              show: pair.describe("The part of the screen that is there, 0..1 from left to right. Before and after: V1 the plain clip, V2 the finished one with the same keys and show [0, 0] to [0, 1]"),
+              ease: z.enum(["smooth", "snap", "linear"]).describe("How it gets here. smooth (default) eases in and out, snap shoots and settles"),
+            }).partial({ x: true, y: true, scale: true, turn: true, tilt: true, roll: true, look_at: true, ease: true, show: true }).strict()
+          )
+          .min(1).max(60)
+          .describe("The flight. x, y in percent of the frame (default 50), scale 1 = as large as fits (default 0.8), turn, tilt, roll in degrees (default 0). A field left out keeps the value of the key before. Fast moves blur by themselves"),
+      })
+      .strict().optional()
+      .describe("The clip plays on a floating 3D phone, app window or card with a shadow: for ads and app demos. Replaces scale, x, y and keyframes of the clip, except opacity"),
     land: z.object({ moment: time.describe("Second of the footage, see find_moments"), at: time.describe("Timeline second, inside the clip") }).strict().optional()
       .describe("Gives the clip a speed ramp, fast then slow, that shows this moment of the footage exactly on a beat. The clip keeps its place and length. Set it again after changing the clip's time, footage or speed"),
     follow: followSchema("clip"),
@@ -190,7 +217,7 @@ export const clipSchema = z
     lut_keys: z.array(z.object({ at: z.number().min(-600).max(600).describe("Seconds after the clip starts"), lut: z.string().max(120) }).strict()).max(40).optional()
       .describe("Colour tables over time instead of one lut, each fading into the next: a hard, dark look on the cut that settles into the clip's normal one within 0.1 to 0.3 s. Two at the same moment switch at once. [] removes them"),
     window: quad.optional().describe("Split screen: show the clip only inside these corners, x,y of top left, top right, bottom right, bottom left, 0..1. The camera moves inside it. Works with mirror_edges, not with motion_blur or blur keys"),
-    remove: z.array(z.enum(["motion", "cutout", "card", "grade", "lut", "window", "nest", "speed_curve", "transition"])).max(9).optional().describe("Take these off the clip"),
+    remove: z.array(z.enum(["motion", "cutout", "card", "grade", "lut", "window", "nest", "speed_curve", "transition", "screen"])).max(10).optional().describe("Take these off the clip"),
     volume: z.number().min(0).max(2).optional().describe("The clip's own sound. Default 0"),
   })
   .strict();
@@ -291,17 +318,42 @@ export const stickerSchema = z
     media: z.string().optional().describe("picture: an imported image, such as a cut-out PNG or a logo. It lies on top of everything, bars included, and scale 1 makes it as high as the frame"),
     in_scene: z.boolean().optional().describe("Stands in the V1 shot and moves, zooms and blurs with the clip's camera, like dust in the air of the room"),
     follow: followSchema("sticker"),
+    ui: z
+      .object({
+        look: z.enum(["prompt", "chat", "counter", "headline", "badge", "pointer", "tasks", "timeline"]).describe("tasks = big list that writes itself, turns, ticks off and rolls up. timeline = a clean editor timeline on which clips land one by one"),
+        theme: z.enum(["light", "dark"]).describe("Default: prompt light, chat dark. headline: light = dark letters for a light background"),
+        lines: z.array(z.object({ text: z.string().min(1).max(120), at: time, done: time.optional().describe("tasks: second at which the tick comes. Default when the next line starts") }).strict()).min(1).max(20)
+          .describe("chat: messages, headline: lines, each with its second after the sticker starts. A chat message ending in ✓ draws a tick, one ending in ... shows waiting dots. In a headline *words between stars* get the accent colour"),
+        keep: z.number().int().min(1).max(8).describe("chat and tasks: lines that stay on screen. Default 3 and 2"),
+        width: z.number().min(200).max(1200).describe("prompt and timeline: px at 720p. Default 780 and 1040"),
+        command: z.string().max(40).describe("prompt: words before the label in the accent colour"),
+        footer: z.string().max(60).describe("prompt: small words at the bottom"),
+        type: pair.describe("prompt: seconds at which typing starts and ends"),
+        press: time.describe("prompt: second at which the button is pressed"),
+        count: z.object({ from: z.number(), to: z.number(), start: time.optional(), end: time.optional(), prefix: z.string().max(8).optional(), suffix: z.string().max(12).optional() }).strict()
+          .describe("counter: the number runs from start to end and lands with a punch"),
+        clicks: z.array(time).max(40).describe("pointer: seconds of its clicks"),
+        cuts: z.array(unit).min(2).max(200).describe("timeline: where clips meet, 0..1 of its length, from 0 to 1. `media` of the sticker is one picture with a frame per clip side by side"),
+        land: pair.describe("timeline: the clips land one after another between these seconds"),
+        play: pair.describe("timeline: the playhead crosses it between these seconds"),
+        levels: z.array(unit).max(400).describe("timeline: loudness of the song from start to end, 0..1"),
+        layers: z.array(z.object({ text: z.string().max(40), at: time, from: unit.optional(), to: unit.optional(), color: hex.optional() }).strict()).max(6)
+          .describe("timeline: bars over the clips, each grows in at its second"),
+      })
+      .partial({ theme: true, lines: true, keep: true, width: true, command: true, footer: true, type: true, press: true, count: true, clicks: true, cuts: true, land: true, play: true, levels: true, layers: true })
+      .strict().optional()
+      .describe("ui-card only. `label` is the text of a prompt, badge or headline, the title over a counter, the name on a pointer. `color` is the accent, `path` moves it (x, y, scale)"),
     snap_open_at: time.optional().describe("cinema-bars: timeline second at which the bars open"),
     path: z
       .array(z.object({ at: time, x: z.number(), y: z.number(), scale: z.number().min(0).max(60), bend: z.number().min(-2).max(2).optional() }).strict())
-      .max(60).optional().describe("light-fx and picture: motion path, seconds after the start and percent of the frame. bend curves the bars look like a clip's lens bend"),
+      .max(60).optional().describe("light-fx, picture and ui-card: motion path, seconds after the start and percent of the frame. bend curves the bars look like a clip's lens bend"),
   })
   .strict();
 export type StickerInput = z.infer<typeof stickerSchema>;
 
 export const soundSchema = z
   .object({
-    id: id.optional(), media: z.string().optional(), start: time.optional(), source_start: time.optional(),
+    id: id.optional(), media: z.string().optional().describe("Media name or id, or a built-in sound effect such as sfx:whoosh, see list_options sounds"), start: time.optional(), source_start: time.optional(),
     duration: z.number().min(0.03).max(3600).optional(), volume: z.number().min(0).max(2).optional(),
     fade_in: z.number().min(0).max(30).optional(), fade_out: z.number().min(0).max(30).optional(),
     speed: z.number().min(0.5).max(2).optional(),
@@ -492,7 +544,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
     } else if (part === "lut") {
       delete seg.lutOverride;
       delete seg.lutKeys;
-    } else delete seg[({ motion: "motionRig", cutout: "mask", card: "cornerPin", grade: "gradeOverride", window: "window", nest: "nest" } as const)[part]];
+    } else delete seg[({ motion: "motionRig", cutout: "mask", card: "cornerPin", grade: "gradeOverride", window: "window", nest: "nest", screen: "screen" } as const)[part]];
   }
   if (input.nest) {
     if (trackIndex === 0) throw new EditError(`${label}: nest works on V2, over a V1 clip that shows between the copies`);
@@ -526,6 +578,19 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
     seg.cornerPin = {
       border: input.card.border ?? seg.cornerPin?.border ?? 8,
       keys: [...input.card.keys].sort((a, b) => a.at - b.at) as NonNullable<VideoSegment["cornerPin"]>["keys"],
+    };
+  }
+  if (input.screen) {
+    const { look, ratio, backdrop, shadow, edge, keys } = input.screen;
+    if (backdrop && trackIndex === 1) throw new EditError(`${label}: a backdrop works on V1 only, V2 shows V1 behind it`);
+    if (seg.cornerPin) throw new EditError(`${label}: use screen or card, not both. remove: ["card"] takes the old one off`);
+    let last: ScreenPose = { at: 0, x: 50, y: 50, scale: 0.8, turn: 0, tilt: 0, roll: 0, lookX: 0.5, lookY: 0.5 };
+    seg.screen = {
+      look, ...defined({ ratio, shadow, edge, backdrop: backdrop as [string, string] | undefined }),
+      keys: [...keys].sort((a, b) => a.at - b.at).map(({ look_at, ease, show, ...k }) => {
+        const { ease: _, ...before } = last;
+        return (last = { ...before, ...k, ...(look_at ? { lookX: look_at[0], lookY: look_at[1] } : {}), ...(show ? { left: show[0], right: show[1] } : {}), ...(ease ? { ease } : {}) });
+      }),
     };
   }
   if (input.luma_soft !== undefined) seg.lumaSoft = input.luma_soft;
@@ -599,7 +664,7 @@ export function setClips(draft: DraftDocument, inputs: ClipInput[], replace: boo
       const overlap = prev.targetRange.startUs + prev.targetRange.durationUs - s.targetRange.startUs;
       if (overlap > 2000) {
         throw new EditError(
-          `Clips overlap by ${sec(overlap)} s on V${track + 1} at ${sec(s.targetRange.startUs)} s: ${nameOf(prev)} and ${nameOf(s)}. Nothing was changed. Shorten or move one of them`
+          `Clips overlap by ${sec(overlap)} s on V${track + 1} at ${sec(s.targetRange.startUs)} s: ${nameOf(prev)} and ${nameOf(s)}. Nothing was changed. Shorten or move one of them, or start over with replace_all: true (files a person drops in are on V1 already)`
         );
       }
       // Rounded seconds must not leave a sliver of overlap, or a gap too short to see that still exports as a black frame
@@ -677,17 +742,19 @@ export function setOverlays(draft: DraftDocument, effects: EffectInput[], sticke
     const kind = s.kind ?? need(old?.kind, "A sticker has no kind");
     const meta = STICKER_CATALOG.find((c) => c.kind === kind)!;
     const startUs = s.start !== undefined ? onFrame(s.start) : (old?.startUs ?? 0);
+    if (s.ui && kind !== "ui-card") throw new EditError(`Sticker ${old?.id ?? kind}: ui is for the kind "ui-card"`);
+    if (kind === "ui-card" && !s.ui && !old?.ui) throw new EditError('A ui-card needs `ui`, at least { "look": "badge" }');
     return {
       ...(old ?? {
         id: s.id ?? newId("sticker", next.stickers), xPercent: meta.defaultX, yPercent: meta.defaultY,
-        scale: meta.defaultScale, opacity: 1, labelText: meta.defaultLabel,
+        scale: meta.defaultScale, opacity: 1, labelText: kind === "ui-card" ? "" : meta.defaultLabel,
         ...(kind === "behind-text" ? { layer: "behind-subject" } : {}),
       }),
       kind, name: meta.name, startUs,
       durationUs: s.duration !== undefined ? endAfter(startUs, us(s.duration)) : (old?.durationUs ?? Math.max(30_000, end - startUs)),
       ...defined({
         xPercent: s.x, yPercent: s.y, scale: s.scale, opacity: s.opacity, labelText: s.label, layer: s.layer, colorHex: s.color,
-        path: s.path, inScene: s.in_scene, materialId: s.media === undefined ? undefined : imageNamed(next, s.media), snapOpenAtUs: s.snap_open_at === undefined ? undefined : us(s.snap_open_at),
+        path: s.path, ui: s.ui, inScene: s.in_scene, materialId: s.media === undefined ? undefined : imageNamed(next, s.media), snapOpenAtUs: s.snap_open_at === undefined ? undefined : us(s.snap_open_at),
       }),
       ...followed("sticker", s.follow, `Sticker ${old?.id ?? kind}`),
     } as DraftDocument["stickers"][number];
@@ -697,12 +764,22 @@ export function setOverlays(draft: DraftDocument, effects: EffectInput[], sticke
   return finish(next);
 }
 
+/** Built-in sound effects are named "sfx:whoosh" and need no file */
+export function builtInSounds(sounds: SoundInput[]): SfxKind[] {
+  return sounds.flatMap((s) => {
+    if (!s.media?.startsWith("sfx:")) return [];
+    const found = SFX_CATALOG.find((x) => x.kind === s.media!.slice(4));
+    if (!found) throw new EditError(`No sound effect called "${s.media}". Use one of: ${SFX_CATALOG.map((x) => `sfx:${x.kind}`).join(", ")}`);
+    return [found.kind];
+  });
+}
+
 export function setSounds(draft: DraftDocument, inputs: SoundInput[], replace: boolean): DraftDocument {
   noRepeats(inputs);
   const next = structuredClone(draft);
   const built = inputs.map((a) => {
     const old = existing(next, next.audioSegments, a.id, "sound", a.media !== undefined, "its media");
-    const material = findMedia(next.materials.audios, a.media ?? need(old?.materialId, "A new sound needs media"));
+    const material = findMedia(next.materials.audios, a.media?.replace(/^sfx:/, "audio-sfx-") ?? need(old?.materialId, "A new sound needs media"));
     const seg = old ?? createDefaultAudioSegment(a.id ?? newId("sound", next.audioSegments), material.id, material.durationUs, 0);
     const from = a.source_start !== undefined ? us(a.source_start) : seg.sourceRange.startUs;
     const speed = a.speed ?? (old?.materialId === material.id ? old.speed : 1);
@@ -759,6 +836,13 @@ export function warnings(draft: DraftDocument, hasMatte: (id: string) => boolean
   const open = v1.filter((s) => !s.mirrorEdges && !s.motionBlur && s.follow?.some((f) => moves.includes(f.value)));
   if (open.length) out.push(`These clips follow the music without mirror_edges or motion_blur, so black edges can show and bend and blur do nothing: ${open.map((s) => s.id).join(", ")}`);
   if (followsMusic(draft) && !activeBeatMap(draft)) out.push("Something follows the music, but the project has no song. Place one with set_project");
+  // A song the person dropped in lies on the timeline already, and the agent's own one comes on top
+  const songs = draft.audioSegments.filter((a) => !a.muted && a.volume > 0.2 && a.targetRange.durationUs > 8 * US_PER_SEC);
+  const doubled = songs.flatMap((a, i) => songs.slice(i + 1).filter((b) => {
+    const both = Math.min(a.targetRange.startUs + a.targetRange.durationUs, b.targetRange.startUs + b.targetRange.durationUs) - Math.max(a.targetRange.startUs, b.targetRange.startUs);
+    return a.materialId === b.materialId && both > US_PER_SEC;
+  }).map((b) => `${a.id} and ${b.id}`));
+  if (doubled.length) out.push(`The same song plays twice at once: ${doubled.join("; ")}. Delete one, or set the sounds again with replace_sounds: true`);
   return out;
 }
 
@@ -802,6 +886,9 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
     cutout: s.mask?.kind === "ai-matte"
       ? trim({ background: s.mask.bgMode, matte: matte?.name, rim_glow: s.mask.rimGlow, rim_color: s.mask.rimColor, rim_reach: s.mask.rimReach, feather: s.mask.feather, defocus: s.mask.defocus, reveal_original_at: s.mask.revealOriginalAtSec, overlays_behind: s.mask.stickersBehindSubject })
       : undefined,
+    screen: s.screen && (full
+      ? { ...s.screen, keys: s.screen.keys.map(({ lookX, lookY, left, right, ...k }) => ({ ...k, look_at: [lookX, lookY], ...(left === undefined && right === undefined ? {} : { show: [left ?? 0, right ?? 1] }) })) }
+      : `${s.screen.look}, ${s.screen.keys.length} keys`),
     card: s.cornerPin && (full ? s.cornerPin : `${s.cornerPin.keys.length} keys`),
     grade: s.gradeOverride, lut: s.lutOverride === "none" ? undefined : s.lutOverride, window: s.window,
     lut_keys: s.lutKeys && (full ? s.lutKeys.map((k) => ({ at: sec(k.offsetUs), lut: k.lutId })) : `${s.lutKeys.length} keys`),
@@ -824,7 +911,7 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
       word_times: full ? c.words.map((w) => sec(w.startUs - c.startUs)) : undefined,
     })),
     effects: pick(draft.effects).map((e) => ({ id: e.id, kind: e.kind, start: sec(e.startUs), duration: sec(e.durationUs), intensity: round(e.intensity), speed: e.speed, on_beat: e.beatReactive, before_colors: e.underGrade || undefined, follow: describeFollow(e.follow, full), ...(e.strength && { strength: e.strength.map((k) => ({ at: sec(k.atUs), value: round(k.value) })) }) })),
-    stickers: pick(draft.stickers).map((s) => trim({ id: s.id, kind: s.kind, label: s.labelText, start: sec(s.startUs), duration: sec(s.durationUs), x: s.xPercent, y: s.yPercent, scale: s.scale, opacity: s.opacity, layer: s.layer, in_scene: s.inScene, media: s.materialId, color: s.colorHex, path: full ? s.path : undefined, follow: describeFollow(s.follow, full), snap_open_at: s.snapOpenAtUs === undefined ? undefined : sec(s.snapOpenAtUs) })),
+    stickers: pick(draft.stickers).map((s) => trim({ id: s.id, kind: s.kind, label: s.labelText, start: sec(s.startUs), duration: sec(s.durationUs), x: s.xPercent, y: s.yPercent, scale: s.scale, opacity: s.opacity, layer: s.layer, in_scene: s.inScene, media: s.materialId, color: s.colorHex, path: full ? s.path : undefined, ui: s.ui && (full ? s.ui : s.ui.look), follow: describeFollow(s.follow, full), snap_open_at: s.snapOpenAtUs === undefined ? undefined : sec(s.snapOpenAtUs) })),
     sounds: pick(draft.audioSegments).map((a) => ({ id: a.id, media: draft.materials.audios.find((m) => m.id === a.materialId)?.name, start: sec(a.targetRange.startUs), duration: sec(a.targetRange.durationUs), source_start: sec(a.sourceRange.startUs), speed: a.speed === 1 ? undefined : a.speed, volume: a.volume, fade_in: sec(a.fadeInUs), fade_out: sec(a.fadeOutUs) })),
   };
   if (ids) return items;
@@ -1044,7 +1131,7 @@ const BACKGROUNDS: Record<ClipMaskBgMode, string> = {
   "teal-bloom": "soft teal glow", "teal-bloom-dark": "the same, darker", "teal-stage": "black above a bright teal floor", "night-sky": "near-black blue with drifting stars",
 };
 
-export const OPTION_KINDS = ["transitions", "effects", "stickers", "light-fx", "text-styles", "speed-curves", "cutout-backgrounds", "motion", "luts"] as const;
+export const OPTION_KINDS = ["transitions", "effects", "stickers", "light-fx", "text-styles", "speed-curves", "cutout-backgrounds", "motion", "luts", "sounds", "ad-recipe"] as const;
 export function listOptions(kind: (typeof OPTION_KINDS)[number]): unknown {
   switch (kind) {
     case "transitions": return TRANSITION_CATALOG.map((t) => `${t.kind}: ${t.desc}`);
@@ -1055,6 +1142,8 @@ export function listOptions(kind: (typeof OPTION_KINDS)[number]): unknown {
     case "speed-curves": return SPEED_CURVES.map((c) => (c === "custom" ? "custom: your own speed_keys" : `${c}: ${SPEED_GRAPH_PRESETS[c].map((k) => `${k.rate}x at ${k.u}`).join(", ")}`));
     case "cutout-backgrounds": return MASK_BG_MODES.map((b) => `${b}: ${BACKGROUNDS[b]}`);
     case "motion": return { in: RIG_IN_PRESETS, out: RIG_OUT_PRESETS };
+    case "sounds": return SFX_CATALOG.map((s) => `sfx:${s.kind}: ${s.description}, ${s.durationSec} s`);
+    case "ad-recipe": return AD_RECIPE;
     case "luts": return createBuiltInLuts().map((l) => `${l.id}: ${l.description}`);
   }
 }

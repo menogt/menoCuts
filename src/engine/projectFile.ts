@@ -156,7 +156,7 @@ export function usedMedia(draft: DraftDocument): string[] {
     ...draft.videoSegments.map((s) => s.materialId),
     // A cutout made in the app is no media file
     ...draft.videoSegments.flatMap((s) => videos.find((m) => m.id === s.mask?.matteMaterialId)?.id ?? []),
-    ...draft.stickers.flatMap((s) => (s.kind === "picture" && stickerPicture(draft, s)) || []),
+    ...draft.stickers.flatMap((s) => (s.kind === "picture" && stickerPicture(draft, s)) || (s.ui?.look === "timeline" && s.materialId) || []),
     ...draft.audioSegments.map((s) => s.materialId),
   ];
   return [...new Set(ids)].filter((id) => !/^audio-(demo-124$|sfx-)/.test(id) && !videos.some((m) => m.id === id && m.kind === "demo-scene"));
@@ -317,6 +317,8 @@ const partsFit = (item: Bag, parts: Record<string, Check>) => Object.entries(par
 /** Spelled out here, because musicFollow.ts builds on this file */
 const MUSIC_PARTS = ["kick", "snare", "hat", "beat", "bar", "loud", "low", "mid", "high"];
 const FOLLOWED = ["strength", "zoom", "shake", "turn", "x", "y", "bend", "blur", "size"];
+const isHex: Check = (v) => /^#[0-9a-f]{6}$/i.test(String(v));
+const isHexPair: Check = (v) => Array.isArray(v) && v.length === 2 && v.every((c) => /^#[0-9a-f]{6}$/i.test(String(c)));
 const CLIP_PARTS: Record<string, Check> = {
   follow: (v) => isFollow(v),
   land: (v) => isBag(v) && has(v, "sourceUs", "atUs"),
@@ -325,6 +327,9 @@ const CLIP_PARTS: Record<string, Check> = {
   speedGraph: (v) => listOf(v, (k) => has(k, "u", "rate") && partsFit(k, { ease: (e) => numbers(e, 4) })),
   // Every row between the corners is drawn, and they are parts of the frame
   cornerPin: (v) => isBag(v) && listOf(v.keys, (k) => isNumber(k.at) && numbers(k.quad, 8, 100)) && Array.isArray(v.keys) && v.keys.length > 0,
+  screen: (v) =>
+    isBag(v) && ["phone", "window", "card"].includes(String(v.look)) && Array.isArray(v.keys) && v.keys.length > 0 && listOf(v.keys, (k) => has(k, "at", "x", "y", "scale", "turn", "tilt", "roll", "lookX", "lookY") && Number(k.scale) > 0 && Number(k.scale) <= 20) &&
+    partsFit(v, { ratio: (x) => isNumber(x) && Number(x) >= 0.1 && Number(x) <= 10, shadow: isNumber, edge: isHex, backdrop: (b) => isHexPair(b) }),
   nest: (v) => isBag(v) && has(v, "x", "y", "ratio", "copies") && Number(v.copies) <= 12 && partsFit(v, { depths: (d) => numbers(d) }),
   window: (v) => numbers(v, 8),
   gradeOverride: isBag,
@@ -343,6 +348,14 @@ const STICKER_PARTS: Record<string, Check> = {
   follow: isFollow,
   path: (v) => listOf(v, (p) => has(p, "at", "x", "y", "scale") && Math.abs(Number(p.scale)) <= 1000),
   colorHex: (v) => typeof v === "string",
+  ui: (v) =>
+    isBag(v) && ["prompt", "chat", "counter", "headline", "badge", "pointer", "tasks", "timeline"].includes(String(v.look)) &&
+    partsFit(v, {
+      lines: (l) => listOf(l, (x) => typeof x.text === "string" && isNumber(x.at) && partsFit(x, { done: isNumber })), command: (x) => typeof x === "string", footer: (x) => typeof x === "string",
+      type: (x) => numbers(x, 2), press: isNumber, width: isNumber, keep: isNumber, clicks: (x) => numbers(x), cuts: (x) => numbers(x), land: (x) => numbers(x, 2), play: (x) => numbers(x, 2), levels: (x) => numbers(x),
+      layers: (l) => listOf(l, (x) => typeof x.text === "string" && isNumber(x.at) && partsFit(x, { from: isNumber, to: isNumber, color: isHex })),
+      count: (c) => isBag(c) && has(c, "from", "to") && partsFit(c, { start: isNumber, end: isNumber, prefix: (x) => typeof x === "string", suffix: (x) => typeof x === "string" }),
+    }),
 };
 const LINE_PARTS: Record<string, Check> = {
   corners: (v) => numbers(v),

@@ -122,6 +122,7 @@ function draftOf(s: Sample): DraftDocument {
     draft.stickers = [{
       ...span, id: "st", kind: s.kind, name: "", opacity: 1, labelText: st?.defaultLabel ?? "",
       xPercent: 50, yPercent: 50, scale: (st?.defaultScale ?? 1) * (small ? 2.4 : 1),
+      ...(s.kind === "ui-card" ? { scale: 1.5, ui: { look: "prompt" as const, width: 560, type: [0.1, 0.9] as [number, number], press: 1.2 }, labelText: "Cut this to the beat" } : {}),
     }];
   }
   if (s.type === "caption") {

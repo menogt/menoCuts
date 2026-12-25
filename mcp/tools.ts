@@ -5,11 +5,11 @@
 import { z } from "zod";
 import { activeBeatMap } from "../src/engine/musicFollow";
 import { planSync, type SyncPlan } from "../src/engine/musicSync";
-import type { DraftDocument } from "../src/engine/types";
+import type { DraftDocument, SfxKind } from "../src/engine/types";
 import type { AgentBridge } from "../src/components/agentBridge";
 import type { Sheet, SheetCell } from "./contactSheet";
 import {
-  BEAT_FIXES, beatFix, changeHits, clipSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
+  BEAT_FIXES, beatFix, builtInSounds, changeHits, clipSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
   effectSchema, finish, followsMusic, footageNamed, footagePart, footageToLand, gradeSchema, HIT_LISTS, hitSchema, listOptions, onFrame, OPTION_KINDS, setClips,
   missedHits, setOverlays, setSounds, setTexts, songOf, soundSchema, stickerSchema, syncOptions, syncShape, textSchema, warnings,
 } from "./timeline";
@@ -21,6 +21,7 @@ export interface EditorPort {
   undo(): Promise<boolean>;
   luts(): Promise<string[]>;
   fonts(): Promise<string[]>;
+  addSfx(kinds: SfxKind[]): Promise<void>;
   mattes(draft: DraftDocument): Promise<Set<string>>;
   sheet(cells: SheetCell[], columns: number): Promise<Sheet>;
   makeCutout(clipId: string, onProgress: (text: string) => void): Promise<string>;
@@ -274,7 +275,7 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
       return report(after, `${texts.length} text(s) set`, newIds(before.captions, after.captions));
     });
 
-  tool("set_overlays", "Add or change full-frame effects (glow, shake, blur...) and stickers (light effects, flares, bars, badges...).",
+  tool("set_overlays", "Add or change full-frame effects (glow, shake, blur...) and stickers (light effects, flares, bars, and ui-card: typed prompts, chat messages, counting numbers, headlines, badges and pointers for ads).",
     { effects: z.array(effectSchema).max(100).optional(), stickers: z.array(stickerSchema).max(200).optional(), replace_all: replaceAll },
     async ({ effects = [], stickers = [], replace_all = false }) => {
       if (!effects.length && !stickers.length && !replace_all) throw new EditError("Give effects, stickers or both");
@@ -325,6 +326,8 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
     },
     async (a) => {
       await knownLuts([a.lut]);
+      const effects = builtInSounds(a.sounds ?? []);
+      if (effects.length) await editor.addSfx(effects);
       const before = await editor.draft();
       const after = await editor.change((d) => {
         const next = a.sounds || a.replace_sounds ? setSounds(d, a.sounds ?? [], a.replace_sounds ?? false) : structuredClone(d);

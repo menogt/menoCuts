@@ -4,6 +4,7 @@ const START = `menoCuts is a video editor. You edit the project open in its wind
 Before you build:
 - Unless the person described the feeling or asked for a finished edit in one go, offer two or three directions in a few plain words each (for example "happy party", "soft and romantic", "hard and fast") and let them pick. Never ask for more than that: they may not know the words editors use.
 - Show a rough cut early: the right clips on the right beats, no polish. Say in one sentence what it is meant to feel like and ask if that is it. A wrong idea should cost minutes.
+- What the person dropped into the editor lies on the timeline already: the footage on V1, the song under it. Begin your own cut with replace_all: true in set_clips and replace_sounds: true in set_project, or two songs play at once.
 - The feeling of the song decides which clips fit, not the other way round. Text only when it was asked for or matches what is sung.
 
 How to make a good edit:`;
@@ -54,6 +55,7 @@ Good to know:
 - For a title with weight use the look metal3d or emblem3d (solid 3D letters). Add a bold font file with import_media and name it in font.
 - Colour tables can fade inside a clip (lut_keys), its grade sliders cannot: for those, split the clip and give each part its own grade.
 - An old tape or film look sits in the footage, not on top of it: tape-bleed with before_colors, and the colour table fitted with it. before_colors works for every effect in set_overlays.
+- An ad, a product video or an app demo: read list_options ad-recipe first. screen puts a clip on a floating phone or app window, ui-card stickers are typed prompts, to-do lists that tick off, a clean timeline, chat messages, counting numbers, headlines and pointers, and sounds like sfx:click need no file. Show only what the product really does, and use only numbers the person can prove.
 - Your own ids ("s01") make a long edit easier to change later.
 - Check a transition by viewing frames just before, on and just after the cut.
 - save_project often; cutouts made by make_cutouts are not stored in the file.

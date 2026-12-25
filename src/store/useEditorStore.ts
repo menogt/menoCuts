@@ -238,6 +238,7 @@ function cutClip(seg: VideoSegment, cutUs: number, rightId: string): [VideoSegme
   right.keyframes = seg.keyframes.map(later);
   if (seg.lutKeys?.length) right.lutKeys = tablesFrom(seg.lutKeys.map(later));
   if (cornerPin) right.cornerPin = { ...cornerPin, keys: cornerPin.keys.map((k) => ({ ...k, at: k.at - cutSec })) };
+  if (seg.screen) right.screen = { ...seg.screen, keys: seg.screen.keys.map((k) => ({ ...k, at: k.at - cutSec })) };
   if (mask) {
     // matteOffsetSec counts from the time in the source file, and that goes on by itself
     right.mask = { ...mask };

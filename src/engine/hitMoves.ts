@@ -193,7 +193,7 @@ function effectsOf(draft: DraftDocument, { atUs, kind, strength }: Hit): EffectI
 function movable(draft: DraftDocument, atUs: number): VideoSegment | undefined {
   const us = onFrameUs(draft, atUs);
   return draft.videoSegments.find(
-    (s) => s.trackIndex === 0 && !s.cornerPin && !s.motionRig && us >= s.targetRange.startUs && us < s.targetRange.startUs + s.targetRange.durationUs
+    (s) => s.trackIndex === 0 && !s.cornerPin && !s.screen && !s.motionRig && us >= s.targetRange.startUs && us < s.targetRange.startUs + s.targetRange.durationUs
   );
 }
 

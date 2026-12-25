@@ -30,7 +30,8 @@ import {
 } from "@/engine/types";
 import { mapPoint, squareToQuad } from "@/engine/wallText";
 import { useEditorStore } from "@/store/useEditorStore";
-import { describeProject, setClips, setOverlays, setTexts, textSchema } from "../../mcp/timeline";
+import { builtInSounds, describeProject, setClips, setOverlays, setSounds, setTexts, textSchema, warnings } from "../../mcp/timeline";
+import { screenCorners, screenPoseAt } from "@/engine/screenFrame";
 import { parseArgs } from "./args";
 
 let failures = 0;
@@ -547,6 +548,42 @@ async function placeholders() {
   check("a quoted section name is kept", quoted?.outroText === "OUTRO", JSON.stringify(quoted));
 }
 
+/** Floating screens and app cards, the pieces of an ad */
+function adPieces() {
+  const flight = [{ at: 1, look_at: [0.2, 0.9], scale: 2, ease: "snap" }, { at: 0, x: 160, turn: -30 }, { at: 2, x: 50 }] as never;
+  let draft = setClips(fixture(), [{ id: "seg-0", screen: { look: "window", backdrop: ["#ffffff", "#e3e6ef"], keys: flight } }], false);
+  const keys = draft.videoSegments[0].screen!.keys;
+  check("a screen keeps what a key leaves out", keys.map((k) => [k.at, k.x, k.turn, k.scale, k.lookY, k.ease ?? "-"].join()).join(" ") === "0,160,-30,0.8,0.5,- 1,160,-30,2,0.9,snap 2,50,-30,2,0.9,-", JSON.stringify(keys));
+  const pose = screenPoseAt(keys, 1.5);
+  check("a screen flies from key to key", pose.x === 105 && pose.lookX === 0.2 && screenPoseAt(keys, -1).x === 160 && screenPoseAt(keys, 9).x === 50, JSON.stringify(pose));
+  const flat = screenCorners({ ...keys[0], x: 50, turn: 0, scale: 1 }, [1280, 720], 1280, 720).flat().map(Math.round).join();
+  check("a screen without a turn fills the frame exactly", flat === "0,0,1,1280,0,1,1280,720,1,0,720,1", flat);
+  const turned = screenCorners({ ...keys[0], x: 50, turn: 30, scale: 1 }, [1280, 720], 1280, 720);
+  check("a turned screen has perspective", Math.abs(turned[0][1] - turned[1][1]) > 40 && turned.every((c) => c.every(Number.isFinite)), JSON.stringify(turned));
+  draft = setOverlays(draft, [], [{ id: "ask", kind: "ui-card", start: 1, duration: 2, label: "Hi", ui: { look: "prompt", type: [0.2, 1], press: 1.3 } }, { id: "log", kind: "ui-card", start: 1, duration: 2, ui: { look: "chat", lines: [{ text: "Done ✓", at: 0.5 }] } }], false);
+  const opened = readProjectFile({ format: "menocuts-project", version: 1, draft, media: [], fonts: [], luts: [] }).project.draft;
+  check("screens and app cards survive a project file", JSON.stringify(opened.videoSegments[0].screen) === JSON.stringify(draft.videoSegments[0].screen) && JSON.stringify(opened.stickers.map((s) => s.ui)) === JSON.stringify(draft.stickers.map((s) => s.ui)), JSON.stringify(opened.videoSegments[0].screen));
+  const broken = structuredClone(draft) as unknown as { videoSegments: Array<Record<string, unknown>>; stickers: Array<Record<string, unknown>> };
+  broken.videoSegments[0].screen = { look: "tv", keys: [] };
+  broken.stickers[0].ui = { look: "chat", lines: [{ text: 5 }] };
+  const cleaned = readProjectFile({ format: "menocuts-project", version: 1, draft: broken, media: [], fonts: [], luts: [] }).project.draft;
+  check("broken screens and app cards are left out", !cleaned.videoSegments[0].screen && !cleaned.stickers[0].ui);
+  const said = (edit: () => unknown) => { try { edit(); return ""; } catch (e) { return String(e); } };
+  check("a card without a look, and a backdrop on V2, are refused with a reason",
+    /needs `ui`/.test(said(() => setOverlays(draft, [], [{ kind: "ui-card", start: 0 }], false))) &&
+    /V1 only/.test(said(() => setClips(draft, [{ id: "v2", media: "mat-1", track: "V2", start: 0, duration: 1, screen: { look: "card", backdrop: ["#000000", "#000000"], keys: [{ at: 0 }] } }], false))));
+  check("sound effects are known by name", builtInSounds([{ media: "sfx:whoosh" }, { media: "Song" }]).join() === "whoosh" && /sfx:click/.test(said(() => builtInSounds([{ media: "sfx:boing" }]))));
+  const twice = setSounds(draft, [{ id: "one", media: "song", start: 0, duration: 20 }, { id: "two", media: "song", start: 0, source_start: 4, duration: 20 }], true);
+  check("a song that plays twice at once is reported", warnings(twice, () => true).some((w) => /plays twice/.test(w)) && !warnings(setSounds(twice, [{ id: "one", media: "song", start: 0, duration: 20 }], true), () => true).some((w) => /plays twice/.test(w)));
+  const wiped = setClips(draft, [{ id: "seg-0", screen: { look: "card", edge: "#fe2f30", keys: [{ at: 0, show: [0, 0] }, { at: 1, show: [0, 1], ease: "linear" }, { at: 2 }] } }], false);
+  const wipe = wiped.videoSegments[0].screen!.keys;
+  check("a screen can be wiped in, and stays there", screenPoseAt(wipe, 0.5).right === 0.5 && screenPoseAt(wipe, 1.5).right === 1 && screenPoseAt(wipe, 0.5).left === 0 && screenPoseAt(keys, 0.5).right === undefined, JSON.stringify(wipe));
+  const list = setOverlays(draft, [], [{ id: "todo", kind: "ui-card", start: 0, duration: 3, ui: { look: "tasks", lines: [{ text: "Listening", at: 0, done: 1 }] } }, { id: "line", kind: "ui-card", start: 0, duration: 3, ui: { look: "timeline", cuts: [0, 0.4, 1], levels: [0.2, 1], land: [0, 1], play: [1, 3], layers: [{ text: "Glow", at: 1, color: "#8b5cf6" }] } }], false);
+  const reopened = readProjectFile({ format: "menocuts-project", version: 1, draft: { ...list, videoSegments: wiped.videoSegments }, media: [], fonts: [], luts: [] }).project.draft;
+  check("to-do lists, timelines and wipes survive a project file", JSON.stringify(reopened.stickers.map((x) => x.ui)) === JSON.stringify(list.stickers.map((x) => x.ui)) && JSON.stringify(reopened.videoSegments[0].screen) === JSON.stringify(wiped.videoSegments[0].screen), JSON.stringify(reopened.stickers.map((x) => x.ui)));
+  check("a clip can leave its screen", !setClips(draft, [{ id: "seg-0", remove: ["screen"] }], false).videoSegments[0].screen);
+}
+
 /** When a model has no requests left, the next one answers */
 async function modelsInTurn() {
   const draft = fixture();
@@ -695,6 +732,7 @@ void (async () => {
   await soundInPieces();
   await placeholders();
   await modelsInTurn();
+  adPieces();
   await projectFiles();
   if (opts.llm) await llm(opts.url ?? "http://localhost:3121").catch((e) => check("LLM mode answered", false, String(e)));
   console.log(failures ? `${failures} engine check(s) failed` : "all engine checks passed");

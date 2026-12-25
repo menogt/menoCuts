@@ -5,7 +5,7 @@ import path from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import type { AgentBridge } from "../src/components/agentBridge";
 import { readProjectFile, type ProjectFile, type ProjectLut, type ProjectMedia } from "../src/engine/projectFile";
-import type { DraftDocument } from "../src/engine/types";
+import type { DraftDocument, SfxKind } from "../src/engine/types";
 import { contactSheet, type Sheet, type SheetCell } from "./contactSheet";
 import { EditError } from "./timeline";
 
@@ -67,7 +67,7 @@ export class Editor {
     await page.addInitScript("window.__MENOCUTS_AGENT__ = true; window.__name = (f) => f;");
     try {
       await page.goto(this.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 3, undefined, { timeout: 20_000 });
+      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 4, undefined, { timeout: 20_000 });
     } catch {
       await this.close();
       throw new EditError(
@@ -169,6 +169,11 @@ export class Editor {
   async fonts(): Promise<string[]> {
     const page = await this.open();
     return page.evaluate(() => (window as unknown as PageWindow).menoCutsAgent.fonts());
+  }
+
+  async addSfx(kinds: SfxKind[]): Promise<void> {
+    const page = await this.open();
+    await page.evaluate((list) => (window as unknown as PageWindow).menoCutsAgent.addSfx(list), kinds);
   }
 
   fileOf(id: string): string | undefined {

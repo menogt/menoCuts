@@ -80,9 +80,9 @@ export function StartScreen() {
         </div>
         <p className="text-center text-[11px] text-muted">
           Free, no account.{" "}
-          <a className="underline underline-offset-2 hover:text-ink" href="https://menopixels.studio/privacy" target="_blank" rel="noopener">Privacy</a>
+          <a className="underline underline-offset-2 hover:text-ink" href="https://www.menopixels.studio/privacy" target="_blank" rel="noopener">Privacy</a>
           {" "}and{" "}
-          <a className="underline underline-offset-2 hover:text-ink" href="https://menopixels.studio/terms" target="_blank" rel="noopener">terms</a>
+          <a className="underline underline-offset-2 hover:text-ink" href="https://www.menopixels.studio/terms" target="_blank" rel="noopener">terms</a>
         </p>
         {problem && <p role="alert" className="text-center text-xs text-red-text">{problem}</p>}
       </div>

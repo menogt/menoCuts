@@ -4,6 +4,7 @@ import { nearestUs, timelineBeatsUs } from "@/components/timelineBeats";
 import { playbackClock } from "@/components/playbackClock";
 import { US_PER_SEC, type DraftDocument, type OverlayLayer, type StickerOverlay } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
+import { UiCardControls } from "./AdControls";
 import { buttonClass, chipClass, fieldClass, undoable, useUndoStep, XYPicker } from "./controls";
 
 export function StickerControls({ st, draft }: { st: StickerOverlay; draft: DraftDocument }) {
@@ -20,6 +21,7 @@ export function StickerControls({ st, draft }: { st: StickerOverlay; draft: Draf
 
   return (
     <>
+      {st.kind === "ui-card" && <UiCardControls key={`${st.id}-${st.ui?.look}`} st={st} />}
       <XYPicker
         label="Position"
         x={st.xPercent / 100}

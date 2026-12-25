@@ -19,6 +19,7 @@ import { useEditorStore, type VideoInspectorTabId } from "@/store/useEditorStore
 import { FontPicker } from "./inspector/FontControls";
 import { BeatDipControls, BeatDipPanel } from "./inspector/BeatDipControls";
 import { SliderRow, undoable } from "./inspector/controls";
+import { ScreenControls } from "./inspector/AdControls";
 import { FollowControls, followPatch } from "./inspector/FollowControls";
 import { HitMovesNote, LandOnBeat } from "./inspector/MusicMoves";
 import { BehindTextField, defaultPathMask, PathMaskControls } from "./inspector/RotoControls";
@@ -746,6 +747,8 @@ export function InspectorPanel() {
                 </>
               )}
             </div>
+
+            <ScreenControls seg={selectedVideo} />
 
             <FollowControls kind="clip" follow={selectedVideo.follow} onChange={(follow) => updateSegment(selectedVideo.id, followPatch(selectedVideo, follow))} />
 

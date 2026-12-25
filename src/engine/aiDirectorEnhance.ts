@@ -16,7 +16,7 @@ export function isCraftedEdit(draft: DraftDocument): boolean {
   const shots = v1Segments(draft).filter((s) => !isDirectors(s));
   if (shots.length < 5) return false;
   const designed = shots.filter(
-    (s) => s.cornerPin || s.lutOverride || s.speedCurve === "custom" || (s.mask && s.mask.kind !== "none") || s.keyframes.length > 1
+    (s) => s.cornerPin || s.screen || s.lutOverride || s.speedCurve === "custom" || (s.mask && s.mask.kind !== "none") || s.keyframes.length > 1
   );
   const graphics = [...draft.captions, ...draft.stickers].filter((i) => !isDirectors(i));
   return designed.length >= shots.length * 0.4 && graphics.length >= 3;

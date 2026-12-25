@@ -1,3 +1,4 @@
+import { drawUiCard } from "./uiCards";
 import { drawLightFx, stickerPose } from "./lightFx";
 import { getDisplayFontFamily } from "./captions";
 import { spline } from "./spline";
@@ -47,6 +48,7 @@ export const STICKER_CATALOG: Array<{
   { kind: "cursor-like", name: "Cursor Thumbs-Up Click", category: "AMV", defaultLabel: "LIKE", defaultX: 66, defaultY: 44, defaultScale: 1 },
   { kind: "behind-text", name: "Behind-Subject 3D Text", category: "AMV", defaultLabel: "HERO", defaultX: 50, defaultY: 44, defaultScale: 1 },
   { kind: "iridescent-orb", name: "Iridescent Pastel Orb", category: "AMV", defaultLabel: "ORB", defaultX: 38, defaultY: 87, defaultScale: 1 },
+  { kind: "ui-card", name: "App card (prompt, chat, number, headline...)", category: "Ads", defaultLabel: "TRY IT FREE", defaultX: 50, defaultY: 50, defaultScale: 1 },
 ];
 
 export const SPEED_CURVE_LABELS: Array<{ id: SpeedCurvePreset; label: string; desc: string }> = [
@@ -328,6 +330,12 @@ export function renderStickers(
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, st.opacity));
+
+    if (st.kind === "ui-card") {
+      drawUiCard(ctx, st, localSec, width, height, st.ui?.look === "timeline" ? pictureOf(st) : undefined);
+      ctx.restore();
+      continue;
+    }
 
     if (st.kind === "light-fx" || st.kind === "picture") {
       const image = st.kind === "picture" ? pictureOf(st) : undefined;

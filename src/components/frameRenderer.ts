@@ -25,6 +25,7 @@ import {
   type TransitionParams,
   type VideoSegment,
 } from "@/engine/types";
+import { drawBackdrop, drawScreenFrame } from "@/engine/screenFrame";
 import { drawNightSky, drawPinnedCard } from "@/engine/tealStudio";
 import { mediaRuntime, type MediaFrame } from "./mediaRuntime";
 
@@ -299,7 +300,7 @@ function drawSideItems(
 }
 
 /** Things pinned to the screen, or drawn by a rig of their own, need the clip on the canvas already in its place */
-const canUseShaderCamera = (seg: VideoSegment) => !seg.cornerPin && !seg.window && !seg.motionRig;
+const canUseShaderCamera = (seg: VideoSegment) => !seg.cornerPin && !seg.screen && !seg.window && !seg.motionRig;
 
 /** The V1 clip's own camera can run in the shader (mirrored edges, lens bend, motion blur) when nothing pinned to the screen shares its canvas */
 function hasShaderCamera(seg: VideoSegment | null, playUs: number, draft: DraftDocument): seg is VideoSegment {
@@ -349,6 +350,7 @@ function withTransform(
   ctx.restore();
 }
 
+let demoCanvas: HTMLCanvasElement | undefined;
 /** The clip, cut to its window when it has one */
 function* drawSegment(ctx: CanvasRenderingContext2D, ...rest: DrawArgs): FrameGen<void> {
   const [, seg] = rest;
@@ -398,6 +400,21 @@ function* paintSegment(
   } else if (mat?.kind === "image") {
     const img = mediaRuntime.getImageElement(mat.id);
     if (img) frame = { source: img, width: img.naturalWidth || w, height: img.naturalHeight || h };
+  }
+
+  if (seg.screen) {
+    if (mat && !frame && !isVideo && mat.kind !== "image") {
+      demoCanvas ??= document.createElement("canvas");
+      demoCanvas.width = 1280;
+      demoCanvas.height = 720;
+      renderDemoScene(demoCanvas.getContext("2d")!, mat.demoSceneIndex ?? 0, sec, 1280, 720);
+      frame = { source: demoCanvas, width: 1280, height: 720 };
+    }
+    if (seg.trackIndex === 0 && seg.screen.backdrop) drawBackdrop(ctx, seg.screen.backdrop, playUs / US_PER_SEC, w, h);
+    if (items) drawSideItems(ctx, draft, items, scratch, w, h, false, place);
+    if (frame) drawScreenFrame(ctx, seg.screen, (playUs - seg.targetRange.startUs) / US_PER_SEC, { ...frame, crop: seg.crop }, tr.opacity, w, h);
+    if (items) drawSideItems(ctx, draft, items, scratch, w, h, false, place, true);
+    return;
   }
 
   if (seg.cornerPin && frame) {

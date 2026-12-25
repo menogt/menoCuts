@@ -214,6 +214,7 @@ export const STICKER_KINDS = keys<StickerKind>({
   "cursor-like": true,
   "iridescent-orb": true,
   "behind-text": true,
+  "ui-card": true,
 });
 export const CAPTION_STYLES = keys<CaptionStylePreset>({
   "punch-yellow": true,

@@ -495,13 +495,13 @@ export function StudioShell() {
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-void text-ink lg:overflow-hidden">
       <header className="h-12 px-3 flex lg:grid lg:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 sm:gap-3 topbar border-b border-hairline shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 max-sm:shrink-0">
           <img
-            src="/brand/menocuts-icon.png"
+            src="/brand/menocuts-icon.png?v=2"
             alt="menoCuts logo"
             width={26}
             height={26}
-            className="w-6 h-6 rounded-[6px] shrink-0"
+            className="w-6 h-6 max-w-none rounded-[6px] shrink-0"
           />
           <h1 className="max-sm:sr-only font-display text-[15px] font-bold tracking-tight text-ink whitespace-nowrap leading-none">
             meno<span className="text-red-brand">Cuts</span>

@@ -52,18 +52,18 @@ export const metadata: Metadata = {
   // The copy on Vercel names this address too, so search engines count both as one page
   alternates: { canonical: "/" },
   icons: {
-    icon: [{ url: "/brand/menocuts-icon.png", type: "image/png" }],
-    apple: "/brand/menocuts-icon.png",
+    icon: [{ url: "/brand/menocuts-icon.png?v=2", type: "image/png" }],
+    apple: "/brand/menocuts-icon.png?v=2",
   },
   openGraph: {
     title: TITLE,
     description: ABOUT,
     url: "/",
     siteName: "menoCuts",
-    images: [{ url: "/brand/menocuts-og.png", width: 1200, height: 630, alt: "menoCuts by MenoPixels Studio" }],
+    images: [{ url: "/brand/menocuts-og.png?v=2", width: 1200, height: 630, alt: "menoCuts by MenoPixels Studio" }],
     type: "website",
   },
-  twitter: { card: "summary_large_image", title: TITLE, description: ABOUT, images: ["/brand/menocuts-og.png"] },
+  twitter: { card: "summary_large_image", title: TITLE, description: ABOUT, images: ["/brand/menocuts-og.png?v=2"] },
 };
 
 export default function RootLayout({

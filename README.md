@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://menocuts.vercel.app"><strong>Live Editor</strong></a> &nbsp;&middot;&nbsp;
-  <a href="https://menocuts.vercel.app/?pack=emerald"><strong>Try Emerald Glow Pop Pack</strong></a> &nbsp;&middot;&nbsp;
-  <a href="https://menocuts.vercel.app/?pack=obsidian"><strong>Try Obsidian Velocity Pack</strong></a>
+  <a href="https://app.menopixels.studio"><strong>Live Editor</strong></a> &nbsp;&middot;&nbsp;
+  <a href="https://app.menopixels.studio/?pack=emerald"><strong>Try Emerald Glow Pop Pack</strong></a> &nbsp;&middot;&nbsp;
+  <a href="https://app.menopixels.studio/?pack=obsidian"><strong>Try Obsidian Velocity Pack</strong></a>
 </p>
 
 ---

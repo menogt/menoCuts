@@ -2,12 +2,13 @@
 
 import {
   memo,
+  type CSSProperties,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type DragEvent,
   type PointerEvent,
-  type WheelEvent,
 } from "react";
 import { TRANSITION_CATALOG } from "@/engine/catalog";
 import { moveBeat, nearestBeat } from "@/engine/beatEdit";
@@ -20,6 +21,7 @@ import {
   type VideoSegment,
 } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
+import { FilmStrip } from "./FilmStrip";
 import { importMediaFiles } from "./fileImporter";
 import { takeProjectFile } from "./projectStore";
 import { Icon, type IconName } from "./icons";
@@ -124,15 +126,10 @@ const SongMarks = memo(function SongMarks({ clipId, audioId, map, startUs, lengt
     };
     const onUp = () => {
       stop();
-      const store = useEditorStore.getState();
       if (toUs !== null) {
         const us = toUs;
         void correctSong(audioId, (m) => moveBeat(m, nearestBeat(m, fromUs), us), "Moved a beat.");
-        return;
-      }
-      // A click puts the playhead right on the beat
-      const clip = store.getActiveDraft().audioSegments.find((s) => s.id === clipId);
-      if (clip) store.setCurrentTimeUs(clip.targetRange.startUs + (fromUs - clip.sourceRange.startUs) / (clip.speed || 1));
+      } else useEditorStore.getState().setSelection({ type: "audio", id: clipId });
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -177,6 +174,27 @@ const SongMarks = memo(function SongMarks({ clipId, audioId, map, startUs, lengt
   );
 }, sameMarks);
 
+/** Heights of the tracks in px: small, normal, large */
+const SIZES = [
+  { thin: 30, main: 52, over: 40, song: 44 },
+  { thin: 38, main: 76, over: 52, song: 60 },
+  { thin: 44, main: 116, over: 76, song: 92 },
+] as const;
+const SIZE_KEY = "menocuts-track-size";
+/** Keyframes closer together than this belong to one movement and are not picked up one by one */
+const MIN_KEY_PX = 9;
+const CLIP = "@container group absolute inset-y-[3px] rounded-lg clip";
+
+/** The loudness of a song as one soft shape around the middle */
+function wavePath(peaks: number[]): string {
+  if (peaks.length < 2) return "";
+  const at = (i: number) => (i / (peaks.length - 1)) * 100;
+  const half = (v: number) => Math.max(1.5, v * 44);
+  const top = peaks.map((v, i) => `${at(i).toFixed(3)} ${(50 - half(v)).toFixed(1)}`);
+  const low = peaks.map((v, i) => `${at(i).toFixed(3)} ${(50 + half(v)).toFixed(1)}`).reverse();
+  return `M${top.join("L")}L${low.join("L")}Z`;
+}
+
 const TOOL =
   "w-7 h-7 inline-flex items-center justify-center rounded text-muted enabled:hover:text-ink enabled:hover:bg-elevated disabled:opacity-35";
 const RULE = "w-px h-4 mx-1.5 bg-hairline";
@@ -184,7 +202,14 @@ const RULE = "w-px h-4 mx-1.5 bg-hairline";
 export function TimelinePanel() {
   const trackAreaRef = useRef<HTMLDivElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const timeTagRef = useRef<HTMLSpanElement | null>(null);
   const scrubbingRef = useRef(false);
+  /** Where the next zoom holds still: a share of the timeline, and its distance from the left edge of the view */
+  const zoomAnchorRef = useRef<{ share: number; px: number } | null>(null);
+
+  const [size, setSize] = useState(1);
+  const [scrubbing, setScrubbing] = useState(false);
 
   const [dragOverTimeline, setDragOverTimeline] = useState(false);
   const [areaWidth, setAreaWidth] = useState(1000);
@@ -245,6 +270,13 @@ export function TimelinePanel() {
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
 
+  useEffect(() => {
+    const kept = Number(localStorage.getItem(SIZE_KEY) ?? 1);
+    if (SIZES[kept]) setSize(kept);
+  }, []);
+  const tall = SIZES[size];
+  const moveKeyframe = useEditorStore((s) => s.moveKeyframe);
+
   const v2Segments = draft.videoSegments.filter((s) => s.trackIndex === 1);
   const v1Segments = draft.videoSegments.filter((s) => s.trackIndex === 0);
 
@@ -267,15 +299,59 @@ export function TimelinePanel() {
 
   // Zero-re-render playhead needle subscription to playbackClock
   useEffect(() => {
+    let follow = true;
+    let wasPlaying = false;
+    let lastScroll = scrollRef.current?.scrollLeft ?? 0;
     const syncNeedle = (us: number) => {
-      if (playheadRef.current) {
-        const pct = Math.max(0, Math.min(100, (us / displayDurationUs) * 100));
-        playheadRef.current.style.left = `${pct}%`;
-      }
+      const share = Math.max(0, Math.min(1, us / displayDurationUs));
+      if (playheadRef.current) playheadRef.current.style.left = `${share * 100}%`;
+      if (timeTagRef.current) timeTagRef.current.textContent = formatTimecode(us, useEditorStore.getState().draft.fps);
+      // While it plays the view turns the page with the playhead, unless someone scrolled away to look at something
+      const view = scrollRef.current;
+      const area = trackAreaRef.current;
+      if (!view || !area || area.clientWidth <= view.clientWidth) return;
+      const x = share * area.clientWidth - view.scrollLeft;
+      const visible = x >= 0 && x <= view.clientWidth;
+      const { isPlaying } = useEditorStore.getState();
+      if (visible || (isPlaying && !wasPlaying)) follow = true;
+      else if (view.scrollLeft !== lastScroll) follow = false;
+      if (isPlaying && follow && !visible) view.scrollLeft = share * area.clientWidth - 40;
+      wasPlaying = isPlaying;
+      lastScroll = view.scrollLeft;
     };
     syncNeedle(playbackClock.getTimeUs());
     return playbackClock.subscribe(syncNeedle);
   }, [displayDurationUs]);
+
+  // Zooming keeps the place under the mouse, or the playhead, where it is
+  useLayoutEffect(() => {
+    const view = scrollRef.current;
+    const area = trackAreaRef.current;
+    if (!view || !area) return;
+    const anchor = zoomAnchorRef.current ?? { share: playbackClock.getTimeUs() / displayDurationUs, px: view.clientWidth / 2 };
+    zoomAnchorRef.current = null;
+    view.scrollLeft = anchor.share * area.clientWidth - anchor.px;
+    // Only a zoom may move the view
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timelineZoom]);
+
+  // Listened to directly, because the browser would zoom the whole page otherwise
+  useEffect(() => {
+    const view = scrollRef.current;
+    if (!view) return;
+    const onWheel = (e: globalThis.WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) return;
+      e.preventDefault();
+      const area = trackAreaRef.current;
+      if (!area) return;
+      const px = e.clientX - view.getBoundingClientRect().left;
+      zoomAnchorRef.current = { share: (view.scrollLeft + px) / Math.max(1, area.clientWidth), px };
+      const { timelineZoom: zoom, setTimelineZoom: set } = useEditorStore.getState();
+      set(zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+    };
+    view.addEventListener("wheel", onWheel, { passive: false });
+    return () => view.removeEventListener("wheel", onWheel);
+  }, [isEmpty]);
 
   const clientXToUs = (clientX: number): number => {
     const el = trackAreaRef.current;
@@ -331,6 +407,7 @@ export function TimelinePanel() {
   const handleRulerDown = (e: PointerEvent<HTMLDivElement>) => {
     setCtxMenu(null);
     scrubbingRef.current = true;
+    setScrubbing(true);
     e.currentTarget.setPointerCapture(e.pointerId);
     setCurrentTimeUs(clientXToUs(e.clientX));
   };
@@ -342,6 +419,7 @@ export function TimelinePanel() {
 
   const handleRulerUp = () => {
     scrubbingRef.current = false;
+    setScrubbing(false);
   };
 
   const isTrackLockedForKind = (
@@ -411,13 +489,11 @@ export function TimelinePanel() {
       else moveCaptionTo(id, us);
     };
 
-    const onUp = (ev: globalThis.PointerEvent) => {
+    // A click only selects. The playhead moves with the ruler and by its own handle
+    const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       setSnapGuidePct(null);
-      if (!moved) {
-        setCurrentTimeUs(clientXToUs(ev.clientX));
-      }
     };
 
     window.addEventListener("pointermove", onMove);
@@ -463,6 +539,35 @@ export function TimelinePanel() {
     window.addEventListener("pointerup", onUp);
   };
 
+  /** Moves a keyframe inside its clip. A click takes the playhead to it, so it can be changed */
+  const startKeyDrag = (e: PointerEvent<HTMLElement>, seg: VideoSegment, keyId: string, offsetUs: number) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    setSelection({ type: "video", id: seg.id });
+    const locked = isTrackLockedForKind("video", seg.trackIndex);
+    const fromX = e.clientX;
+    const usPerPx = displayDurationUs / Math.max(1, trackAreaRef.current?.clientWidth ?? 1);
+    let moved = false;
+    const onMove = (ev: globalThis.PointerEvent) => {
+      if (locked || (!moved && Math.abs(ev.clientX - fromX) < 3)) return;
+      if (!moved) snapshotHistory();
+      moved = true;
+      moveKeyframe(seg.id, keyId, offsetUs + (ev.clientX - fromX) * usPerPx);
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", stop);
+    };
+    const onUp = () => {
+      stop();
+      if (!moved) setCurrentTimeUs(seg.targetRange.startUs + offsetUs);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", stop);
+  };
+
   const handleFreezeFrame = async () => {
     const id = `freeze-${Date.now()}`;
     const snap = await mediaRuntime.captureFreezeFrame(id);
@@ -495,18 +600,11 @@ export function TimelinePanel() {
     }
   };
 
-  const handleWheelZoom = (e: WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      setTimelineZoom(timelineZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
-    }
-  };
-
   const renderTrackHeader = (
     trackKey: TrackKey,
     label: string,
-    heightClass: string,
-    bar: string,
+    height: number,
+    look: [IconName, string],
     options?: { allowHide?: boolean; allowMute?: boolean }
   ) => {
     const state = draft.trackControls[trackKey];
@@ -525,9 +623,11 @@ export function TimelinePanel() {
       </button>
     );
     return (
-      <div className={`${heightClass} pl-2 pr-1 flex items-center gap-1.5 border-b border-hairline`}>
-        <span aria-hidden="true" className={`w-[3px] h-4 rounded-full shrink-0 ${bar}`} />
-        <span className="flex-1 truncate text-[11px] font-medium text-ink">{label}</span>
+      <div style={{ height }} className="pl-2 pr-1 flex items-center gap-2 border-b border-hairline">
+        <span aria-hidden="true" className={`w-6 h-6 rounded-md shrink-0 inline-flex items-center justify-center ${look[1]}`}>
+          <Icon name={look[0]} className="w-3.5 h-3.5" />
+        </span>
+        <span className="flex-1 truncate text-[11px] font-medium text-ink"><span className="hidden sm:inline">{label}</span></span>
         <span className="flex shrink-0">
           {options?.allowHide !== false &&
             flag("hidden", state.hidden ? "eyeOff" : "eye", state.hidden ? "Show" : "Hide", "hide")}
@@ -543,6 +643,10 @@ export function TimelinePanel() {
     const leftPct = (seg.targetRange.startUs / displayDurationUs) * 100;
     const widthPct = (seg.targetRange.durationUs / displayDurationUs) * 100;
     const isSelected = selection?.type === "video" && selection.id === seg.id;
+    const clipPx = (widthPct / 100) * areaWidth;
+    const trackPx = isPip ? tall.over : tall.main;
+    const speedText = seg.speedCurve !== "none" ? "Ramp" : seg.speed !== 1 ? `${Number(seg.speed.toFixed(2))}x` : "";
+    const keysApart = (clipPx * Math.min(...seg.keyframes.slice(1).map((k, i) => Math.abs(k.offsetUs - seg.keyframes[i].offsetUs)), Infinity)) / Math.max(1, seg.targetRange.durationUs);
     const trackLocked = isPip ? draft.trackControls.v2.locked : draft.trackControls.v1.locked;
 
     return (
@@ -580,29 +684,15 @@ export function TimelinePanel() {
           });
         }}
         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-        className={`@container group absolute top-1 bottom-1 rounded border overflow-hidden transition-colors ${
+        className={`${CLIP} overflow-hidden bg-elevated ${isPip ? "clip-overlay" : "clip-main"} ${isSelected ? "is-on" : ""} ${
           trackLocked
             ? "cursor-not-allowed"
             : activeTool === "blade"
               ? "cursor-crosshair"
               : "cursor-grab active:cursor-grabbing"
-        } ${
-          isSelected
-            ? "border-white ring-1 ring-white z-10"
-            : isPip
-              ? "border-overlay-edge/80 hover:border-overlay-edge"
-              : "border-white/15 hover:border-white/40"
-        } ${isPip ? "bg-overlay" : "bg-elevated"}`}
+        }`}
       >
-        {mat?.thumbnailUrl && (
-          <div
-            className={`pointer-events-none absolute inset-0 bg-repeat-x bg-left ${isPip ? "opacity-35" : "opacity-75"}`}
-            style={{
-              backgroundImage: `url(${mat.thumbnailUrl})`,
-              backgroundSize: "auto 100%",
-            }}
-          />
-        )}
+        {mat && <FilmStrip seg={seg} material={mat} widthPx={clipPx} heightPx={trackPx - 6} />}
 
         <SpeedShape seg={seg} />
 
@@ -620,79 +710,45 @@ export function TimelinePanel() {
           <span className="w-0.5 h-5 bg-current rounded-full opacity-90" />
         </div>
 
-        {/* Clip Body Label + Badges + Direct Delete x */}
-        <div className={`relative z-10 h-full ${isSelected ? "px-3.5" : "px-1.5 group-hover:px-3.5"} flex flex-col justify-between py-1 pointer-events-none`}>
-          <div className="flex items-center justify-between gap-1">
-            <span className="min-w-0 shrink-[2] px-1 rounded-sm bg-black/65 text-[11px] font-medium text-ink truncate">
-              {mat?.name ?? `Clip ${index + 1}`}
-            </span>
-            <div className="flex min-w-0 items-center gap-1 pointer-events-auto">
-              {seg.transitionIn.kind !== "none" && !isPip && (
-                <span
-                  title={`Transition in: ${TRANSITION_CATALOG.find((t) => t.kind === seg.transitionIn.kind)?.name ?? seg.transitionIn.kind}`}
-                  className="hidden @[120px]:block min-w-0 truncate text-[10px] px-1 rounded-sm bg-black/65 text-ink"
-                >
-                  {TRANSITION_CATALOG.find((t) => t.kind === seg.transitionIn.kind)?.name ?? seg.transitionIn.kind}
-                </span>
-              )}
-              {seg.mask && seg.mask.kind !== "none" && (
-                <span title={`Subject mask: ${seg.mask.kind}`} className="shrink-0 font-mono text-[9px] px-1 rounded bg-void/90 text-emerald-300">
-                  {seg.mask.kind === "ai-matte" || seg.mask.kind === "dark-void-key" ? "ROTO" : "MASK"}
-                </span>
-              )}
-              {seg.animIn !== "none" && (
-                <span className="min-w-0 shrink-[8] truncate font-mono text-[9px] px-1 rounded bg-void/90 text-ink/85">
-                  {seg.animIn}
-                </span>
-              )}
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  deleteSegment(seg.id);
-                }}
-                aria-label={`Delete clip ${mat?.name ?? index + 1}`}
-                title="Delete clip"
-                className="hidden group-hover:flex group-focus-within:flex shrink-0 w-4 h-4 rounded-sm bg-black/75 text-white hover:bg-red-cta items-center justify-center"
-              >
-                <Icon name="close" className="w-2.5 h-2.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-1">
-            <span className="px-1 rounded-sm bg-black/65 font-mono text-[10px] text-ink/90 truncate">
-              {(seg.targetRange.durationUs / US_PER_SEC).toFixed(2)}s
-              {seg.speedCurve !== "none"
-                ? ` [${seg.speedCurve}]`
-                : seg.speed !== 1
-                  ? ` (${seg.speed.toFixed(1)}x)`
-                  : ""}
-              {seg.muted ? " [Muted]" : ""}
-            </span>
-            {seg.keyframes.length > 0 && (
-              <span className="px-1 rounded-sm bg-black/65 font-mono text-[10px] text-amber-300">
-                KF:{seg.keyframes.length}
-              </span>
-            )}
-          </div>
+        {/* Name, what is special about it, length */}
+        <div className="clip-bar pointer-events-none absolute inset-x-0 top-0 z-10 h-[18px] flex items-center gap-1.5 px-3 text-[10px] leading-none text-white">
+          <span className="min-w-0 truncate font-medium">{mat?.name ?? `Clip ${index + 1}`}</span>
+          {seg.mask && seg.mask.kind !== "none" && (
+            <span title="Its subject is cut out" className="hidden @[110px]:block shrink-0 text-emerald-300">Cutout</span>
+          )}
+          {speedText && <span title={seg.speedCurve !== "none" ? `Speed ramp: ${seg.speedCurve}` : "Speed"} className="hidden @[90px]:block shrink-0 text-[#7ffbe6]">{speedText}</span>}
+          {seg.muted && <Icon name="soundOff" className="hidden @[110px]:block w-3 h-3 opacity-80" />}
+          <span className="hidden @[72px]:block group-hover:hidden ml-auto shrink-0 tabular-nums opacity-80">{(seg.targetRange.durationUs / US_PER_SEC).toFixed(1)}s</span>
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              deleteSegment(seg.id);
+            }}
+            aria-label={`Delete clip ${mat?.name ?? index + 1}`}
+            title="Delete clip"
+            className="pointer-events-auto hidden group-hover:flex group-focus-within:flex ml-auto shrink-0 w-4 h-4 rounded-sm text-white hover:bg-red-cta items-center justify-center"
+          >
+            <Icon name="close" className="w-2.5 h-2.5" />
+          </button>
         </div>
 
-        {/* Golden Keyframe Diamonds along bottom edge */}
         {seg.keyframes.map((kf) => {
-          const kfPct = Math.max(
-            4,
-            Math.min(96, (kf.offsetUs / Math.max(1, seg.targetRange.durationUs)) * 100)
-          );
+          const kfPct = Math.max(0, Math.min(100, (kf.offsetUs / Math.max(1, seg.targetRange.durationUs)) * 100));
+          const loose = keysApart >= MIN_KEY_PX && activeTool === "select";
           return (
             <span
               key={kf.id}
               data-keyframe-diamond={kf.id}
-              title={`Keyframe at ${(kf.offsetUs / US_PER_SEC).toFixed(2)}s`}
-              style={{ left: `${kfPct}%` }}
-              className="pointer-events-none absolute bottom-1 -ml-1 w-2 h-2 bg-amber-300 border border-void rotate-45 z-20"
-            />
+              title={loose ? "Drag to move this keyframe, click to go to it" : undefined}
+              onPointerDown={loose ? (e) => startKeyDrag(e, seg, kf.id, kf.offsetUs) : undefined}
+              onClick={(e) => e.stopPropagation()}
+              style={{ left: `clamp(7px, ${kfPct}%, calc(100% - 7px))` }}
+              className={`absolute bottom-0.5 -ml-1.5 w-3 h-3 z-[21] flex items-center justify-center ${loose ? "cursor-ew-resize hover:scale-125" : "pointer-events-none"}`}
+            >
+              <span className="w-[7px] h-[7px] rotate-45 rounded-[1px] bg-amber-300 shadow-[0_0_0_1px_rgba(0,0,0,.7)]" />
+            </span>
           );
         })}
 
@@ -744,7 +800,6 @@ export function TimelinePanel() {
     <section
       aria-label="Timeline"
       onClick={() => setCtxMenu(null)}
-      onWheel={handleWheelZoom}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOverTimeline(true);
@@ -834,14 +889,13 @@ export function TimelinePanel() {
             type="button"
             onClick={() => syncCutsToBeats("whip-pan")}
             title="Move the cuts onto the beats of the song"
-            className="ml-2 h-7 px-3 inline-flex items-center gap-1.5 rounded-full border border-red-brand/50 bg-red-brand/10 text-[11px] font-semibold text-ink hover:bg-red-cta transition-colors"
+            className="ml-2 h-7 px-3 inline-flex items-center gap-1.5 rounded-full beat-snap text-[11px] font-semibold text-ink hover:bg-red-cta transition-colors"
           >
             <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-red-brand" />
             Beat Snap
           </button>
-          <span className="hidden xl:block ml-2 max-w-72 truncate font-mono text-[11px] text-muted">
-            {activeTool === "blade" ? "Blade" : "Select"}
-            {selectedName && ` · ${selectedName}`}
+          <span className="hidden xl:block ml-2 max-w-72 truncate text-[11px] text-muted">
+            {activeTool === "blade" ? "Click a clip to cut it" : selectedName}
           </span>
         </div>
 
@@ -870,6 +924,19 @@ export function TimelinePanel() {
             className={`${TOOL} ${rippleEnabled ? "bg-elevated text-ink" : ""}`}
           >
             <Icon name="ripple" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = (size + 1) % SIZES.length;
+              setSize(next);
+              localStorage.setItem(SIZE_KEY, String(next));
+            }}
+            aria-label="Track height"
+            title={`Track height: ${["small", "normal", "large"][size]}. Click for the next one`}
+            className={TOOL}
+          >
+            <Icon name="tracks" />
           </button>
           <span aria-hidden="true" className={RULE} />
           <button type="button" onClick={() => setTimelineZoom(timelineZoom / 1.25)} aria-label="Zoom out timeline" className={TOOL}>
@@ -919,16 +986,16 @@ export function TimelinePanel() {
               <span>{song ? `${Math.round(song.beatMap.bpm)} BPM` : "No song"}</span>
               <span>{draft.fps} fps</span>
             </div>
-            {draft.captions.length > 0 && renderTrackHeader("text", "Captions", "h-10", "bg-caption-edge")}
-            {draft.stickers.length > 0 && renderTrackHeader("stickers", "Stickers", "h-10", "bg-sticker-edge")}
-            {v2Segments.length > 0 && renderTrackHeader("v2", "Overlay", "h-12", "bg-overlay-edge", { allowMute: true })}
-            {draft.effects.length > 0 && renderTrackHeader("effects", "Effects", "h-10", "bg-fx-edge")}
-            {renderTrackHeader("v1", "Main", "h-[72px]", "bg-white", { allowMute: true })}
-            {renderTrackHeader("audio", "Audio", "h-14", "bg-sound-edge", { allowHide: false, allowMute: true })}
+            {draft.captions.length > 0 && renderTrackHeader("text", "Captions", tall.thin, ["text", "clip-caption"])}
+            {draft.stickers.length > 0 && renderTrackHeader("stickers", "Stickers", tall.thin, ["sticker", "clip-sticker"])}
+            {v2Segments.length > 0 && renderTrackHeader("v2", "Overlay", tall.over, ["layers", "clip-overlay"], { allowMute: true })}
+            {draft.effects.length > 0 && renderTrackHeader("effects", "Effects", tall.thin, ["spark", "clip-fx"])}
+            {renderTrackHeader("v1", "Main", tall.main, ["film", "bg-ink text-void"], { allowMute: true })}
+            {renderTrackHeader("audio", "Audio", tall.song, ["music", "clip-sound"], { allowHide: false, allowMute: true })}
           </div>
 
           {/* Scrollable & Zoomable Tracks */}
-          <div className="flex-1 overflow-x-auto">
+          <div ref={scrollRef} className="flex-1 min-w-0 overflow-x-auto">
             <div
               ref={trackAreaRef}
               style={{ width: `${Math.round(timelineZoom * 100)}%`, minWidth: "100%" }}
@@ -939,7 +1006,9 @@ export function TimelinePanel() {
                 onPointerDown={handleRulerDown}
                 onPointerMove={handleRulerMove}
                 onPointerUp={handleRulerUp}
-                className="relative h-8 border-b border-hairline cursor-ew-resize"
+                onPointerCancel={handleRulerUp}
+                className="ruler relative h-8 border-b border-hairline cursor-ew-resize"
+                style={{ "--tick": `${((tickStep / 5) * US_PER_SEC * areaWidth) / displayDurationUs}px` } as CSSProperties}
               >
                 {rulerTicks.map((sec) => {
                   const leftPct = (sec / Math.max(1, displayDurationUs / US_PER_SEC)) * 100;
@@ -947,7 +1016,7 @@ export function TimelinePanel() {
                   return (
                     <div
                       key={sec}
-                      className="absolute top-0 bottom-0 border-l border-hairline pl-1.5 pt-0.5 font-mono text-[10px] text-muted"
+                      className="absolute top-0 bottom-0 border-l border-muted/30 pl-1.5 pt-1 text-[10px] leading-none tabular-nums text-muted"
                       style={{ left: `${leftPct}%` }}
                     >
                       {formatTimecode(sec * US_PER_SEC, draft.fps).slice(0, 5)}
@@ -959,7 +1028,7 @@ export function TimelinePanel() {
                   <span
                     key={us}
                     aria-hidden="true"
-                    className="pointer-events-none absolute bottom-1 w-1 h-1 -ml-0.5 rounded-full bg-red-brand"
+                    className="pointer-events-none absolute bottom-1.5 w-[5px] h-[5px] -ml-[2.5px] rounded-full bg-red-brand shadow-[0_0_6px_rgba(239,68,68,.8)]"
                     style={{ left: `${(us / displayDurationUs) * 100}%` }}
                   />
                 ))}
@@ -1001,7 +1070,7 @@ export function TimelinePanel() {
                         setCurrentTimeUs(mk.timeUs);
                       }}
                       title={`${mk.label} (${formatTimecode(mk.timeUs, draft.fps)})`}
-                      className="absolute top-0.5 z-20 -ml-1.5 flex items-center gap-0.5 px-1 py-0.5 rounded-xs bg-red-cta text-white font-mono text-[9px] leading-none cursor-pointer shadow"
+                      className="absolute top-0.5 z-20 flex items-center gap-1 px-1.5 py-[3px] rounded-r-md rounded-tl-sm bg-red-cta text-white text-[10px] font-medium leading-none cursor-pointer shadow"
                     >
                       <span>{mk.label}</span>
                       <button
@@ -1026,7 +1095,8 @@ export function TimelinePanel() {
                   onClick={(e) => {
                     if (e.target === e.currentTarget) setSelection(null);
                   }}
-                  className={`relative h-10 border-b border-hairline transition-opacity ${
+                  style={{ height: tall.thin }}
+                  className={`lane relative transition-opacity ${
                     draft.trackControls.text.hidden ? "opacity-40" : ""
                   }`}
                 >
@@ -1040,14 +1110,14 @@ export function TimelinePanel() {
                         onClick={(e) => e.stopPropagation()}
                         onPointerDown={(e) => startClipDrag(e, "caption", cap.id, cap.startUs)}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        className={`@container group absolute top-1 bottom-1 px-3 flex items-center justify-between gap-1 rounded border text-[11px] font-medium ${
+                        className={`${CLIP} px-3 flex items-center justify-between gap-1 overflow-hidden text-[11px] font-medium text-white ${
                           draft.trackControls.text.locked
                             ? "cursor-not-allowed"
                             : "cursor-grab active:cursor-grabbing"
                         } ${
                           sel
-                            ? "border-white ring-1 ring-white bg-caption text-white z-10"
-                            : "border-caption-edge/70 bg-caption text-ink hover:border-caption-edge"
+                            ? "clip-caption is-on"
+                            : "clip-caption"
                         }`}
                       >
                         <div
@@ -1057,7 +1127,7 @@ export function TimelinePanel() {
                         <span className="min-w-0 flex-1 truncate pointer-events-none">
                           {cap.words.map((w) => w.text).join(" ")}
                         </span>
-                        <span className="hidden @[100px]:block @[100px]:group-hover:hidden ml-1 shrink-0 font-mono text-[10px] text-ink/70 pointer-events-none">{(cap.durationUs / US_PER_SEC).toFixed(1)}s</span>
+                        <span className="hidden @[100px]:block @[100px]:group-hover:hidden ml-1 shrink-0 text-[10px] tabular-nums text-white/75 pointer-events-none">{(cap.durationUs / US_PER_SEC).toFixed(1)}s</span>
                         <button
                           type="button"
                           onPointerDown={(e) => e.stopPropagation()}
@@ -1086,7 +1156,8 @@ export function TimelinePanel() {
                   onClick={(e) => {
                     if (e.target === e.currentTarget) setSelection(null);
                   }}
-                  className={`relative h-10 border-b border-hairline transition-opacity ${
+                  style={{ height: tall.thin }}
+                  className={`lane relative transition-opacity ${
                     draft.trackControls.stickers.hidden ? "opacity-40" : ""
                   }`}
                 >
@@ -1102,14 +1173,14 @@ export function TimelinePanel() {
                         onClick={(e) => e.stopPropagation()}
                         onPointerDown={(e) => startClipDrag(e, "sticker", st.id, st.startUs)}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        className={`@container group absolute top-1 bottom-1 px-3 flex items-center justify-between gap-1 rounded border text-[11px] font-medium ${
+                        className={`${CLIP} px-3 flex items-center justify-between gap-1 overflow-hidden text-[11px] font-medium text-white ${
                           draft.trackControls.stickers.locked
                             ? "cursor-not-allowed"
                             : "cursor-grab active:cursor-grabbing"
                         } ${
                           sel
-                            ? "border-white ring-1 ring-white bg-sticker text-white z-10"
-                            : "border-sticker-edge/70 bg-sticker text-ink hover:border-sticker-edge"
+                            ? "clip-sticker is-on"
+                            : "clip-sticker"
                         }`}
                       >
                         <div
@@ -1117,7 +1188,7 @@ export function TimelinePanel() {
                           className="absolute top-0 bottom-0 left-0 w-2.5 cursor-ew-resize hover:bg-white/70"
                         />
                         <span className="min-w-0 flex-1 truncate pointer-events-none">{st.name}</span>
-                        <span className="hidden @[100px]:block @[100px]:group-hover:hidden ml-1 shrink-0 font-mono text-[10px] text-ink/70 pointer-events-none">{(st.durationUs / US_PER_SEC).toFixed(1)}s</span>
+                        <span className="hidden @[100px]:block @[100px]:group-hover:hidden ml-1 shrink-0 text-[10px] tabular-nums text-white/75 pointer-events-none">{(st.durationUs / US_PER_SEC).toFixed(1)}s</span>
                         <button
                           type="button"
                           onPointerDown={(e) => e.stopPropagation()}
@@ -1146,7 +1217,8 @@ export function TimelinePanel() {
                   onClick={(e) => {
                     if (e.target === e.currentTarget) setSelection(null);
                   }}
-                  className={`relative h-12 border-b border-hairline transition-opacity ${
+                  style={{ height: tall.over }}
+                  className={`lane relative transition-opacity ${
                     draft.trackControls.v2.hidden ? "opacity-40" : ""
                   }`}
                 >
@@ -1160,7 +1232,8 @@ export function TimelinePanel() {
                   onClick={(e) => {
                     if (e.target === e.currentTarget) setSelection(null);
                   }}
-                  className={`relative h-10 border-b border-hairline transition-opacity ${
+                  style={{ height: tall.thin }}
+                  className={`lane relative transition-opacity ${
                     draft.trackControls.effects.hidden ? "opacity-40" : ""
                   }`}
                 >
@@ -1174,14 +1247,14 @@ export function TimelinePanel() {
                         onClick={(e) => e.stopPropagation()}
                         onPointerDown={(e) => startClipDrag(e, "effect", fx.id, fx.startUs)}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        className={`@container group absolute top-1 bottom-1 rounded border flex items-center justify-between px-3 text-[11px] font-medium ${
+                        className={`${CLIP} px-3 flex items-center justify-between gap-1 overflow-hidden text-[11px] font-medium text-white ${
                           draft.trackControls.effects.locked
                             ? "cursor-not-allowed"
                             : "cursor-grab active:cursor-grabbing"
                         } ${
                           sel
-                            ? "border-white ring-1 ring-white bg-fx text-white z-10"
-                            : "border-fx-edge/70 bg-fx text-ink hover:border-fx-edge"
+                            ? "clip-fx is-on"
+                            : "clip-fx"
                         }`}
                       >
                         <div
@@ -1190,9 +1263,9 @@ export function TimelinePanel() {
                         />
                         <span className="min-w-0 flex-1 truncate pointer-events-none">
                           {fx.name}
-                          {fx.beatReactive ? " [Beat]" : ""}
+                          {fx.beatReactive ? " · on the beat" : ""}
                         </span>
-                        <span className="hidden @[100px]:block @[100px]:group-hover:hidden ml-1 shrink-0 font-mono text-[10px] text-ink/70 pointer-events-none">{(fx.durationUs / US_PER_SEC).toFixed(1)}s</span>
+                        <span className="hidden @[100px]:block @[100px]:group-hover:hidden ml-1 shrink-0 text-[10px] tabular-nums text-white/75 pointer-events-none">{(fx.durationUs / US_PER_SEC).toFixed(1)}s</span>
                         <button
                           type="button"
                           onPointerDown={(e) => e.stopPropagation()}
@@ -1220,11 +1293,34 @@ export function TimelinePanel() {
                 onClick={(e) => {
                   if (e.target === e.currentTarget) setSelection(null);
                 }}
-                className={`relative h-[72px] border-b border-hairline transition-opacity ${
+                style={{ height: tall.main }}
+                className={`lane relative transition-opacity ${
                   draft.trackControls.v1.hidden ? "opacity-40" : ""
                 }`}
               >
                 {v1Segments.map((seg, i) => renderVideoClip(seg, i, false))}
+                {v1Segments.map((seg) => {
+                  const card = TRANSITION_CATALOG.find((t) => t.kind === seg.transitionIn.kind);
+                  if (!card || card.kind === "none" || seg.targetRange.startUs === 0 || (seg.targetRange.durationUs / displayDurationUs) * areaWidth < 26) return null;
+                  return (
+                    <button
+                      key={seg.id}
+                      type="button"
+                      aria-label={`Transition: ${card.name}`}
+                      title={`${card.name}. Click to choose another one`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelection({ type: "video", id: seg.id });
+                        useEditorStore.getState().setLeftTab("transitions");
+                      }}
+                      style={{ left: `${(seg.targetRange.startUs / displayDurationUs) * 100}%` }}
+                      className="absolute top-1/2 mt-[9px] -ml-2.5 -translate-y-1/2 z-[22] w-5 h-5 rounded-md bg-white text-void shadow-[0_1px_6px_rgba(0,0,0,.7)] flex items-center justify-center hover:scale-115 transition-transform"
+                    >
+                      <Icon name="cut" className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })}
                 {draft.effects
                   .filter((fx) => fx.kind === "beat-dip" && fx.enabled)
                   .map((fx) => (
@@ -1245,7 +1341,8 @@ export function TimelinePanel() {
                 onClick={(e) => {
                   if (e.target === e.currentTarget) setSelection(null);
                 }}
-                className={`relative h-14 overflow-hidden transition-opacity ${
+                style={{ height: tall.song }}
+                className={`lane relative overflow-hidden transition-opacity ${
                   draft.trackControls.audio.muted ? "opacity-40" : ""
                 }`}
               >
@@ -1312,30 +1409,17 @@ export function TimelinePanel() {
                           });
                         }}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        className={`@container group absolute top-1 bottom-1 rounded border overflow-hidden transition-colors ${
+                        className={`${CLIP} clip-sound overflow-hidden ${sel ? "is-on" : ""} ${
                           locked
                             ? "cursor-not-allowed"
                             : activeTool === "blade"
                               ? "cursor-crosshair"
                               : "cursor-grab active:cursor-grabbing"
-                        } ${
-                          sel
-                            ? "border-white ring-1 ring-white bg-sound z-10"
-                            : "border-sound-edge/50 bg-sound hover:border-sound-edge"
                         } ${audSeg.muted ? "opacity-50" : ""}`}
                       >
-                        {/* Sliced Waveform Bars */}
-                        <div className="pointer-events-none absolute inset-0 flex items-center gap-px px-3 opacity-80">
-                          {visiblePeaks.map((pk, pIdx) => (
-                            <div
-                              key={pIdx}
-                              className={`flex-1 rounded-xs ${
-                                mat?.kind === "sfx" ? "bg-amber-400/70" : "bg-sound-edge/55"
-                              }`}
-                              style={{ height: `${Math.max(8, Math.round(pk * 78))}%` }}
-                            />
-                          ))}
-                        </div>
+                        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" className={`pointer-events-none absolute inset-x-0 top-[16px] bottom-0 w-full h-[calc(100%-16px)] ${mat?.kind === "sfx" ? "text-amber-300" : "text-[#7db4ff]"}`}>
+                          <path d={wavePath(visiblePeaks)} fill="currentColor" fillOpacity="0.55" stroke="currentColor" strokeWidth="1" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+                        </svg>
 
                         {/* Sections, beats and drops inside the trimmed source range */}
                         {mat && mat.kind !== "sfx" && (
@@ -1377,35 +1461,26 @@ export function TimelinePanel() {
                           <span className="w-0.5 h-4 bg-current rounded-full opacity-90" />
                         </div>
 
-                        {/* Label + Badges + Direct Delete x */}
-                        <div className={`relative z-10 h-full ${sel ? "px-3.5" : "px-1.5 group-hover:px-3.5"} py-1 flex flex-col justify-between pointer-events-none`}>
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="px-1 rounded-sm bg-black/65 text-[11px] font-medium text-ink truncate">
-                              {mat?.name ?? `Audio ${idx + 1}`}
-                            </span>
-                            <button
-                              type="button"
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                deleteAudioSegment(audSeg.id);
-                              }}
-                              aria-label={`Delete audio clip ${mat?.name ?? idx + 1}`}
-                              title="Delete audio clip"
-                              className="pointer-events-auto hidden group-hover:flex group-focus-within:flex w-4 h-4 rounded-sm bg-black/75 text-white hover:bg-red-cta items-center justify-center shrink-0"
-                            >
-                              <Icon name="close" className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
-                          <span className="w-fit max-w-full px-1 rounded-sm bg-black/65 font-mono text-[10px] text-ink/90 truncate">
-                            {(audSeg.targetRange.durationUs / US_PER_SEC).toFixed(2)}s
-                            {audSeg.speed !== 1 ? ` (${audSeg.speed.toFixed(1)}x)` : ""}
-                            {audSeg.pitchSemitones !== 0
-                              ? ` [${audSeg.pitchSemitones > 0 ? "+" : ""}${audSeg.pitchSemitones}st]`
-                              : ""}
-                            {audSeg.voiceEffect !== "none" ? ` [${audSeg.voiceEffect}]` : ""}
-                            {audSeg.muted ? " [Muted]" : ""}
-                          </span>
+                        <div className="clip-bar pointer-events-none absolute inset-x-0 top-0 z-10 h-[18px] flex items-center gap-1.5 px-3 text-[10px] leading-none text-white">
+                          <span className="min-w-0 truncate font-medium">{mat?.name ?? `Audio ${idx + 1}`}</span>
+                          {audSeg.speed !== 1 && <span className="hidden @[110px]:block shrink-0 opacity-80">{Number(audSeg.speed.toFixed(2))}x</span>}
+                          {audSeg.pitchSemitones !== 0 && <span className="hidden @[110px]:block shrink-0 opacity-80">{audSeg.pitchSemitones > 0 ? "+" : ""}{audSeg.pitchSemitones} pitch</span>}
+                          {audSeg.voiceEffect !== "none" && <span className="hidden @[130px]:block shrink-0 opacity-80">{audSeg.voiceEffect}</span>}
+                          {audSeg.muted && <Icon name="soundOff" className="w-3 h-3 opacity-80" />}
+                          <span className="hidden @[72px]:block group-hover:hidden ml-auto shrink-0 tabular-nums opacity-80">{(audSeg.targetRange.durationUs / US_PER_SEC).toFixed(1)}s</span>
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteAudioSegment(audSeg.id);
+                            }}
+                            aria-label={`Delete audio clip ${mat?.name ?? idx + 1}`}
+                            title="Delete audio clip"
+                            className="pointer-events-auto hidden group-hover:flex group-focus-within:flex ml-auto shrink-0 w-4 h-4 rounded-sm text-white hover:bg-red-cta items-center justify-center"
+                          >
+                            <Icon name="close" className="w-2.5 h-2.5" />
+                          </button>
                         </div>
 
                         {/* Right Audio Trim Handle */}
@@ -1439,13 +1514,18 @@ export function TimelinePanel() {
                 />
               )}
 
-              {/* Zero-Jank Crimson Playhead Needle */}
-              <div
-                ref={playheadRef}
-                className="pointer-events-none absolute top-0 bottom-0 w-px bg-red-brand z-30"
-                style={{ left: "0%" }}
-              >
-                <div className="w-2.5 h-3 -ml-[4.5px] rounded-b-full rounded-t-xs bg-red-brand" />
+              {/* Playhead, with a handle that can be dragged */}
+              <div ref={playheadRef} className="playhead pointer-events-none absolute top-0 bottom-0 z-30" style={{ left: "0%" }}>
+                <div
+                  data-playhead
+                  title="Drag to move through the video"
+                  onPointerDown={handleRulerDown}
+                  onPointerMove={handleRulerMove}
+                  onPointerUp={handleRulerUp}
+                  onPointerCancel={handleRulerUp}
+                  className="playhead-grip pointer-events-auto absolute top-0 -left-[11px] w-[22px] h-8 cursor-ew-resize"
+                />
+                <span ref={timeTagRef} className={`absolute top-1 left-3 px-1.5 py-1 rounded-md bg-red-cta text-white text-[10px] font-medium leading-none tabular-nums transition-opacity ${scrubbing ? "opacity-100" : "opacity-0"}`} />
               </div>
             </div>
           </div>

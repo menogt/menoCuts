@@ -222,6 +222,11 @@ class MediaRuntime {
     return Math.max(0.1, (v.duration === Infinity ? this.lengths.get(id) : v.duration) || 1);
   }
 
+  /** Where the file of a material can be read in this tab */
+  public urlOf(id: string): string | undefined {
+    return this.objectUrls.get(id);
+  }
+
   private hiddenReaders = new Map<string, Promise<HiddenReader | null>>();
 
   /**

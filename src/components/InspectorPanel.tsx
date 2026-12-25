@@ -715,9 +715,9 @@ export function InspectorPanel() {
             </div>
             {selectedVideo.keyframes.length > 0 && (
               <div className="flex items-center justify-between px-2 py-1 rounded bg-field border border-hairline text-[10px] font-mono text-muted">
-                <span>{selectedVideo.keyframes.length} transform keyframe(s)</span>
+                <span>{selectedVideo.keyframes.length} {selectedVideo.keyframes.length === 1 ? "keyframe" : "keyframes"}, drag them on the timeline</span>
                 <button type="button" onClick={() => clearKeyframes(selectedVideo.id)} className="text-red-text hover:underline">
-                  Clear KFs
+                  Clear
                 </button>
               </div>
             )}

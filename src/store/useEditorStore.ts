@@ -398,6 +398,7 @@ interface EditorState {
   // Transform Keyframes
   toggleKeyframeAtPlayhead: (segmentId: string) => void;
   clearKeyframes: (segmentId: string) => void;
+  moveKeyframe: (segmentId: string, keyId: string, offsetUs: number) => void;
 
   // Audio (Multi-Clip Segments + Beat Grid)
   addAudioMaterial: (audio: AudioMaterial, startUs?: number) => void;
@@ -1247,6 +1248,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
     if (msg) set({ statusNotice: msg });
   },
+
+  moveKeyframe: (segmentId, keyId, offsetUs) =>
+    get().commitDraftMutation(
+      (d) => ({
+        ...d,
+        videoSegments: d.videoSegments.map((s) => {
+          if (s.id !== segmentId) return s;
+          const at = Math.round(Math.max(0, Math.min(s.targetRange.durationUs, offsetUs)));
+          return { ...s, keyframes: s.keyframes.map((k) => (k.id === keyId ? { ...k, offsetUs: at } : k)).sort((a, b) => a.offsetUs - b.offsetUs) };
+        }),
+      }),
+      false
+    ),
 
   clearKeyframes: (segmentId) => {
     get().commitDraftMutation((d) => {

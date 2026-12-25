@@ -579,10 +579,12 @@ export function PreviewCanvas() {
             onChange={(e) => setAspectRatio(e.target.value as AspectRatio)}
             aria-label="Picture format"
             title={`Picture format, ${dims.width} x ${dims.height}`}
-            className="h-7 px-1.5 rounded border border-hairline bg-field font-mono text-[11px] text-ink"
+            className="w-[62px] h-7 px-1.5 rounded border border-hairline bg-field font-mono text-[11px] text-ink"
           >
-            {(["16:9", "9:16", "1:1"] as const).map((r) => (
-              <option key={r}>{r}</option>
+            {([["YouTube, TV", "16:9"], ["TikTok, Reels, Shorts", "9:16"], ["Square post", "1:1"]] as const).map(([place, r]) => (
+              <optgroup key={r} label={place}>
+                <option value={r}>{r}</option>
+              </optgroup>
             ))}
           </select>
           <button

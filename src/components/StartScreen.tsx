@@ -55,7 +55,7 @@ export function StartScreen() {
       <div className="rise m-auto w-full max-w-[680px] p-4 @[620px]:p-6 space-y-4 @[620px]:space-y-6">
         <div className="text-center space-y-1">
           <p className="font-display text-xl @[620px]:text-[28px] leading-tight font-bold tracking-tight text-ink text-balance">{busy ? "Bringing in your clips..." : "What are we making today?"}</p>
-          <p className="text-xs @[620px]:text-[13px] text-muted">Drop clips and a song anywhere here. They never leave this computer.</p>
+          <p className="text-xs @[620px]:text-[13px] text-muted">Drop clips and a song anywhere here. They stay on your device.</p>
         </div>
         <div className="grid grid-cols-3 gap-2 @[620px]:gap-3">
           <label className={CHOICE}>

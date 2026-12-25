@@ -25,12 +25,18 @@ export interface CompiledOps {
 }
 
 const STYLE_LUTS: Array<[RegExp, string, string]> = [
+  [/cozy|cosy|christmas|candle/, "mood-cozy", "Cozy Winter"],
   [/zyper|steel.?gold|to.?be.?hero/, "zyper-steel", "Zyper Steel & Gold"],
   [/filmic/, "zyper-filmic", "Zyper Filmic"],
   [/molob|sukuna|bloody.?mary|dark.?cinema/, "molob-noir", "Molob Noir"],
   [/neptun|cobalt/, "neptun-cobalt", "Neptun Cobalt"],
   [/blubz|ichigo|molten/, "blubz-molten", "Blubz Molten"],
   [/winter|frost|marin/, "winter-frost", "Winter Frost"],
+  [/nostalgi|memor(y|ies)|bittersweet/, "mood-nostalgia", "Golden Memory"],
+  [/heartbreak|melanchol|\bsad\b|lonely|\brain(y|ing)?\b/, "mood-heartbreak", "Rainy Heartbreak"],
+  [/adrenaline/, "mood-adrenaline", "Adrenaline"],
+  [/dream|ethereal|magical/, "mood-dream", "Daydream"],
+  [/villain|sinister/, "mood-shadow", "Deep Shadow"],
   [/emerald|mint|apothecary|maomao|rztrc/, "rztrc-emerald", "Rztrc Emerald"],
   [/indigo/, "rztrc-indigo", "Rztrc Indigo"],
   [/xenoz|obsidian|solo.?leveling/, "xenoz-obsidian", "Xenoz Obsidian"],

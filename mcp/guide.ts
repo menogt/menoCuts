@@ -13,6 +13,20 @@ const REST = `2. get_beats for the song, find_cuts and view_footage for the foot
 4. After every layer call view_timeline and look at the frames. With a reference, pass it: each frame comes back beside the original with a difference score. Fix the worst moments and look again. Looking and fixing repeatedly is what makes the result good; do not stop after one pass.
 5. export_video, then wait_for_job until it is done.
 
+Choosing and joining shots (rules of thumb, the song and the person come first):
+- Feeling before rhythm. Every clip adds a feeling or a step of the story, or it goes. A face, eyes or hands that show something beat a pretty view. After a strong moment stay on the reaction a beat longer.
+- Length follows the song: quiet start 3 to 8 s a shot, verse 2 to 4 s, build-up from 2 s down to 0.5 s, then hold one shot or one or two black frames right before the drop, drop 0.2 to 0.8 s, ending 3 to 6 s. Do not cut on every beat.
+- 7 or 8 of 10 cuts are plain hard cuts. Use two or three kinds of transition in the whole edit, never the same one twice in a row, and keep the really big accents to two or three in 30 seconds.
+- Put cuts and flashes 1 to 3 frames before the beat, never after it. A flash comes in over 2 or 3 frames and leaves over 5 to 8.
+- Movement carries over a cut: join shots that move the same way. If they move against each other, take a hard cut or a flash. No whip into a face that stands still.
+- Keep what people look at in the same place across a cut, above all in shots under 0.5 s: the eye needs about a quarter of a second to find a new spot.
+- Change the size of the shot: wide, half, close. Two close-ups in a row only to set two people against each other. Wide shots suit starts, quiet parts and endings, close ones the peak.
+- Leave out talking mouths, long still pans, burnt-in subtitles, channel logos and shots already used.
+- Vertical video: apps cover the top 15 %, the bottom 35 % and the right edge. Faces belong in the upper third, words at 50 to 65 % of the height.
+- Words: one to three at a time, at least 0.8 s, 1 to 3 frames ahead of the voice, one loud font and one quiet one.
+- For the colour pick the mood first: mood-cozy, mood-nostalgia, mood-heartbreak, mood-adrenaline, mood-dream, mood-shadow. One look for the whole edit, unless the story turns.
+- At the end look through the frames as if there was no sound. If the story does not come across, change shots, not effects.
+
 Good to know:
 - What a viewer feels is one strong moment on the beat. find_moments gives the moments of a video where a movement stops; \`land\` in set_clips puts one exactly on a kick, snare or drop from get_beats. Save the biggest one for the first of the drops.
 - Hits: add_hits puts a zoom punch, shake, flash, split or glitch on a drum and can take them off again. Strong ones on drops and snares, few in quiet sections. \`follow\` on clips, text, effects and stickers keeps something breathing with a drum or the loudness: small amounts, one or two things at a time.

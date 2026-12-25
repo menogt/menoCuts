@@ -175,6 +175,85 @@
   background: var(--brand-red-text);
 }
 
+.topbar {
+  background: linear-gradient(#151924, var(--bg-bar));
+}
+
+/* The one button everything leads to */
+.cta {
+  background: linear-gradient(#f04646, var(--brand-red-cta));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 4px 14px -4px rgba(220, 38, 38, 0.6);
+  transition: filter 150ms ease, box-shadow 150ms ease, scale 120ms ease;
+}
+
+.cta:hover {
+  filter: brightness(1.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 6px 20px -4px rgba(220, 38, 38, 0.8);
+}
+
+/* The open tab of the rail carries the colour of the playhead */
+.rail-on {
+  background: linear-gradient(rgba(239, 68, 68, 0.2), rgba(239, 68, 68, 0.07));
+}
+
+.rail-on svg {
+  color: var(--brand-red-text);
+}
+
+:where(header, aside, [role="dialog"], section[aria-label="Player"]) button:active:not(:disabled) {
+  scale: 0.97;
+}
+
+/* The picture's own colours, spread softly behind it */
+.room-light {
+  position: absolute;
+  inset: -9%;
+  width: 118%;
+  height: 118%;
+  opacity: 0.42;
+  filter: blur(36px) saturate(1.5);
+  pointer-events: none;
+}
+
+.start {
+  background:
+    radial-gradient(60% 70% at 12% 0%, rgba(220, 38, 38, 0.2), transparent 70%),
+    radial-gradient(55% 70% at 92% 100%, rgba(124, 77, 219, 0.2), transparent 70%),
+    var(--bg-bar);
+}
+
+.sample {
+  opacity: 0;
+  transition: opacity 260ms ease-out;
+}
+
+.sample[data-ready] {
+  opacity: 1;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    scale: 0.97;
+    translate: 0 -4px;
+  }
+}
+
+.rise {
+  animation: rise 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.pop {
+  animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -61,7 +61,7 @@ export function TemplatesMenu() {
         <Icon name="chevron" className="w-3.5 h-3.5" />
       </button>
       {open && (
-        <div className="absolute left-0 top-9 z-50 w-72 rounded-lg border border-hairline bg-surface shadow-2xl p-1.5">
+        <div className="pop absolute left-0 top-9 z-50 w-72 rounded-lg border border-hairline bg-surface shadow-2xl p-1.5">
           {TEMPLATES.map((t) => (
             <button key={t.name} type="button" className={ITEM} onClick={() => void load(t.load)}>
               <span aria-hidden="true" className={`w-1.5 h-6 rounded-full ${t.dot}`} />

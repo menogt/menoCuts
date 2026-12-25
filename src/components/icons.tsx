@@ -30,6 +30,9 @@ const PATHS = {
   keyboard: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10",
   prev: "M7 5v14M18 6l-8 6 8 6V6z",
   next: "M17 5v14M6 6l8 6-8 6V6z",
+  check: "M5 12.5l4.5 4.5L19 7.5",
+  link: "M10 14a4 4 0 005.700 0l3-3a4 4 0 00-5.700-5.700l-1 1M14 10a4 4 0 00-5.700 0l-3 3a4 4 0 005.700 5.700l1-1",
+  play: "M8 5v14l11-7L8 5z",
   full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
 } as const;
 

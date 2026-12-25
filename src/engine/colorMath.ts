@@ -186,6 +186,54 @@ export function tablesAt(keys: Array<{ offsetUs: number; lutId: string }>, us: n
   return { lutId: a.lutId, nextLutId: b.lutId, lutMix: (us - a.offsetUs) / (b.offsetUs - a.offsetUs) };
 }
 
+interface Mood {
+  /** Colours the dark, middle and bright parts lean towards */
+  dark: string;
+  middle: string;
+  bright: string;
+  /** How far they lean, 0 to 1 */
+  lean: number;
+  saturation: number;
+  /** Below 0 softer, above 0 harder */
+  contrast: number;
+  /** What black becomes, 0 to 0.1 */
+  black: number;
+}
+
+/** A look made from three colours, the way a colourist sets the wheels for a mood */
+function moodTable(size: number, mood: Mood): Uint8Array {
+  const luma = ([r, g, b]: Vec3) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  // Only the hue counts: the brightness of the picture must not follow the brightness of the colour
+  const tint = (hex: string): Vec3 => {
+    const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as Vec3;
+    const y = luma(c);
+    const far = Math.max(...c.map((v) => Math.abs(v - y)), 0.001);
+    return c.map((v) => ((v - y) / far) * Math.min(1, far * 6)) as Vec3;
+  };
+  const [dark, middle, bright] = [mood.dark, mood.middle, mood.bright].map(tint);
+  return buildProceduralLut(size, (r, g, b) => {
+    const y = luma([r, g, b]);
+    const low = (1 - y) ** 3 * Math.min(1, y * 6);
+    const high = y ** 2 * Math.min(1, (1 - y) * 6);
+    const mid = 4 * y * (1 - y);
+    return [r, g, b].map((v, i) => {
+      const colour = y + (v - y) * mood.saturation;
+      const curve = colour + mood.contrast * Math.sin(2 * Math.PI * (clamp01(colour) - 0.5)) * 0.16;
+      const leaned = curve + mood.lean * (dark[i] * low * 0.22 + middle[i] * mid * 0.13 + bright[i] * high * 0.2);
+      return mood.black + leaned * (1 - mood.black);
+    }) as Vec3;
+  });
+}
+
+const MOODS: Array<[id: string, name: string, description: string, Mood]> = [
+  ["mood-cozy", "Cozy Winter", "Candle light and fairy lights: warm, soft, close. For Christmas, friends and quiet love.", { dark: "#2A1E17", middle: "#B07A4A", bright: "#F5D29A", lean: 0.7, saturation: 0.95, contrast: 0.1, black: 0.03 }],
+  ["mood-nostalgia", "Golden Memory", "Late sun and faded film. For looking back, endings and growing up.", { dark: "#3D3226", middle: "#C99A63", bright: "#F8DFB8", lean: 0.75, saturation: 0.8, contrast: -0.3, black: 0.06 }],
+  ["mood-heartbreak", "Rainy Heartbreak", "Cold, quiet and pale. For rain, goodbyes and being alone.", { dark: "#142230", middle: "#4B6175", bright: "#B8C7D4", lean: 0.8, saturation: 0.68, contrast: 0, black: 0.025 }],
+  ["mood-adrenaline", "Adrenaline", "Hard blacks, strong colour, cool shadows. For fights, drops and speed.", { dark: "#0E1F33", middle: "#C46D3B", bright: "#F2F6FA", lean: 0.55, saturation: 1.22, contrast: 0.75, black: 0 }],
+  ["mood-dream", "Daydream", "Airy pastel with violet shadows. For magic, first love and floating scenes.", { dark: "#2A233D", middle: "#8A7FA8", bright: "#F6EAF7", lean: 0.7, saturation: 0.88, contrast: -0.45, black: 0.08 }],
+  ["mood-shadow", "Deep Shadow", "Almost no colour, light falls out of the dark. For villains, secrets and dread.", { dark: "#0A0B0D", middle: "#2D3134", bright: "#C9C0B1", lean: 0.6, saturation: 0.42, contrast: 0.9, black: 0 }],
+];
+
 /** Clean-room cinema LUT catalog generated mathematically on startup */
 export function createBuiltInLuts(): LutPreset[] {
   const S = 17;
@@ -575,6 +623,7 @@ export function createBuiltInLuts(): LutPreset[] {
         ];
       }),
     },
+    ...MOODS.map(([id, name, description, mood]) => ({ id, name, category: "Mood", description, size: S, data: moodTable(S, mood) })),
   ];
 }
 

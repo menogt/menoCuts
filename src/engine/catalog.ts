@@ -270,6 +270,12 @@ export const BUILT_IN_LUT_IDS = [
   "rztrc-indigo",
   "zyper-steel",
   "zyper-filmic",
+  "mood-cozy",
+  "mood-nostalgia",
+  "mood-heartbreak",
+  "mood-adrenaline",
+  "mood-dream",
+  "mood-shadow",
 ] as const;
 
 /** Mask-edge dispersion when a transition does not set its own */

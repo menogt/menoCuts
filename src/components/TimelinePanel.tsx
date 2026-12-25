@@ -20,8 +20,8 @@ import {
   type VideoSegment,
 } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
-import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
-import { mayLeave, takeProjectFile } from "./projectStore";
+import { importMediaFiles } from "./fileImporter";
+import { takeProjectFile } from "./projectStore";
 import { Icon, type IconName } from "./icons";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
@@ -902,17 +902,15 @@ export function TimelinePanel() {
 
       {/* Empty Timeline State */}
       {isEmpty ? (
-        <div className="h-44 p-3 bg-rail">
-          <div className={`h-full rounded-lg border border-dashed flex flex-col sm:flex-row items-center justify-center gap-3 ${dragOverTimeline ? "border-red-brand bg-field" : "border-muted/30"}`}>
-            <span className="text-xs text-muted">Drop clips or a song here to start</span>
-            <button
-              type="button"
-              onClick={() => mayLeave() && triggerLoadDemoProject()}
-              className="h-8 px-3 rounded border border-hairline bg-elevated text-xs font-medium text-ink hover:border-muted/60"
-            >
-              Load Demo Clips
-            </button>
-          </div>
+        <div className={`relative h-44 p-3 bg-rail space-y-2 ${dragOverTimeline ? "ring-2 ring-inset ring-red-brand" : ""}`}>
+          {[["h-7", "bg-caption/60", "8%", "24%"], ["h-14", "bg-field", "0%", "62%"], ["h-10", "bg-sound/70", "0%", "82%"]].map(([height, colour, left, width]) => (
+            <div key={colour} aria-hidden="true" className={`${height} rounded-md bg-surface/50`}>
+              <div className={`h-full rounded-md ${colour}`} style={{ marginLeft: left, width }} />
+            </div>
+          ))}
+          <p className="absolute inset-0 flex items-center justify-center text-xs text-ink">
+            <span className="px-3 py-1.5 rounded-full bg-elevated">Drop clips or a song here to start</span>
+          </p>
         </div>
       ) : (
         <div className="flex overflow-x-auto bg-rail max-h-72 lg:max-h-[40vh] overflow-y-auto">

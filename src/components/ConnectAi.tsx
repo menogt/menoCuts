@@ -9,8 +9,8 @@ const PROMPT = "Use menoCuts. Look at the footage and the song in my project, of
 
 /** Lets the person's own AI edit in this tab, through mcp.menopixels.studio */
 export function ConnectAi() {
-  const { status, link, doing, used } = useAgentLink();
-  const [open, setOpen] = useState(false);
+  const { status, link, doing, used, panelOpen: open } = useAgentLink();
+  const setOpen = (panelOpen: boolean) => useAgentLink.setState({ panelOpen });
   const [copied, setCopied] = useState("");
   const box = useRef<HTMLDivElement>(null);
 
@@ -60,7 +60,7 @@ export function ConnectAi() {
         <div
           role="dialog"
           aria-label="Connect your AI"
-          className="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-12 sm:top-10 z-50 sm:w-[340px] rounded-xl border border-hairline bg-surface shadow-2xl p-3 space-y-3 text-[11px] text-muted"
+          className="pop fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-12 sm:top-10 z-50 sm:w-[340px] rounded-xl border border-hairline bg-surface shadow-2xl p-3 space-y-3 text-[11px] text-muted"
         >
           {status === "off" ? (
             <>
@@ -78,7 +78,10 @@ export function ConnectAi() {
               ) : (
                 <>
                   <div className="space-y-1">
-                    <p>1. Copy your link. In your AI, add it as a custom connector (MCP server) without a login.</p>
+                    <p>
+                      1. Copy your link. In your AI, add it as a custom connector (MCP server) without a login.{" "}
+                      <a href="https://mcp.menopixels.studio/#connect" target="_blank" rel="noopener" className="text-ink underline underline-offset-2">Show me where</a>
+                    </p>
                     <div className="flex gap-1.5">
                       <input readOnly aria-label="Your link" value={link} onFocus={(e) => e.target.select()} className="min-w-0 flex-1 px-2 py-1.5 rounded border border-hairline bg-field text-[11px] text-ink" />
                       <button type="button" className={BUTTON} onClick={() => copy("link", link)}>{copied === "link" ? "Copied" : "Copy"}</button>

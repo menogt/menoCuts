@@ -494,7 +494,7 @@ export function StudioShell() {
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-void text-ink lg:overflow-hidden">
-      <header className="h-12 px-3 flex lg:grid lg:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 sm:gap-3 bg-bar border-b border-hairline shrink-0">
+      <header className="h-12 px-3 flex lg:grid lg:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 sm:gap-3 topbar border-b border-hairline shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <img
             src="/brand/menocuts-icon.png"
@@ -556,7 +556,7 @@ export function StudioShell() {
               setExportError(null);
               setExportOpen(true);
             }}
-            className="h-8 px-3.5 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand transition-colors"
+            className="cta h-8 px-4 rounded-full text-white text-xs font-semibold"
           >
             Export
           </button>
@@ -603,7 +603,7 @@ export function StudioShell() {
           {statusNotice && (
             <p
               role="status"
-              className="fixed lg:absolute bottom-4 lg:bottom-[72px] left-1/2 -translate-x-1/2 z-40 w-max max-w-[90vw] lg:max-w-md px-3.5 py-2 rounded-lg bg-elevated border border-hairline shadow-lg text-xs text-ink pointer-events-none"
+              className="fixed lg:absolute bottom-4 lg:bottom-[72px] left-1/2 -translate-x-1/2 z-40 w-max max-w-[90vw] lg:max-w-md px-3.5 py-2 rounded-lg bg-elevated border border-hairline shadow-lg text-xs text-ink pointer-events-none rise"
             >
               {statusNotice}
             </p>
@@ -656,7 +656,7 @@ export function StudioShell() {
           aria-labelledby="export-dialog-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
         >
-          <div className="w-full max-w-md rounded-xl border border-hairline bg-surface shadow-2xl p-5 space-y-4">
+          <div className="pop w-full max-w-md rounded-xl border border-hairline bg-surface shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 id="export-dialog-title" className="text-sm font-semibold text-ink">
                 Export Video
@@ -854,7 +854,7 @@ export function StudioShell() {
           aria-labelledby="shortcuts-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
         >
-          <div className="w-full max-w-sm rounded-xl border border-hairline bg-surface shadow-2xl p-5 space-y-4">
+          <div className="pop w-full max-w-sm rounded-xl border border-hairline bg-surface shadow-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 id="shortcuts-title" className="text-sm font-semibold text-ink">
                 Keyboard Shortcuts

@@ -22,6 +22,7 @@ import { mayLeave, takeProjectFile } from "./projectStore";
 import { Icon } from "./icons";
 import { mediaRuntime } from "./mediaRuntime";
 import { MusicSyncPanel } from "./MusicSyncPanel";
+import { SampleCard } from "./SampleCard";
 
 const CAPTION_STYLES: Array<{ id: CaptionStylePreset; label: string; desc: string }> = [
   { id: "zyper-cinematic", label: "Zyper Cinematic", desc: "Cinematic title with accent words" },
@@ -49,6 +50,28 @@ const CAPTION_STYLES: Array<{ id: CaptionStylePreset; label: string; desc: strin
 ];
 
 const EFFECT_CATS = ["All", "AMV", "Trending", "Retro", "Lens", "Nightclub", "Glitch", "Distortion"] as const;
+
+const TRANSITION_CATS = ["All", ...new Set(TRANSITION_CATALOG.map((t) => t.cat))];
+const HEADING = "text-[13px] font-semibold text-ink";
+const GRID = "grid grid-cols-2 gap-x-2.5 gap-y-3";
+
+function Chips({ label, all, value, onPick }: { label: string; all: readonly string[]; value: string; onPick: (v: string) => void }) {
+  return (
+    <div className="flex flex-wrap gap-1" role="group" aria-label={label}>
+      {all.map((c) => (
+        <button
+          key={c}
+          type="button"
+          aria-pressed={value === c}
+          onClick={() => onPick(c)}
+          className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${value === c ? "bg-ink text-void" : "bg-field text-muted hover:text-ink hover:bg-elevated"}`}
+        >
+          {c}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function TabIcon({ id }: { id: LeftTabId }) {
   const cls = "w-[18px] h-[18px] shrink-0";
@@ -117,6 +140,7 @@ export function LeftLibraryPanel() {
   const [effectCat, setEffectCat] = useState<(typeof EFFECT_CATS)[number]>("All");
   const [effectSearch, setEffectSearch] = useState("");
   const [filterCat, setFilterCat] = useState<string>("All");
+  const [transitionCat, setTransitionCat] = useState("All");
   const [recordingMic, setRecordingMic] = useState(false);
 
   const draft = useEditorStore((s) =>
@@ -267,8 +291,12 @@ export function LeftLibraryPanel() {
 
   const foundVideos = draft.materials.videos.filter((v) => v.name.toLowerCase().includes(mediaSearch.trim().toLowerCase()));
 
-  const lutCats = ["All", ...Array.from(new Set(luts.map((l) => l.category)))];
-  const filteredLuts = luts.filter((l) => filterCat === "All" || l.category === filterCat);
+  // Moods first: they are named after a feeling, so nobody has to know what a colour table is
+  const looks = [...luts.filter((l) => l.category === "Mood"), ...luts.filter((l) => l.category !== "Mood" && l.id !== "none")];
+  const lutCats = ["All", ...new Set(looks.map((l) => l.category))];
+  const filteredLuts = looks.filter((l) => filterCat === "All" || l.category === filterCat);
+  const look = draft.colorGrade.lutId;
+  const selectedCut = selection?.type === "video" ? draft.videoSegments.find((s) => s.id === selection.id)?.transitionIn.kind : undefined;
 
   return (
     <aside
@@ -290,7 +318,7 @@ export function LeftLibraryPanel() {
               aria-selected={active}
               onClick={() => setLeftTab(tab.id)}
               className={`flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[10px] font-medium transition-colors ${
-                active ? "bg-elevated text-ink" : "text-muted hover:text-ink hover:bg-field"
+                active ? "rail-on text-ink" : "text-muted hover:text-ink hover:bg-field"
               }`}
             >
               <TabIcon id={tab.id} />
@@ -325,6 +353,7 @@ export function LeftLibraryPanel() {
         onDragLeave={() => setDragOver(false)}
         onDrop={(e) => leftTab === "media" && onDrop(e)}
       >
+        <div key={leftTab} className="rise space-y-3">
         {leftTab === "media" && (
           <>
             <div className="flex gap-2">
@@ -611,26 +640,30 @@ export function LeftLibraryPanel() {
         {leftTab === "text" && (
           <>
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold text-ink">Kinetic Captions</h2>
+              <h2 className={HEADING}>Text and lyrics</h2>
               <button type="button" onClick={() => addCaptionAtPlayhead("NEW KINETIC CAPTION")} className="px-2.5 py-1 rounded bg-red-cta text-white text-[11px] font-semibold hover:bg-red-brand">
                 + Add Text
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {CAPTION_STYLES.map((st) => {
-                const active = draft.captions[0]?.style === st.id;
-                return (
-                  <button key={st.id} type="button" onClick={() => setCaptionsStyle(st.id)} aria-pressed={active} className={`p-2 rounded border text-left ${active ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>
-                    <p className="text-xs font-semibold text-ink">{st.label}</p>
-                    <p className="text-[10px] text-muted mt-0.5">{st.desc}</p>
-                  </button>
-                );
-              })}
+            <div className={GRID}>
+              {CAPTION_STYLES.map((st) => (
+                <SampleCard
+                  key={st.id}
+                  sample={{ type: "caption", style: st.id }}
+                  name={st.label}
+                  about={st.desc}
+                  pressed={draft.captions[0]?.style === st.id}
+                  onClick={() => {
+                    if (draft.captions.length === 0) addCaptionAtPlayhead("YOUR WORDS HERE");
+                    setCaptionsStyle(st.id);
+                  }}
+                />
+              ))}
             </div>
             <FontControls />
             {draft.captions.length === 0 ? (
               <p className="text-xs text-muted p-3 rounded bg-field border border-hairline">
-                No captions on timeline. Click "+ Add Text" to insert an animated caption at the playhead.
+                No text yet. Pick a style above, or click + Add Text.
               </p>
             ) : (
               <div className="space-y-2 pt-2 border-t border-hairline">
@@ -652,24 +685,10 @@ export function LeftLibraryPanel() {
 
         {leftTab === "stickers" && (
           <>
-            <div className="space-y-1">
-              <h2 className="text-xs font-semibold text-ink">Stickers & Framing Overlays</h2>
-              <p className="text-[11px] text-muted">
-                Camera frames, cinema letterbox bars, badges, and animated callouts.
-              </p>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
+            <h2 className={HEADING}>Stickers and frames</h2>
+            <div className={GRID}>
               {STICKER_CATALOG.map((st) => (
-                <button
-                  key={st.kind}
-                  type="button"
-                  onClick={() => addSticker(st.kind)}
-                  className="text-left p-2.5 rounded border border-hairline bg-field hover:border-red-brand hover:bg-elevated transition-colors space-y-1"
-                >
-                  <p className="text-xs font-semibold text-ink">{st.name}</p>
-                  <p className="font-mono text-[9px] uppercase text-muted">{st.category}</p>
-                  <span className="block text-[10px] text-red-text">+ Add Overlay</span>
-                </button>
+                <SampleCard key={st.kind} sample={{ type: "sticker", kind: st.kind }} name={st.name} about={`${st.category}. Click to add it at the playhead`} onClick={() => addSticker(st.kind)} />
               ))}
             </div>
           </>
@@ -677,88 +696,47 @@ export function LeftLibraryPanel() {
 
         {leftTab === "effects" && (
           <>
-            <BeatDipPanel draft={draft} />
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-semibold text-ink">Video Effects ({EFFECT_CATALOG.length})</h2>
-              </div>
+            <h2 className={HEADING}>Effects</h2>
+            <label className="relative block">
+              <span className="sr-only">Search video effects</span>
+              <Icon name="search" className="absolute left-2.5 top-2 w-4 h-4 text-muted pointer-events-none" />
               <input
                 type="search"
                 value={effectSearch}
                 onChange={(e) => setEffectSearch(e.target.value)}
-                placeholder="Search effects (VHS, glitch, blur, neon...)"
-                aria-label="Search video effects"
-                className="w-full px-2.5 py-1.5 rounded bg-field border border-hairline text-xs text-ink placeholder:text-muted/70"
+                placeholder="Search: glitch, blur, glow..."
+                className="w-full h-8 pl-8 pr-2 rounded border border-hairline bg-field text-xs text-ink placeholder:text-muted"
               />
-              <div className="flex flex-wrap gap-1" role="group" aria-label="Effect categories">
-                {EFFECT_CATS.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    aria-pressed={effectCat === cat}
-                    onClick={() => setEffectCat(cat)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
-                      effectCat === cat
-                        ? "border-red-brand bg-elevated text-ink"
-                        : "border-hairline bg-field text-muted hover:text-ink"
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
+            </label>
+            <Chips label="Effect categories" all={EFFECT_CATS} value={effectCat} onPick={(c) => setEffectCat(c as typeof effectCat)} />
+            {filteredEffects.length === 0 && <p className="py-6 text-center text-xs text-muted">No effect has that name.</p>}
+            <div className={GRID}>
+              {filteredEffects.map((fx) => (
+                <SampleCard
+                  key={fx.kind}
+                  sample={{ type: "effect", kind: fx.kind }}
+                  name={fx.name}
+                  about={fx.description}
+                  tag={fx.defaultBeatReactive ? "Beat" : undefined}
+                  used={draft.effects.some((e) => e.kind === fx.kind && e.enabled)}
+                  onClick={() => addEffect(fx.kind)}
+                />
+              ))}
             </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {filteredEffects.map((fx) => {
-                const isActive = draft.effects.some((e) => e.kind === fx.kind && e.enabled);
-                return (
-                  <button
-                    key={fx.kind}
-                    type="button"
-                    onClick={() => addEffect(fx.kind)}
-                    className={`text-left p-2.5 rounded border transition-colors flex flex-col justify-between gap-1.5 ${
-                      isActive ? "border-red-brand bg-elevated" : "border-hairline bg-field hover:border-muted/70"
-                    }`}
-                  >
-                    <div>
-                      <p className="text-xs font-semibold text-ink leading-tight">{fx.name}</p>
-                      <p className="font-mono text-[9px] uppercase text-muted mt-0.5">
-                        {fx.category}
-                        {fx.defaultBeatReactive ? " / Beat" : ""}
-                      </p>
-                    </div>
-                    <p className="text-[10px] text-muted leading-snug line-clamp-2">{fx.description}</p>
-                    <span className="text-[10px] font-medium text-red-text">+ Add Pass</span>
-                  </button>
-                );
-              })}
-            </div>
+            <BeatDipPanel draft={draft} />
           </>
         )}
 
         {leftTab === "transitions" && (
           <>
-            <div className="space-y-1">
-              <h2 className="text-xs font-semibold text-ink">Cut Transitions ({TRANSITION_CATALOG.length})</h2>
-              <p className="text-[11px] text-muted">
-                Click any transition to apply to the selected cut (or all cuts).
-              </p>
+            <div className="space-y-0.5">
+              <h2 className={HEADING}>Transitions</h2>
+              <p className="text-[11px] text-muted">{selectedCut !== undefined ? "Goes on the start of the selected clip." : "Goes on every cut. Select a clip to change only its cut."}</p>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {TRANSITION_CATALOG.map((tr) => (
-                <button
-                  key={tr.kind}
-                  type="button"
-                  onClick={() => applyTransitionCard(tr.kind)}
-                  className="text-left p-2.5 rounded border border-hairline bg-field hover:border-red-brand hover:bg-elevated transition-colors space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <p className="text-xs font-semibold text-ink truncate">{tr.name}</p>
-                    <span className="font-mono text-[9px] text-muted uppercase">{tr.cat}</span>
-                  </div>
-                  <p className="text-[10px] text-muted leading-snug">{tr.desc}</p>
-                </button>
+            <Chips label="Transition categories" all={TRANSITION_CATS} value={transitionCat} onPick={setTransitionCat} />
+            <div className={GRID}>
+              {TRANSITION_CATALOG.filter((t) => transitionCat === "All" || t.cat === transitionCat).map((tr) => (
+                <SampleCard key={tr.kind} sample={{ type: "transition", kind: tr.kind }} name={tr.name} about={tr.desc} used={selectedCut === tr.kind} onClick={() => applyTransitionCard(tr.kind)} />
               ))}
             </div>
           </>
@@ -767,13 +745,14 @@ export function LeftLibraryPanel() {
         {leftTab === "filters" && (
           <>
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold text-ink">3D LUT Filters ({luts.length})</h2>
-              <label className="px-2 py-1 rounded border border-hairline bg-elevated text-[11px] font-mono text-ink hover:border-muted">
-                + .cube
+              <h2 className={HEADING}>Moods and looks</h2>
+              <label className="px-2 py-1 rounded border border-hairline bg-elevated text-[11px] font-medium text-ink hover:border-muted" title="Add a colour table of your own">
+                Add .cube
                 <input type="file" accept=".cube,.txt" onChange={handleCubeUpload} className="sr-only" />
               </label>
             </div>
 
+            {look !== "none" && (
             <div className="space-y-1">
               <div className="flex justify-between text-xs">
                 <label htmlFor="lut-str" className="text-muted">Strength</label>
@@ -792,44 +771,26 @@ export function LeftLibraryPanel() {
                 className="w-full studio-range"
               />
             </div>
+            )}
 
-            <div className="flex flex-wrap gap-1">
-              {lutCats.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  aria-pressed={filterCat === cat}
-                  onClick={() => setFilterCat(cat)}
-                  className={`px-2 py-0.5 rounded text-[10px] border ${
-                    filterCat === cat ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted"
-                  }`}
-                >
-                  {cat}
-                </button>
+            <Chips label="Look categories" all={lutCats} value={filterCat} onPick={setFilterCat} />
+            <div className={GRID}>
+              <SampleCard sample={{ type: "look", id: "none" }} name="Original" about="The colours of your footage" pressed={look === "none"} onClick={() => updateColorGrade({ lutId: "none" })} />
+              {filteredLuts.map((lut) => (
+                <SampleCard
+                  key={lut.id}
+                  sample={{ type: "look", id: lut.id }}
+                  name={lut.name}
+                  about={lut.description}
+                  tag={lut.category === "Mood" ? undefined : lut.category}
+                  pressed={look === lut.id}
+                  onClick={() => updateColorGrade({ lutId: lut.id })}
+                />
               ))}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {filteredLuts.map((lut) => {
-                const active = draft.colorGrade.lutId === lut.id;
-                return (
-                  <button
-                    key={lut.id}
-                    type="button"
-                    onClick={() => updateColorGrade({ lutId: lut.id })}
-                    aria-pressed={active}
-                    className={`text-left p-2.5 rounded border transition-colors ${
-                      active ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-ink hover:border-muted/60"
-                    }`}
-                  >
-                    <p className="text-xs font-semibold truncate">{lut.name}</p>
-                    <p className="font-mono text-[9px] uppercase text-muted mt-0.5">{lut.category}</p>
-                  </button>
-                );
-              })}
             </div>
           </>
         )}
+        </div>
       </div>
       </div>
     </aside>

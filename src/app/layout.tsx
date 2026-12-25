@@ -31,36 +31,29 @@ const jetbrains = JetBrains_Mono({
   display: "swap",
 });
 
+const TITLE = "menoCuts | Free video editor in your browser that your AI can use";
+const ABOUT =
+  "Cut to the beat, add effects, text and moods, and export an MP4. Edit by hand, or connect Claude, ChatGPT or another AI and watch it edit. Nothing to install, and your clips stay on your computer.";
+
 export const metadata: Metadata = {
-  metadataBase: new URL("https://menocuts.vercel.app"),
-  title: "menoCuts | Browser WebGL2 & AI Video Editor by Meno Pixels Studio",
-  description:
-    "Clean-room WebGL2 ping-pong video compositor, Dual-Null motion rig, kinetic display typography, AI matting, beat-sync audio engine, and Shadow-Draft AI Director.",
+  metadataBase: new URL("https://app.menopixels.studio"),
+  title: TITLE,
+  description: ABOUT,
+  // The copy on Vercel names this address too, so search engines count both as one page
+  alternates: { canonical: "/" },
   icons: {
     icon: [{ url: "/brand/menocuts-icon.png", type: "image/png" }],
     apple: "/brand/menocuts-icon.png",
   },
   openGraph: {
-    title: "menoCuts | Browser WebGL2 & AI Video Editor",
-    description:
-      "After Effects & CapCut-class browser video editor built on WebGL2 GLSL shaders, Dual-Null motion curves, AI matting, and beat-synced AMV choreography.",
-    images: [
-      {
-        url: "/brand/menocuts-og.png",
-        width: 1200,
-        height: 630,
-        alt: "menoCuts by Meno Pixels Studio",
-      },
-    ],
+    title: TITLE,
+    description: ABOUT,
+    url: "/",
+    siteName: "menoCuts",
+    images: [{ url: "/brand/menocuts-og.png", width: 1200, height: 630, alt: "menoCuts by MenoPixels Studio" }],
     type: "website",
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "menoCuts | Browser WebGL2 & AI Video Editor",
-    description:
-      "Clean-room WebGL2 GPU video editor with Dual-Null motion rig, kinetic display typography, and AI Director.",
-    images: ["/brand/menocuts-og.png"],
-  },
+  twitter: { card: "summary_large_image", title: TITLE, description: ABOUT, images: ["/brand/menocuts-og.png"] },
 };
 
 export default function RootLayout({

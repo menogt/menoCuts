@@ -23,6 +23,7 @@ import { mediaRuntime } from "./mediaRuntime";
 import { acceptPlan, dropPlan } from "./MusicSyncPanel";
 import { playbackClock } from "./playbackClock";
 import { projectDrawn } from "./projectStore";
+import { StartScreen } from "./StartScreen";
 
 function getDimensionsForAspect(ratio: AspectRatio): { width: number; height: number } {
   if (ratio === "9:16") return { width: 540, height: 960 };
@@ -47,6 +48,7 @@ export function PreviewCanvas() {
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const exportCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glowRef = useRef<HTMLCanvasElement | null>(null);
   const scratchRef = useRef<ScratchCanvases | null>(null);
   const compositorRef = useRef<PingPongCompositor | null>(null);
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
@@ -168,6 +170,7 @@ export function PreviewCanvas() {
     let shown: unknown[] = [];
     let changedAt = 0;
     let drawnAt = 0;
+    let glowAt = 0;
     let failed: unknown = null;
 
     const drawChoperisStackedCompare = (
@@ -382,6 +385,13 @@ export function PreviewCanvas() {
             }
           }
         }
+
+        // The picture lights the room around it. A few pixels, a few times a second, are enough for that
+        const glow = glowRef.current;
+        if (glow && now - glowAt > 120) {
+          glowAt = now;
+          glow.getContext("2d")?.drawImage(glCanvas, 0, 0, glow.width, glow.height);
+        }
       }
       projectDrawn(active.id);
     };
@@ -455,7 +465,7 @@ export function PreviewCanvas() {
         </div>
       )}
 
-      <div className="relative flex-1 bg-void min-h-[44vh] lg:min-h-[200px]">
+      <div className="relative flex-1 bg-void min-h-[44vh] lg:min-h-[200px] overflow-hidden">
         <div className="absolute inset-3 sm:inset-5 flex items-center justify-center" style={{ containerType: "size" }}>
         {webglError ? (
           <div role="alert" className="max-w-md p-4 rounded border border-red-brand/50 bg-surface text-xs space-y-1">
@@ -464,23 +474,18 @@ export function PreviewCanvas() {
           </div>
         ) : (
           <div
-            className="relative shrink-0 rounded-lg bg-black overflow-hidden ring-1 ring-hairline"
+            className="relative shrink-0"
             style={{
               aspectRatio: `${dims.width} / ${dims.height}`,
               width: `min(100cqw, ${((100 * dims.width) / dims.height).toFixed(3)}cqh)`,
             }}
           >
+            <canvas ref={glowRef} width={24} height={14} aria-hidden="true" className={`room-light ${hasVisuals ? "" : "invisible"}`} />
+            <div className="absolute inset-0 rounded-xl bg-black overflow-hidden ring-1 ring-hairline shadow-2xl">
             <canvas ref={glCanvasRef} width={dims.width} height={dims.height} className="block w-full h-full object-contain" aria-label="Live video preview canvas" />
             <canvas ref={overlayCanvasRef} width={dims.width} height={dims.height} className="pointer-events-none absolute inset-0 w-full h-full object-contain" aria-hidden="true" />
 
-            {!hasVisuals && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-void/90 text-center px-6">
-                <p className="text-sm font-semibold text-ink">Your video plays here</p>
-                <p className="text-xs text-muted mt-1">
-                  Import your clips, or drop them on the timeline.
-                </p>
-              </div>
-            )}
+            {!hasVisuals && <StartScreen />}
 
             {compareSplitEnabled && hasVisuals && (
               <>
@@ -499,6 +504,7 @@ export function PreviewCanvas() {
                 />
               </>
             )}
+            </div>
           </div>
         )}
         </div>

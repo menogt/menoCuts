@@ -15,7 +15,7 @@ const ON = "menocuts-agent-on";
 const PART = 400_000;
 
 type Status = "off" | "connecting" | "on" | "elsewhere" | "problem";
-export const useAgentLink = create<{ status: Status; link: string; doing: string; used: boolean }>(() => ({ status: "off", link: "", doing: "", used: false }));
+export const useAgentLink = create<{ status: Status; link: string; doing: string; used: boolean; panelOpen: boolean }>(() => ({ status: "off", link: "", doing: "", used: false, panelOpen: false }));
 
 const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 

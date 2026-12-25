@@ -1,3 +1,4 @@
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextResponse } from "next/server";
 import type { DirectorContext } from "@/engine/aiDirectorContext";
 import { runDirector, type Thumbnail } from "@/engine/aiDirectorProviders";
@@ -39,10 +40,25 @@ const readThumbnails = (raw: unknown): Thumbnail[] =>
       : [];
   });
 
+interface RateLimit {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+/** Keeps one visitor from using up the keys. Only Cloudflare has the counter, see "ratelimits" in wrangler.jsonc */
+async function askedTooOften(req: Request): Promise<boolean> {
+  try {
+    const { env } = await getCloudflareContext({ async: true });
+    const counter = (env as { AI_LIMIT?: RateLimit }).AI_LIMIT;
+    return counter ? !(await counter.limit({ key: req.headers.get("cf-connecting-ip") ?? "unknown" })).success : false;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * LLM-backed AI Director endpoint. Picks the provider from .env.local (NVIDIA, Anthropic,
- * Gemini or OpenAI; AI_DIRECTOR_PROVIDER overrides) and answers mode "fallback-local" with
- * a reason when the browser should use the deterministic compiler instead.
+ * LLM-backed AI Director endpoint. Asks every model it has a key for in turn (Gemini, NVIDIA, Anthropic, OpenAI;
+ * AI_DIRECTOR_PROVIDER overrides) and answers mode "fallback-local" with a reason when the browser should use the
+ * deterministic compiler instead.
  */
 export async function POST(req: Request) {
   let body: { prompt?: unknown; context?: unknown; thumbnails?: unknown };
@@ -59,6 +75,7 @@ export async function POST(req: Request) {
   const context = readContext(body.context);
   if (!context) return bad("Timeline context is too large.", 413);
 
+  if (await askedTooOften(req)) return NextResponse.json({ mode: "fallback-local", ops: [], fallbackReason: "busy" });
   return NextResponse.json(
     await runDirector({ prompt, context, thumbnails: readThumbnails(body.thumbnails), env: process.env })
   );

@@ -21,7 +21,7 @@ import type { DirectorContext } from "./aiDirectorContext";
  */
 
 export type ProviderName = "nvidia" | "anthropic" | "gemini" | "openai";
-export type FallbackReason = "no-key" | "timeout" | "provider-error" | "refused" | "truncated" | "invalid-reply";
+export type FallbackReason = "no-key" | "timeout" | "provider-error" | "refused" | "truncated" | "invalid-reply" | "busy";
 type Env = Record<string, string | undefined>;
 
 export interface Thumbnail {
@@ -41,26 +41,41 @@ export interface DirectorReply {
   fallbackReason?: FallbackReason;
   detail?: string;
   thumbnailsSent?: number;
+  /** Models that were asked first and could not answer, with the reason */
+  passed?: string[];
 }
 
 const PROVIDERS: Record<ProviderName, { key: string; modelVar: string; model: string; vision: boolean; timeoutMs: number }> = {
-  nvidia: { key: "NVIDIA_API_KEY", modelVar: "NVIDIA_MODEL", model: "nvidia/nemotron-3-ultra-550b-a55b", vision: false, timeoutMs: 60_000 },
+  nvidia: { key: "NVIDIA_API_KEY", modelVar: "NVIDIA_MODEL", model: "nvidia/nemotron-3.5-super-vl-120b-a12b,qwen/qwen4-35b-a3b", vision: false, timeoutMs: 45_000 },
   anthropic: { key: "ANTHROPIC_API_KEY", modelVar: "ANTHROPIC_MODEL", model: "claude-opus-5-6", vision: true, timeoutMs: 90_000 },
   gemini: { key: "GEMINI_API_KEY", modelVar: "GEMINI_MODEL", model: "gemini-3.5-flash-lite", vision: true, timeoutMs: 45_000 },
   openai: { key: "OPENAI_API_KEY", modelVar: "OPENAI_MODEL", model: "gpt-6.2-sol", vision: true, timeoutMs: 60_000 },
 };
-const ORDER: ProviderName[] = ["nvidia", "anthropic", "gemini", "openai"];
+const ORDER: ProviderName[] = ["gemini", "nvidia", "anthropic", "openai"];
+/** One request may go through several models, but nobody waits longer than this */
+const TOTAL_MS = 100_000;
+/** A model that is out of requests goes to the back of the line for a while */
+const REST_MS = 60_000;
+const restingUntil = new Map<string, number>();
 
-export function pickProvider(env: Env) {
-  const forced = env.AI_DIRECTOR_PROVIDER?.trim().toLowerCase();
-  const names = forced && forced in PROVIDERS ? [forced as ProviderName] : ORDER;
-  for (const name of names) {
+const names = (list: string | undefined) => (list ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+
+/**
+ * Every model there is a key for, in the order they are asked. AI_DIRECTOR_PROVIDER names the providers to use
+ * ("gemini,nvidia"), and each ..._MODEL setting takes one model or several.
+ */
+export function pickProviders(env: Env) {
+  const wanted = names(env.AI_DIRECTOR_PROVIDER?.toLowerCase()).filter((n): n is ProviderName => n in PROVIDERS);
+  const all = [...new Set(wanted.length ? wanted : ORDER)].flatMap((name) => {
     const spec = PROVIDERS[name];
-    const key = env[spec.key];
-    if (key) return { name, key, model: env[spec.modelVar] || spec.model, vision: spec.vision, timeoutMs: spec.timeoutMs };
-  }
-  return null;
+    const key = env[spec.key]?.trim();
+    const own = names(env[spec.modelVar]);
+    return key ? (own.length ? own : names(spec.model)).map((model) => ({ name, key, model, vision: spec.vision, timeoutMs: spec.timeoutMs })) : [];
+  });
+  const rests = (p: { model: string }) => Number((restingUntil.get(p.model) ?? 0) > Date.now());
+  return all.sort((a, b) => rests(a) - rests(b));
 }
+type Provider = ReturnType<typeof pickProviders>[number];
 
 export function buildSystemPrompt(): string {
   const list = (v: readonly string[]) => v.join("|");
@@ -125,7 +140,7 @@ class ProviderError extends Error {
 type Message = { role: "user" | "assistant"; text: string };
 
 interface Call {
-  provider: NonNullable<ReturnType<typeof pickProvider>>;
+  provider: Provider;
   system: string;
   messages: Message[];
   thumbnails: Thumbnail[];
@@ -147,7 +162,8 @@ async function postJson(c: Call, url: string, headers: Record<string, string>, b
     throw new ProviderError(name === "TimeoutError" || name === "AbortError" ? "timeout" : "provider-error");
   }
   // Only the status is surfaced; provider error bodies can echo request data
-  if (!res.ok) throw new ProviderError("provider-error", `HTTP ${res.status}`);
+  if (res.status === 429) restingUntil.set(c.provider.model, Date.now() + REST_MS);
+  if (!res.ok) throw new ProviderError("provider-error", res.status === 429 ? "out of requests" : `HTTP ${res.status}`);
   try {
     return await res.json();
   } catch {
@@ -302,15 +318,31 @@ function withoutPlaceholderText(ops: EditOp[], prompt: string): EditOp[] {
   });
 }
 
-export async function runDirector(input: {
+interface DirectorInput {
   prompt: string;
   context: DirectorContext;
   thumbnails?: Thumbnail[];
   env: Env;
   fetchImpl?: typeof fetch;
-}): Promise<DirectorReply> {
-  const provider = pickProvider(input.env);
-  if (!provider) return { mode: "fallback-local", ops: [], fallbackReason: "no-key" };
+}
+
+/** Asks one model after another until one of them has a usable plan */
+export async function runDirector(input: DirectorInput): Promise<DirectorReply> {
+  const deadline = Date.now() + TOTAL_MS;
+  const passed: string[] = [];
+  let reply: DirectorReply = { mode: "fallback-local", ops: [], fallbackReason: "no-key" };
+  for (const provider of pickProviders(input.env)) {
+    const left = deadline - Date.now();
+    if (left < 8_000) break;
+    reply = await askModel(input, { ...provider, timeoutMs: Math.min(provider.timeoutMs, left) });
+    // A model that declines a request is an answer, not a reason to ask around
+    if (reply.mode === "llm-api" || reply.fallbackReason === "refused") break;
+    passed.push(`${provider.model}: ${reply.detail ?? reply.fallbackReason}`);
+  }
+  return passed.length ? { ...reply, passed } : reply;
+}
+
+async function askModel(input: DirectorInput, provider: Provider): Promise<DirectorReply> {
   const who = { provider: provider.name, model: provider.model };
   const thumbnails = provider.vision ? (input.thumbnails ?? []) : [];
   const call: Call = {

@@ -547,6 +547,34 @@ async function placeholders() {
   check("a quoted section name is kept", quoted?.outroText === "OUTRO", JSON.stringify(quoted));
 }
 
+/** When a model has no requests left, the next one answers */
+async function modelsInTurn() {
+  const draft = fixture();
+  const good = JSON.stringify({ ops: [{ op: "set_lut", summary: "Look", payload: { lutId: "zyper-filmic" } }] });
+  const asked: string[] = [];
+  let gemini: () => Response = () => new Response("{}", { status: 429 });
+  let nvidia: (model: string) => Response = () => new Response(JSON.stringify({ choices: [{ message: { content: good } }] }));
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const model = String(url).includes("googleapis") ? "gemini" : (JSON.parse(String(init.body)).model as string);
+    asked.push(model);
+    return model === "gemini" ? gemini() : nvidia(model);
+  }) as typeof fetch;
+  const env = { GEMINI_API_KEY: "secret-g", NVIDIA_API_KEY: "secret-n", NVIDIA_MODEL: "one, two" };
+  const ask = async () => {
+    asked.length = 0;
+    return runDirector({ prompt: "x", context: buildDirectorContext(draft, "x", [], []), env, fetchImpl });
+  };
+  const first = await ask();
+  check("AI: NVIDIA answers when Gemini is out of requests", first.mode === "llm-api" && first.model === "one" && asked.join() === "gemini,one" && !!first.passed?.[0].includes("out of requests"), JSON.stringify([asked, first.passed]));
+  await ask();
+  check("AI: a model without requests is not asked first for a while", asked.join() === "one", asked.join());
+  nvidia = (model) => (model === "one" ? new Response("{}", { status: 404 }) : new Response("{}", { status: 429 }));
+  gemini = () => new Response("{}", { status: 500 });
+  const none = await ask();
+  check("AI: with every model down the simple planner takes over", none.mode === "fallback-local" && none.passed?.length === 3, JSON.stringify([asked, none]));
+  check("AI: no key shows up in an answer", !JSON.stringify([first, none]).includes("secret"));
+}
+
 async function projectFiles() {
   const draft = fixture();
   const lut = { id: "cube:My look", name: "My look", size: 5, category: "Custom .cube", description: "", data: new Uint8Array(5 ** 3 * 4).map((_, i) => (i % 4 === 3 ? 255 : (i * 37) % 256)) };
@@ -666,6 +694,7 @@ const opts = parseArgs();
 void (async () => {
   await soundInPieces();
   await placeholders();
+  await modelsInTurn();
   await projectFiles();
   if (opts.llm) await llm(opts.url ?? "http://localhost:3121").catch((e) => check("LLM mode answered", false, String(e)));
   console.log(failures ? `${failures} engine check(s) failed` : "all engine checks passed");

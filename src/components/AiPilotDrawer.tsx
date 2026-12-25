@@ -41,6 +41,7 @@ const FALLBACK_TEXT: Record<FallbackReason, string> = {
   refused: "the model declined the request",
   truncated: "the model's reply was cut off",
   "invalid-reply": "the model's reply could not be used",
+  busy: "too many requests, try again in a minute",
 };
 
 const ROWS_SHOWN = 5;
@@ -255,7 +256,7 @@ export function AiPilotDrawer() {
         ops = staged.length && reply.apply !== "replace" ? [...staged, ...checked.ops] : checked.ops;
         text = reply.rationale ?? "Edit plan ready.";
         note = `AI model: ${reply.provider} · ${reply.model}${reply.thumbnailsSent ? ` · ${reply.thumbnailsSent} thumbnails sent` : ""}`;
-        details = [...(reply.repairs ?? []), ...checked.errors];
+        details = [...(reply.passed ?? []), ...(reply.repairs ?? []), ...checked.errors];
       } else {
         const local = compileLocalOps(brief, base, staged);
         ops = local.ops;

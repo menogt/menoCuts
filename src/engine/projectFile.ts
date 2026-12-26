@@ -470,10 +470,13 @@ export function repairDraft(damaged: unknown, keepPreviews = false): { draft: Dr
   })) as unknown as DraftDocument["captions"];
   draft.markers = keep("markers", "marker", (m) => isTime(m.timeUs)).map((item) => fit(item, { label: "", color: "#fe1f20" })) as unknown as DraftDocument["markers"];
 
+  const isFocus: Check = (v) => isBag(v) && has(v, "x", "y") && Number(v.x) >= 0 && Number(v.x) <= 1 && Number(v.y) >= 0 && Number(v.y) <= 1;
   const { director } = raw;
   if (director !== undefined && !(isBag(director) && listOf(director.shots, (s) => typeof s.mediaId === "string" && isTime(s.startUs) && isTime(s.endUs)) && (director.plan === undefined || (isBag(director.plan) && typeof director.plan.idea === "string")))) {
     delete draft.director;
     lost++;
+  } else if (draft.director) {
+    draft.director.shots = draft.director.shots.map((s) => cleaned(s as unknown as Bag, { focus: isFocus }) as unknown as typeof s);
   }
 
   if (!isTime(raw.durationUs) || raw.durationUs < 0) {

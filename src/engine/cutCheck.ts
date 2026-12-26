@@ -1,4 +1,4 @@
-import { hasCutMoves } from "./cutMoves";
+import { frameGeometry, hasCutMoves } from "./cutMoves";
 import { frameUs, HIT_ID } from "./hitMoves";
 import { evaluateMotionRig } from "./motionRig";
 import { followedCamera } from "./musicFollow";
@@ -77,7 +77,7 @@ interface PoseVec {
 }
 
 function poseOf(draft: DraftDocument, seg: VideoSegment, us: number, fps: number): PoseVec {
-  const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us, fps), us);
+  const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us, fps, frameGeometry(draft, seg)), us);
   const rig = evaluateMotionRig(seg, us);
   return {
     x: t.xOffset + (rig?.dx ?? 0),

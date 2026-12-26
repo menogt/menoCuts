@@ -1,7 +1,7 @@
 import { drawUiCard } from "./uiCards";
 import { drawLightFx, stickerPose } from "./lightFx";
 import { getDisplayFontFamily } from "./captions";
-import { evaluateCutMoves } from "./cutMoves";
+import { evaluateCutMoves, type FrameGeometry } from "./cutMoves";
 import { spline } from "./spline";
 import {
   formatTimecode,
@@ -111,7 +111,8 @@ export function keyedAt(seg: VideoSegment, localUs: number): EvaluatedTransform 
 export function evaluateSegmentTransform(
   seg: VideoSegment,
   playheadUs: number,
-  fps = 30
+  fps = 30,
+  frame?: FrameGeometry
 ): EvaluatedTransform {
   const localUs = Math.max(0, playheadUs - seg.targetRange.startUs);
   const durUs = Math.max(1, seg.targetRange.durationUs);
@@ -170,7 +171,7 @@ export function evaluateSegmentTransform(
   }
 
   // 4. Cut moves (evaluated live, never inside keyedAt)
-  const cut = evaluateCutMoves(seg, playheadUs, fps);
+  const cut = evaluateCutMoves(seg, playheadUs, fps, { scale, rotationDeg }, frame);
   scale *= cut.scaleMul;
   xOffset += cut.xOffset;
   yOffset += cut.yOffset;

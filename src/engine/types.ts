@@ -949,6 +949,8 @@ export interface ShotNote {
   moves?: "left" | "right" | "in" | "out" | "still";
   /** 1 = filler, 5 = the pictures people remember */
   strength?: number;
+  /** Place of the face or main subject in the footage, 0..1 from top left */
+  focus?: { x: number; y: number };
 }
 
 /** The idea behind an edit, kept with it so that a later look can be measured against it */

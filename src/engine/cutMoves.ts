@@ -10,6 +10,97 @@ import {
 
 const FRAME_SHAPE = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1 };
 
+export interface FrameGeometry {
+  /** Frame width / height */
+  aspect: number;
+  /** Footage width in px (defaults to matching frame aspect) */
+  srcWidth?: number;
+  /** Footage height in px */
+  srcHeight?: number;
+}
+
+/** Frame and footage dimensions needed to map a footage-space focus point onto the frame */
+export function frameGeometry(draft: DraftDocument, seg: VideoSegment): FrameGeometry {
+  const material = draft.materials.videos.find((m) => m.id === seg.materialId);
+  return {
+    aspect: FRAME_SHAPE[draft.aspectRatio],
+    ...(material ? { srcWidth: material.width, srcHeight: material.height } : {}),
+  };
+}
+
+/** Convert a footage point (0..1 from top left) into clip texture UV (0..1) counting crop, fit and flip */
+export function footageToTextureUv(
+  seg: VideoSegment,
+  focus: { x: number; y: number },
+  frame?: FrameGeometry
+): [number, number] {
+  const aspect = frame?.aspect ?? 16 / 9;
+  const crop = seg.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
+  const keepW = Math.max(1e-4, 1 - crop.left - crop.right);
+  const keepH = Math.max(1e-4, 1 - crop.top - crop.bottom);
+  const rx = (focus.x - crop.left) / keepW;
+  const ry = (focus.y - crop.top) / keepH;
+
+  const sw = frame?.srcWidth ?? aspect;
+  const sh = frame?.srcHeight ?? 1;
+  const srcAspect = (sw * keepW) / Math.max(1e-4, sh * keepH);
+  // Matches pictureRect in masking.ts with canvas w = aspect, h = 1
+  const fit = seg.fitMode === "cover" ? Math.max(aspect / srcAspect, 1) : Math.min(aspect / srcAspect, 1);
+  const fracW = (srcAspect * fit) / aspect;
+  const fracH = fit;
+
+  const u = 0.5 + (rx - 0.5) * fracW;
+  const v = 0.5 + (ry - 0.5) * fracH;
+  const uTex = seg.flipH ? 1 - u : u;
+  const vTex = seg.flipV ? 1 - v : v;
+  return [Math.max(0, Math.min(1, uTex)), Math.max(0, Math.min(1, vTex))];
+}
+
+/** Screen position (0..1 from top left) of a footage point under a clip transform */
+export function focusScreenPos(
+  seg: VideoSegment,
+  pose: { scale: number; xOffset: number; yOffset: number; rotationDeg: number },
+  focus: { x: number; y: number },
+  frame?: FrameGeometry
+): [number, number] {
+  const aspect = frame?.aspect ?? 16 / 9;
+  const [uTex, vTex] = footageToTextureUv(seg, focus, frame);
+  const du = uTex - 0.5;
+  const dv = vTex - 0.5;
+  const rad = (pose.rotationDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return [
+    0.5 + pose.xOffset + pose.scale * (c * du - (s / aspect) * dv),
+    0.5 + pose.yOffset + pose.scale * (s * aspect * du + c * dv),
+  ];
+}
+
+/** Extra x/y offset that keeps `focus` at the same screen point while scaleMul and rotDeg run */
+function focusPivotOffset(
+  seg: VideoSegment,
+  base: { scale: number; rotationDeg: number },
+  delta: CutMoveDelta,
+  focus: { x: number; y: number } | undefined,
+  frame?: FrameGeometry
+): [number, number] {
+  if (!focus) return [0, 0];
+  if (Math.abs(delta.scaleMul - 1) < 1e-7 && Math.abs(delta.rotationDeg) < 1e-7) return [0, 0];
+  const aspect = frame?.aspect ?? 16 / 9;
+  const [uTex, vTex] = footageToTextureUv(seg, focus, frame);
+  const du = uTex - 0.5;
+  const dv = vTex - 0.5;
+  const r0 = (base.rotationDeg * Math.PI) / 180;
+  const r1 = ((base.rotationDeg + delta.rotationDeg) * Math.PI) / 180;
+  const s0 = base.scale;
+  const s1 = base.scale * delta.scaleMul;
+  const x0 = s0 * (Math.cos(r0) * du - (Math.sin(r0) / aspect) * dv);
+  const y0 = s0 * (Math.sin(r0) * aspect * du + Math.cos(r0) * dv);
+  const x1 = s1 * (Math.cos(r1) * du - (Math.sin(r1) / aspect) * dv);
+  const y1 = s1 * (Math.sin(r1) * aspect * du + Math.cos(r1) * dv);
+  return [x0 - x1, y0 - y1];
+}
+
 /** Same rule as hitMoves.ts: only mirror edges when the picture fills the frame (never black bars) */
 function fillsFrame(draft: DraftDocument, seg: VideoSegment): boolean {
   const material = draft.materials.videos.find((m) => m.id === seg.materialId);
@@ -244,17 +335,30 @@ function evalOut(move: CutMove, dtFromLastSec: number, scaleT: number): CutMoveD
 export const hasCutMoves = (seg: VideoSegment | null | undefined): boolean => Boolean(seg && (seg.cutIn || seg.cutOut));
 
 /** Live camera delta of cutIn and cutOut at playheadUs. Never writes keyframes. */
-export function evaluateCutMoves(seg: VideoSegment, playheadUs: number, fps = 30): CutMoveDelta {
+export function evaluateCutMoves(
+  seg: VideoSegment,
+  playheadUs: number,
+  fps = 30,
+  base: { scale: number; rotationDeg: number } = { scale: seg.scale ?? 1, rotationDeg: seg.rotationDeg ?? 0 },
+  frame?: FrameGeometry
+): CutMoveDelta {
   if (!seg.cutIn && !seg.cutOut) return REST;
   const { lastFrameSec, inScale, outScale, inDur, outDur } = spansOf(seg, fps);
   const localSec = (playheadUs - seg.targetRange.startUs) / US_PER_SEC;
+  let delta: CutMoveDelta = REST;
+  let focus: { x: number; y: number } | undefined;
   if (seg.cutIn && localSec >= -1e-6 && localSec < inDur) {
-    return evalIn(seg.cutIn, localSec, inScale);
+    delta = evalIn(seg.cutIn, localSec, inScale);
+    focus = seg.cutIn.focus;
+  } else if (seg.cutOut && localSec > lastFrameSec - outDur) {
+    delta = evalOut(seg.cutOut, localSec - lastFrameSec, outScale);
+    focus = seg.cutOut.focus;
+  } else {
+    return REST;
   }
-  if (seg.cutOut && localSec > lastFrameSec - outDur) {
-    return evalOut(seg.cutOut, localSec - lastFrameSec, outScale);
-  }
-  return REST;
+  const [px, py] = focusPivotOffset(seg, base, delta, focus, frame);
+  if (px === 0 && py === 0) return delta;
+  return { ...delta, xOffset: delta.xOffset + px, yOffset: delta.yOffset + py };
 }
 
 /**
@@ -337,6 +441,19 @@ function v1Sorted(draft: DraftDocument): VideoSegment[] {
 const TOUCH_TOL_US = 2000;
 const isTouching = (prev: VideoSegment, next: VideoSegment) =>
   Math.abs(prev.targetRange.startUs + prev.targetRange.durationUs - next.targetRange.startUs) <= TOUCH_TOL_US;
+
+function focusFromNotes(draft: DraftDocument, seg: VideoSegment, edge: "start" | "end"): { x: number; y: number } | undefined {
+  const notes = draft.director?.shots;
+  if (!notes?.length) return undefined;
+  const { startUs, durationUs } = seg.sourceRange;
+  const pad = Math.min(100_000, durationUs / 2);
+  const atEdge = edge === "start" ? startUs + pad : startUs + durationUs - pad;
+  const mid = startUs + durationUs / 2;
+  const match = (us: number) =>
+    notes.find((n) => n.mediaId === seg.materialId && us >= n.startUs - 60_000 && us <= n.endUs + 60_000 && n.focus);
+  const note = match(atEdge) ?? match(mid);
+  return note?.focus ? { x: note.focus.x, y: note.focus.y } : undefined;
+}
 
 function unsupportedReason(seg: VideoSegment): string | null {
   if (seg.cornerPin) return `clip ${seg.id} is a 3D card`;
@@ -445,8 +562,10 @@ export function applyCutMoves(
     if (badRight) throw new Error(`Cannot put a cut move at ${secStr(p.cutUs)} s because ${badRight}.`);
 
     const move: CutMove = { kind: req.kind, strength, ...(req.direction ? { direction: req.direction } : {}) };
-    p.left.cutOut = { ...move };
-    p.right.cutIn = { ...move };
+    const leftFocus = focusFromNotes(next, p.left, "end");
+    const rightFocus = focusFromNotes(next, p.right, "start");
+    p.left.cutOut = { ...move, ...(leftFocus ? { focus: leftFocus } : {}) };
+    p.right.cutIn = { ...move, ...(rightFocus ? { focus: rightFocus } : {}) };
   }
 
   // Enforce limits over the whole V1 timeline

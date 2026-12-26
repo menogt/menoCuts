@@ -7,7 +7,7 @@ import { computeBeatPulse } from "@/engine/audioEngine";
 import { renderKineticCaptions } from "@/engine/captions";
 import { tablesAt } from "@/engine/colorMath";
 import type { CameraShutter, FrameGrade, FrameLayer, RenderFrameInput, Warp } from "@/engine/compositor";
-import { cutMoveMirror, cutMoveMotionBlur, hasCutMoves } from "@/engine/cutMoves";
+import { cutMoveMirror, cutMoveMotionBlur, frameGeometry, hasCutMoves } from "@/engine/cutMoves";
 import { renderDemoScene } from "@/engine/demoFootage";
 import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop, drawMirrored, fillWithMirror } from "@/engine/masking";
 import { activeBeatMap, followed, followedCamera, followedShare, songTimeUs } from "@/engine/musicFollow";
@@ -383,7 +383,7 @@ function* paintSegment(
   const mat = draft.materials.videos.find((m) => m.id === seg.materialId);
   const isVideo = mat?.kind === "video";
   const { sec, rate, range } = sampleSource(seg, playUs, isVideo ? mat.durationUs / US_PER_SEC : Infinity);
-  const camera = followedCamera(draft, seg, evaluateSegmentTransform(seg, playUs, draft.fps), playUs);
+  const camera = followedCamera(draft, seg, evaluateSegmentTransform(seg, playUs, draft.fps, frameGeometry(draft, seg)), playUs);
   const tr = shaderCamera ? { ...camera, scale: 1, xOffset: 0, yOffset: 0, rotationDeg: 0 } : camera;
   const place = (draw: () => void) => withTransform(ctx, { ...seg, flipH: false, flipV: false }, tr, w, h, draw);
 
@@ -571,8 +571,9 @@ type RigUniforms = {
 
 /** Where a clip's own camera stands when the shutter opens and closes */
 function cameraOf(draft: DraftDocument, seg: VideoSegment, playUs: number, motionBlur: boolean): RigUniforms & { shutter: CameraShutter; luma: number } {
+  const frame = frameGeometry(draft, seg);
   const pose = (us: number) => {
-    const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us, draft.fps), us);
+    const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us, draft.fps, frame), us);
     return { ...t, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number], warp: [t.stretch, t.bow, t.bowX] as Warp };
   };
   const exposure = motionBlur ? (cutMoveMotionBlur(seg, playUs, draft.fps) * US_PER_SEC) / Math.max(1, draft.fps) : 0;

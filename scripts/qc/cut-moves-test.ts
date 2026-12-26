@@ -11,6 +11,8 @@ import {
   cutMoveMirror,
   cutMoveMotionBlur,
   evaluateCutMoves,
+  focusScreenPos,
+  frameGeometry,
   hasCutMoves,
   KIND_DIRECTIONS,
   removeCutMoves,
@@ -31,7 +33,7 @@ import {
   type VideoSegment,
 } from "@/engine/types";
 import { cutClip } from "@/store/useEditorStore";
-import { reviewEdit } from "../../mcp/director";
+import { describeNotes, noteShots, reviewEdit } from "../../mcp/director";
 import { changeCutMoves, describeProject } from "../../mcp/timeline";
 
 let failures = 0;
@@ -502,6 +504,130 @@ for (const fps of [24, 30, 60]) {
     beforeReview.answer.fix_first.some((p) => /no force/.test(p.problem)) &&
       !afterReview.answer.fix_first.some((p) => /no force/.test(p.problem)),
     { before: beforeReview.answer.fix_first, after: afterReview.answer.fix_first }
+  );
+}
+
+// 9. Stage 3: subject focus from note_shots copied into cut moves and kept within 1% of frame during zoom-through & spin
+{
+  const focus = { x: 0.3, y: 0.35 };
+  const otherFocus = { x: 0.72, y: 0.28 };
+  const base = makeDraft(6, 2, 30, "16:9");
+  // Give the material scene cuts so noteShots can name shots A0.0, A2.0, A4.0, ...
+  base.materials.videos[0].sceneCuts = {
+    startUs: 0,
+    endUs: sec(120),
+    cutsUs: [sec(2), sec(4), sec(6), sec(8), sec(10)],
+  };
+  const noted = noteShots(base, [
+    { shot: "A0.0", who: "hero", size: "close", focus },
+    { shot: "A2.0", who: "rival", size: "half", focus: otherFocus },
+  ]);
+  check("note_shots stores and describes focus", noted.director?.shots[0]?.focus?.x === 0.3 && describeNotes(noted).some((l) => l.includes("focus (0.30, 0.35)")), describeNotes(noted));
+
+  const { draft: focused } = applyCutMoves(noted, [{ atSec: 2, kind: "zoom-through", direction: "in", strength: 1 }]);
+  check(
+    "add_cut_moves copies each side's shot focus into cutOut and cutIn",
+    focused.videoSegments[0].cutOut?.focus?.x === 0.3 &&
+      focused.videoSegments[0].cutOut?.focus?.y === 0.35 &&
+      focused.videoSegments[1].cutIn?.focus?.x === 0.72 &&
+      focused.videoSegments[1].cutIn?.focus?.y === 0.28,
+    [focused.videoSegments[0].cutOut, focused.videoSegments[1].cutIn]
+  );
+
+  // Rendering does not depend on notes once focus is stored in the cut move
+  const withoutNotes: DraftDocument = { ...focused, director: undefined };
+  const frame0 = frameGeometry(withoutNotes, withoutNotes.videoSegments[0]);
+  const poseWithNotes = evaluateSegmentTransform(focused.videoSegments[0], sec(2) - Math.round(US_PER_SEC / 30), 30, frame0);
+  const poseWithoutNotes = evaluateSegmentTransform(withoutNotes.videoSegments[0], sec(2) - Math.round(US_PER_SEC / 30), 30, frame0);
+  check("rendering focus does not depend on director notes", JSON.stringify(poseWithNotes) === JSON.stringify(poseWithoutNotes));
+
+  // Verify focus point (0.3, 0.35) stays within 1% of the frame across all frames during zoom-through and spin,
+  // including flipH, crop, 9:16 cover/contain, base scale, position and rotation
+  const setups: Array<{ label: string; aspect: DraftDocument["aspectRatio"]; patch: Partial<VideoSegment> }> = [
+    { label: "plain 16:9", aspect: "16:9", patch: {} },
+    { label: "flipH", aspect: "16:9", patch: { flipH: true } },
+    { label: "crop", aspect: "16:9", patch: { crop: { left: 0.1, right: 0.15, top: 0.05, bottom: 0.1 } } },
+    {
+      label: "flipH + crop + scale + pos + rot (16:9)",
+      aspect: "16:9",
+      patch: { flipH: true, crop: { left: 0.12, right: 0.08, top: 0.06, bottom: 0.14 }, scale: 1.25, xOffset: 0.06, yOffset: -0.05, rotationDeg: 7 },
+    },
+    {
+      label: "flipH + crop + cover (9:16)",
+      aspect: "9:16",
+      patch: { flipH: true, fitMode: "cover", crop: { left: 0.08, right: 0.08, top: 0.04, bottom: 0.04 }, scale: 1.1, xOffset: -0.04, yOffset: 0.03 },
+    },
+    {
+      label: "flipH + crop + contain (9:16)",
+      aspect: "9:16",
+      patch: { flipH: true, fitMode: "contain", crop: { left: 0.05, right: 0.05, top: 0.05, bottom: 0.05 } },
+    },
+  ];
+
+  const cases: Array<{ kind: CutMoveKind; direction: CutMoveDirection }> = [
+    { kind: "zoom-through", direction: "in" },
+    { kind: "zoom-through", direction: "out" },
+    { kind: "spin", direction: "left" },
+    { kind: "spin", direction: "right" },
+  ];
+
+  for (const setup of setups) {
+    for (const c of cases) {
+      const d = makeDraft(4, 2, 30, setup.aspect);
+      d.videoSegments[0] = { ...d.videoSegments[0], ...setup.patch, cutOut: { kind: c.kind, direction: c.direction, strength: 1, focus } };
+      d.videoSegments[1] = { ...d.videoSegments[1], ...setup.patch, cutIn: { kind: c.kind, direction: c.direction, strength: 1, focus } };
+
+      const left = d.videoSegments[0];
+      const right = d.videoSegments[1];
+      const fLeft = frameGeometry(d, left);
+      const fRight = frameGeometry(d, right);
+      // Rest position of focus (0.3, 0.35) on screen (15 frames away from the cut)
+      const restLeft = focusScreenPos(left, evaluateSegmentTransform(left, sec(1), 30, fLeft), focus, fLeft);
+      const restRight = focusScreenPos(right, evaluateSegmentTransform(right, sec(3), 30, fRight), focus, fRight);
+
+      let maxDrift = 0;
+      for (let f = 50; f < 60; f++) {
+        const p = focusScreenPos(left, evaluateSegmentTransform(left, frameUs(d, f), 30, fLeft), focus, fLeft);
+        maxDrift = Math.max(maxDrift, Math.hypot(p[0] - restLeft[0], p[1] - restLeft[1]));
+      }
+      for (let f = 60; f < 72; f++) {
+        const p = focusScreenPos(right, evaluateSegmentTransform(right, frameUs(d, f), 30, fRight), focus, fRight);
+        maxDrift = Math.max(maxDrift, Math.hypot(p[0] - restRight[0], p[1] - restRight[1]));
+      }
+      check(
+        `focus (0.3, 0.35) stays within 1% during ${c.kind} ${c.direction} [${setup.label}]`,
+        maxDrift < 0.01,
+        `maxDrift=${(maxDrift * 100).toFixed(4)}%`
+      );
+    }
+  }
+
+  // Without focus, middle (0.5, 0.5) stays at rest (zero extra x/y shift)
+  const plainZoom = makeDraft(4, 2, 30, "16:9");
+  plainZoom.videoSegments[1].cutIn = { kind: "zoom-through", direction: "in", strength: 1 };
+  const tCenter = evaluateSegmentTransform(plainZoom.videoSegments[1], sec(2), 30, frameGeometry(plainZoom, plainZoom.videoSegments[1]));
+  check("without focus, zoom-through pivots around the middle", Math.abs(tCenter.xOffset) < 1e-9 && Math.abs(tCenter.yOffset) < 1e-9, tCenter);
+
+  // Saving/repairing keeps valid focus on shot notes and cut moves, and drops broken focus
+  const saved = JSON.parse(JSON.stringify(focused));
+  const reopened = repairDraft(saved);
+  check(
+    "repairDraft keeps valid focus on shot notes and cut moves",
+    reopened.notes.length === 0 &&
+      reopened.draft.director?.shots[0]?.focus?.x === 0.3 &&
+      reopened.draft.videoSegments[0].cutOut?.focus?.y === 0.35,
+    reopened.notes
+  );
+  const badFocus = JSON.parse(JSON.stringify(focused));
+  badFocus.director.shots[0].focus = { x: 2, y: -1 };
+  badFocus.videoSegments[0].cutOut.focus = { x: "bad", y: 0.5 };
+  const fixed = repairDraft(badFocus);
+  check(
+    "repairDraft drops broken focus without losing the shot note or clip",
+    fixed.draft.director?.shots.length === 2 &&
+      fixed.draft.director.shots[0].focus === undefined &&
+      fixed.draft.videoSegments[0].cutOut === undefined,
+    fixed.notes
   );
 }
 

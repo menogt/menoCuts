@@ -21,10 +21,13 @@ export interface ProjectInfo {
   id: string;
   name: string;
   savedAt: number;
+  openedAt: number;
   clips: number;
   durationUs: number;
   thumb?: string;
 }
+
+export type AppScreen = "booting" | "home" | "editor";
 
 interface ProjectsState {
   /** new = nothing to keep yet; problem = the edit is not (completely) saved, see message */
@@ -36,9 +39,27 @@ interface ProjectsState {
   missing: ProjectMedia[];
   /** What else a person should know about the project they opened */
   notes: string[];
+  /** booting = checking storage before showing Home or reloading; home = Home overlay; editor = workspace */
+  screen: AppScreen;
+  /** Projects prepared for Home, sorted by most recently opened */
+  homeProjects: ProjectInfo[];
+  /** Project ids open in another browser tab */
+  lockedIds: string[];
+  /** Project id whose previous open crashed before drawing */
+  failedId: string;
 }
 
-export const useProjects = create<ProjectsState>(() => ({ status: "new", message: "", busy: null, missing: [], notes: [] }));
+export const useProjects = create<ProjectsState>(() => ({
+  status: "new",
+  message: "",
+  busy: null,
+  missing: [],
+  notes: [],
+  screen: "booting",
+  homeProjects: [],
+  lockedIds: [],
+  failedId: "",
+}));
 const show = (next: Partial<ProjectsState>) => useProjects.setState(next);
 const notice = (text: string) => useEditorStore.getState().setStatusNotice(text);
 /** Stays on screen until a person has read it */
@@ -322,10 +343,25 @@ let downloaded: DraftDocument | null = null;
 /** Projects that a demo, a style pack or an undo took off the screen before their last change was stored */
 const behind = new Map<string, DraftDocument>();
 
-const isBlank = (d: DraftDocument) =>
-  !mediaIds(d).length && ![d.videoSegments, d.audioSegments, d.captions, d.effects, d.stickers, d.markers].some((list) => list.length);
+export function isBlankDraft(d: DraftDocument): boolean {
+  return !mediaIds(d).length && ![d.videoSegments, d.audioSegments, d.captions, d.effects, d.stickers, d.markers].some((list) => list.length);
+}
+const isBlank = isBlankDraft;
 /** Nothing in it, or a demo nobody has changed */
 const isUntouched = (draft: DraftDocument) => (isBlank(draft) || draft.revision < 2) && last?.id !== draft.id;
+
+export async function lockedProjectIds(): Promise<Set<string>> {
+  const ids = new Set<string>();
+  try {
+    const locks = await navigator.locks?.query?.();
+    const mine = heldId ? LOCK + heldId : "";
+    for (const entry of locks?.held ?? []) {
+      const name = entry.name ?? "";
+      if (name.startsWith(LOCK) && name !== mine) ids.add(name.slice(LOCK.length));
+    }
+  } catch {}
+  return ids;
+}
 
 /** A style pack in the address would open again after a reload, in place of the edit that was made from it */
 function leaveAddress(): void {
@@ -487,6 +523,7 @@ let seen = false;
 function setTrying(id: string): void {
   trying = id;
   remember("localStorage", TRYING, id);
+  if (!id) show({ failedId: "" });
 }
 
 /** Called after every picture of the preview */
@@ -678,20 +715,41 @@ const advice = ({ cutouts, fonts, tables }: Gaps): string[] => [
   ...(tables.length ? [`Not in this browser: the colour table ${tables.join(", ")}. Add its .cube file under Filters; until then the colours are not right.`] : []),
 ];
 
-export async function openProject(id: string): Promise<void> {
-  await working("Opening project...", async () => {
-    if (!(await hold(id))) throw new Error("That project is open in another tab.");
+export async function openProject(id: string, options?: { fromHome?: boolean }): Promise<"opened" | "locked" | "failed"> {
+  const current = useEditorStore.getState().draft;
+  if (id === current.id && !isBlank(current)) {
+    show({ screen: "editor" });
+    return "opened";
+  }
+  if ((await lockedProjectIds()).has(id)) {
+    await refreshHome();
+    if (!options?.fromHome) notice("That project is open in another tab.");
+    return "locked";
+  }
+  let wasLocked = false;
+  const ok = await working("Opening project...", async () => {
+    if (!(await hold(id))) {
+      wasLocked = true;
+      return;
+    }
     // Read only now: the tab that had it before may have saved it a moment ago
     const record = await read<StoredProject>("projects", id);
     if (!record) throw new Error("That project is not in this browser any more.");
     // Only for the order at the next start, so a full disk must not keep it closed
     await within(["projects"], "readwrite", (s) => void s("projects").put({ ...record, openedAt: Date.now() })).catch(() => {});
     await openRecord(record);
+    show({ screen: "editor" });
   });
+  if (wasLocked) {
+    await refreshHome();
+    if (!options?.fromHome) notice("That project is open in another tab.");
+    return "locked";
+  }
+  return ok ? "opened" : "failed";
 }
 
-export async function newProject(): Promise<void> {
-  await working("Opening a new project...", async () => {
+export async function newProject(): Promise<boolean> {
+  return working("Opening a new project...", async () => {
     closeProject();
     letGo();
     useEditorStore.getState().openDraft(createEmptyDraft());
@@ -699,19 +757,89 @@ export async function newProject(): Promise<void> {
   });
 }
 
+/** Ensures a clean empty project before starting new work from Home, without touching the edit behind it */
+export async function prepareFreshProject(): Promise<boolean> {
+  const open = useEditorStore.getState().draft;
+  if (isBlank(open) && !heldId) return true;
+  return newProject();
+}
+
+function toProjectInfo(raw: unknown): ProjectInfo | null {
+  try {
+    if (!raw || typeof raw !== "object") return null;
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.id !== "string" || !rec.id.trim()) return null;
+    const name = typeof rec.name === "string" && rec.name.trim() ? rec.name : "Untitled Project";
+    const savedAt = typeof rec.savedAt === "number" && Number.isFinite(rec.savedAt) ? rec.savedAt : 0;
+    const openedAt = typeof rec.openedAt === "number" && Number.isFinite(rec.openedAt) ? rec.openedAt : savedAt;
+    const draft = rec.draft && typeof rec.draft === "object" ? (rec.draft as Record<string, unknown>) : null;
+    const segs = Array.isArray(draft?.videoSegments) ? draft.videoSegments : [];
+    const durationUs = typeof draft?.durationUs === "number" && Number.isFinite(draft.durationUs) ? Math.max(0, draft.durationUs) : 0;
+    const mats = draft?.materials && typeof draft.materials === "object" ? (draft.materials as Record<string, unknown>) : null;
+    const videos = Array.isArray(mats?.videos) ? mats.videos : [];
+    const firstMatId = segs[0] && typeof segs[0] === "object" ? (segs[0] as Record<string, unknown>).materialId : undefined;
+    const pickThumb = (v: unknown) =>
+      v && typeof v === "object" && typeof (v as Record<string, unknown>).thumbnailUrl === "string"
+        ? ((v as Record<string, unknown>).thumbnailUrl as string)
+        : undefined;
+    const matched = firstMatId ? videos.find((v) => v && typeof v === "object" && (v as Record<string, unknown>).id === firstMatId) : undefined;
+    const thumb = pickThumb(matched) ?? pickThumb(videos[0]);
+    return { id: rec.id, name, savedAt, openedAt, clips: segs.length, durationUs, thumb };
+  } catch {
+    return null;
+  }
+}
+
 export async function listProjects(): Promise<ProjectInfo[]> {
-  const records = await all<StoredProject>("projects");
-  return records
-    .sort((a, b) => b.savedAt - a.savedAt)
-    .map(({ id, name, savedAt, draft }) => ({
-      id,
-      name,
-      savedAt,
-      // One damaged record must not hide the others
-      clips: draft?.videoSegments?.length ?? 0,
-      durationUs: draft?.durationUs ?? 0,
-      thumb: draft?.materials?.videos?.find?.((m) => m.id === draft.videoSegments?.[0]?.materialId)?.thumbnailUrl ?? draft?.materials?.videos?.[0]?.thumbnailUrl,
-    }));
+  try {
+    const records = await all<unknown>("projects");
+    return records
+      .map(toProjectInfo)
+      .filter((p): p is ProjectInfo => p !== null)
+      .sort((a, b) => b.savedAt - a.savedAt);
+  } catch {
+    return [];
+  }
+}
+
+function liveOpenInfo(): ProjectInfo | null {
+  const d = useEditorStore.getState().draft;
+  if (isBlank(d)) return null;
+  const firstMatId = d.videoSegments[0]?.materialId;
+  const thumb = d.materials.videos.find((m) => m.id === firstMatId)?.thumbnailUrl ?? d.materials.videos[0]?.thumbnailUrl;
+  return {
+    id: d.id,
+    name: d.name,
+    savedAt: Date.now(),
+    openedAt: Date.now(),
+    clips: d.videoSegments.length,
+    durationUs: d.durationUs,
+    thumb,
+  };
+}
+
+/** Loads the project list, locks and crash marker for Home, sorted by most recently opened */
+export async function refreshHome(): Promise<void> {
+  const [listed, locked] = await Promise.all([listProjects(), lockedProjectIds()]);
+  const sorted = [...listed].sort((a, b) => b.openedAt - a.openedAt || b.savedAt - a.savedAt);
+  const open = liveOpenInfo();
+  const homeProjects = open
+    ? [open, ...sorted.filter((p) => p.id !== open.id)]
+    : sorted;
+  const failedId = recall("localStorage", TRYING);
+  show({ homeProjects, lockedIds: [...locked], failedId });
+}
+
+/** Opens Home while keeping the current project open and saving recent edits */
+export async function showHome(): Promise<void> {
+  useEditorStore.getState().setIsPlaying(false);
+  await saveNow();
+  await refreshHome();
+  show({ screen: "home" });
+}
+
+export function enterEditor(): void {
+  show({ screen: "editor" });
 }
 
 /** Earlier states of the open project, newest first */
@@ -762,6 +890,7 @@ export async function deleteProject(id: string): Promise<void> {
   tryAgain();
   // There may be room now for what did not fit before
   if (last || unsaved) saveSoon();
+  await refreshHome();
 }
 
 /** Every text in a record. Damaged ones keep their files too */
@@ -871,7 +1000,7 @@ export async function presentProjectFile(project: ProjectFile, fileOf: (m: Proje
   return { tables: tablesGone(project.draft), cutouts, fonts: usedFonts(project.draft).filter((name) => !addedFonts().includes(name)) };
 }
 
-export async function openProjectFile(file: File): Promise<void> {
+export async function openProjectFile(file: File): Promise<boolean> {
   const opened = await working(`Opening ${file.name}...`, async () => {
     const { project, notes } = readProjectFile(await file.text());
     // A project of its own: opening an old file must not replace the newer edit in this browser
@@ -879,12 +1008,13 @@ export async function openProjectFile(file: File): Promise<void> {
     // An untouched edit is not saved, and this one should be
     project.draft.revision = Math.max(2, project.draft.revision);
     const gaps = await presentProjectFile(project, storedFile);
-    show({ notes: [...notes, ...advice(gaps)] });
+    show({ notes: [...notes, ...advice(gaps)], screen: "editor" });
     notice(`Opened "${project.draft.name}".`);
   });
-  if (!opened) return;
+  if (!opened) return false;
   changed = true;
   await saveNow();
+  return true;
 }
 
 /** For drop zones: true when one of the files is a project, which then opens */
@@ -959,12 +1089,13 @@ export function exportProblem(): string | null {
 
 let started = false;
 
-/** Opens the last project and saves from then on */
+/** Sets up saving, reopens this tab's project on reload, or prepares Home for a new visit */
 export async function startProjects(): Promise<void> {
   if (started) return;
   started = true;
   if ((window as unknown as Record<string, unknown>).__MENOCUTS_AGENT__ === true) {
     off = true;
+    show({ screen: "editor" });
     return;
   }
   useEditorStore.subscribe((now, before) => {
@@ -991,26 +1122,39 @@ export async function startProjects(): Promise<void> {
   });
 
   const params = new URLSearchParams(window.location.search);
-  if (params.has("pack") || params.has("amv")) return;
+  if (params.has("pack") || params.has("amv")) {
+    show({ screen: "editor" });
+    return;
+  }
+
+  // Only a reload in the same tab reopens its project automatically; fresh visits open Home
   const own = recall("sessionStorage", OPEN);
-  const records = (await all<StoredProject>("projects").catch(() => [])).sort((a, b) => b.openedAt - a.openedAt);
-  if (!records.length) return;
-  await working("Opening your last project...", async () => {
-    // First the one this tab had before a reload, then the last one of all
-    const wanted = new Set([records.find(({ id }) => id === own)?.id ?? records[0].id, records[0].id]);
-    let id = "";
-    for (const next of wanted) if (!id && (await hold(next))) id = next;
-    if (!id) return notice("Your last project is open in another tab, so this is a new one.");
-    // Another tab may have saved it a moment ago
-    const record = await read<StoredProject>("projects", id);
-    if (!record) return letGo();
-    // No other tab has it, so the page died on it
-    if (recall("localStorage", TRYING) === record.id) {
+  if (own) {
+    const record = await read<StoredProject>("projects", own).catch(() => undefined);
+    if (record && recall("localStorage", TRYING) === record.id) {
       letGo();
-      return show({ notes: [`"${record.name}" did not open last time, so this is a new project. Choose it in the project menu to try it again.`] });
+      await refreshHome();
+      show({ screen: "home", failedId: record.id });
+      return;
     }
-    await openRecord(record);
-    notice(`"${record.name}" is back as you left it.`);
-  });
-  await tidy().catch(() => {});
+    if (record && (await hold(record.id))) {
+      const reopened = await working("Opening your last project...", async () => {
+        // Another tab may have saved it a moment ago
+        const latest = await read<StoredProject>("projects", record.id);
+        if (!latest) return letGo();
+        await openRecord(latest);
+        show({ screen: "editor" });
+        notice(`"${latest.name}" is back as you left it.`);
+      });
+      if (reopened && !isBlank(useEditorStore.getState().draft)) {
+        await tidy().catch(() => {});
+        return;
+      }
+    }
+    letGo();
+  }
+
+  await refreshHome();
+  show({ screen: "home" });
+  void tidy().catch(() => {});
 }

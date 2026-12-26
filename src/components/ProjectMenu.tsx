@@ -71,7 +71,7 @@ export function ProjectMenu() {
     };
   }, [open]);
 
-  const leave = (work: Promise<void>) => {
+  const leave = (work: Promise<unknown>) => {
     setOpen(false);
     void work;
   };
@@ -200,55 +200,58 @@ export function ProjectMenu() {
   );
 }
 
+/** Full-screen spinner shown while opening or switching a project; mounted outside inert workspace */
+export function ProjectBusy() {
+  const busy = useProjects((s) => s.busy);
+  if (!busy) return null;
+  return (
+    <div role="status" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 text-sm text-ink">
+      <span className="flex items-center gap-3 px-4 py-3 rounded border border-hairline bg-surface">
+        <span aria-hidden="true" className="w-4 h-4 rounded-full border-2 border-muted/40 border-t-red-brand animate-spin" />
+        {busy}
+      </span>
+    </div>
+  );
+}
+
 /** Under the top bar: media that was not found, and what else to know about the opened project */
 export function ProjectBar() {
-  const { missing, notes, busy } = useProjects();
+  const { missing, notes } = useProjects();
   // Two clips can need the same file, and two files can have the same name
   const names = [...new Map(missing.map((m) => [m.print || m.file, m.file])).values()];
+  if (!names.length && !notes.length) return null;
   return (
-    <>
-      {(names.length > 0 || notes.length > 0) && (
-        <section aria-label="About this project" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2 bg-elevated border-b border-hairline text-[11px] text-ink">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            {names.length > 0 && (
-              <p>
-                <strong className="text-red-text">{names.length === 1 ? "A media file is missing:" : `${names.length} media files are missing:`}</strong>{" "}
-                {names.join(", ")}
-              </p>
-            )}
-            {notes.map((n) => <p key={n} className="text-muted">{n}</p>)}
-          </div>
-          {names.length > 0 && (
-            <label className="px-2.5 py-1 rounded bg-red-cta text-white font-semibold cursor-pointer">
-              Choose files
-              <input
-                type="file"
-                multiple
-                accept="video/*,image/*,audio/*"
-                className="sr-only"
-                onChange={(e) => {
-                  const files = [...(e.target.files ?? [])];
-                  e.target.value = "";
-                  if (files.length) void addMissingFiles(files);
-                }}
-              />
-            </label>
-          )}
-          {notes.length > 0 && (
-            <button type="button" className="px-2 py-1 rounded border border-hairline text-muted hover:text-ink" onClick={() => useProjects.setState({ notes: [] })}>
-              OK
-            </button>
-          )}
-        </section>
+    <section aria-label="About this project" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2 bg-elevated border-b border-hairline text-[11px] text-ink">
+      <div className="min-w-0 flex-1 space-y-0.5">
+        {names.length > 0 && (
+          <p>
+            <strong className="text-red-text">{names.length === 1 ? "A media file is missing:" : `${names.length} media files are missing:`}</strong>{" "}
+            {names.join(", ")}
+          </p>
+        )}
+        {notes.map((n) => <p key={n} className="text-muted">{n}</p>)}
+      </div>
+      {names.length > 0 && (
+        <label className="px-2.5 py-1 rounded bg-red-cta text-white font-semibold cursor-pointer">
+          Choose files
+          <input
+            type="file"
+            multiple
+            accept="video/*,image/*,audio/*"
+            className="sr-only"
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = "";
+              if (files.length) void addMissingFiles(files);
+            }}
+          />
+        </label>
       )}
-      {busy && (
-        <div role="status" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 text-sm text-ink">
-          <span className="flex items-center gap-3 px-4 py-3 rounded border border-hairline bg-surface">
-            <span aria-hidden="true" className="w-4 h-4 rounded-full border-2 border-muted/40 border-t-red-brand animate-spin" />
-            {busy}
-          </span>
-        </div>
+      {notes.length > 0 && (
+        <button type="button" className="px-2 py-1 rounded border border-hairline text-muted hover:text-ink" onClick={() => useProjects.setState({ notes: [] })}>
+          OK
+        </button>
       )}
-    </>
+    </section>
   );
 }

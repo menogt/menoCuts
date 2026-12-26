@@ -384,10 +384,13 @@ export function AiPilotDrawer() {
   return (
     <section aria-label="AI Pilot" className="flex-1 min-h-0 w-full flex flex-col">
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-hairline">
-        <h2 className="flex items-center gap-2 text-xs font-semibold text-ink">
-          <Icon name="spark" className="w-4 h-4 text-violet-400" />
-          Your editing assistant
-        </h2>
+        <div>
+          <h2 className="flex items-center gap-2 text-xs font-semibold text-ink">
+            <Icon name="spark" className="w-4 h-4 text-violet-400" />
+            Your editing assistant
+          </h2>
+          <p className="text-[11px] text-muted mt-0.5">AI Pilot: built in</p>
+        </div>
         {song && (
           <span className="px-2 py-1 rounded bg-field font-mono text-[10px] text-muted whitespace-nowrap">
             {Math.round(song.beatMap.bpm)} BPM

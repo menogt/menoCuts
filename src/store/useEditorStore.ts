@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { applyEditOps, buildBeatSyncedSegments, EFFECT_CATALOG } from "@/engine/aiDirector";
+import { autoAspectRatio, type FormatChoice } from "@/engine/aspect";
 import { createBuiltInLuts } from "@/engine/colorMath";
 import type { SyncPlan } from "@/engine/musicSync";
 import { STICKER_CATALOG } from "@/engine/overlays";
@@ -334,6 +335,7 @@ interface EditorState {
   rippleEnabled: boolean;
   compareSplitEnabled: boolean;
   compareSplitX: number;
+  formatPinned: boolean;
   statusNotice: string | null;
 
   getActiveDraft: () => DraftDocument;
@@ -376,7 +378,7 @@ interface EditorState {
   deleteMarker: (id: string) => void;
 
   // Media bin + clip operations (V1 Main & V2 Overlay)
-  addVideoMaterial: (mat: VideoMaterial, autoAddToTimeline?: boolean) => void;
+  addVideoMaterial: (mat: VideoMaterial, autoAddToTimeline?: boolean, format?: FormatChoice | false) => void;
   removeVideoMaterial: (materialId: string) => void;
   appendVideoToTimeline: (materialId: string, trackIndex?: 0 | 1) => void;
   toggleSegmentTrack: (segmentId: string) => void;
@@ -402,7 +404,7 @@ interface EditorState {
   moveKeyframe: (segmentId: string, keyId: string, offsetUs: number) => void;
 
   // Audio (Multi-Clip Segments + Beat Grid)
-  addAudioMaterial: (audio: AudioMaterial, startUs?: number) => void;
+  addAudioMaterial: (audio: AudioMaterial, startUs?: number, explicitFormat?: AspectRatio) => void;
   /** Moves a clip's sound to the audio track: same place, same part, same volume. The clip goes silent */
   detachAudio: (segmentId: string, audio: AudioMaterial) => void;
   removeAudioMaterial: (audioId: string) => void;
@@ -482,6 +484,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   rippleEnabled: false,
   compareSplitEnabled: false,
   compareSplitX: 0.5,
+  formatPinned: false,
   statusNotice: null,
 
   getActiveDraft: () => {
@@ -605,7 +608,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   openDraft: (draft, playheadUs = 0) => {
     const at = Math.max(0, Math.min(playheadUs, draft.durationUs));
     playbackClock.setTimeUs(at);
-    set({ draft, past: [], future: [], currentTimeUs: at, isPlaying: false, selection: null, shadowProposal: null, previewingShadow: false });
+    set({ draft, past: [], future: [], currentTimeUs: at, isPlaying: false, selection: null, shadowProposal: null, previewingShadow: false, formatPinned: false });
   },
 
   loadDemoProject: (thumbs) => {
@@ -620,6 +623,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selection: { type: "video", id: "seg-0" },
       shadowProposal: null,
       previewingShadow: false,
+      formatPinned: false,
       statusNotice: "Loaded 3-clip demo sequence with 124 BPM beat track.",
     }));
   },
@@ -639,6 +643,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         : null,
       shadowProposal: null,
       previewingShadow: false,
+      formatPinned: false,
       statusNotice: notice ?? `Loaded "${normalized.name}".`,
     }));
   },
@@ -663,7 +668,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ statusNotice: "Closed all gaps on Main Track." });
   },
 
-  setAspectRatio: (aspectRatio) => get().commitDraftMutation((d) => ({ ...d, aspectRatio })),
+  setAspectRatio: (aspectRatio) => {
+    set({ formatPinned: true });
+    get().commitDraftMutation((d) => ({ ...d, aspectRatio }));
+  },
 
   toggleTrackFlag: (track, flag) => {
     get().commitDraftMutation((d) => {
@@ -696,10 +704,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }));
   },
 
-  addVideoMaterial: (mat, autoAddToTimeline = true) => {
+  addVideoMaterial: (mat, autoAddToTimeline = true, format) => {
     if (!Number.isFinite(mat.durationUs)) return set({ statusNotice: `"${mat.name}" was not added: it does not say how long it is.` });
     let addedSegId: string | null = null;
+    let pinFormat = false;
     get().commitDraftMutation((d) => {
+      if (format !== false && d.videoSegments.length === 0 && d.materials.videos.length === 0) {
+        if (format && format !== "auto") {
+          d.aspectRatio = format;
+          pinFormat = true;
+        } else if (!get().formatPinned) {
+          d.aspectRatio = autoAspectRatio(mat.width, mat.height);
+        }
+      }
       d.materials.videos.push(mat);
       if (autoAddToTimeline) {
         const v1End = d.videoSegments
@@ -720,6 +737,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
       return normalizeTimeline(d, get().rippleEnabled);
     });
+    if (pinFormat) set({ formatPinned: true });
     if (addedSegId) {
       set({ selection: { type: "video", id: addedSegId }, statusNotice: `Added "${mat.name}" to timeline.` });
     }
@@ -1273,9 +1291,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({ statusNotice: "Cleared all keyframes on clip." });
   },
 
-  addAudioMaterial: (audio, startUs) => {
+  addAudioMaterial: (audio, startUs, explicitFormat) => {
     let segId = "";
+    let pinFormat = false;
     get().commitDraftMutation((d) => {
+      if (explicitFormat && d.videoSegments.length === 0 && d.materials.videos.length === 0 && d.audioSegments.length === 0) {
+        d.aspectRatio = explicitFormat;
+        pinFormat = true;
+      }
       if (!d.materials.audios.some((a) => a.id === audio.id)) {
         d.materials.audios.push(audio);
       }
@@ -1293,6 +1316,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       d.audioSegments.push(seg);
       return normalizeTimeline(d, get().rippleEnabled);
     });
+    if (pinFormat) set({ formatPinned: true });
     set({
       selection: segId ? { type: "audio", id: segId } : null,
       statusNotice:

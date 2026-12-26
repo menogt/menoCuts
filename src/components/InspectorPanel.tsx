@@ -159,6 +159,13 @@ export function InspectorPanel() {
   // CASE 1: No selection -> Project Details
   if (!selectedVideo && !selectedEffect && !selectedSticker && !selectedCaption && !selectedAudioSeg) {
     const activeAudio = draft.materials.audios.find((a) => a.id === draft.activeAudioId);
+    const isEmpty =
+      draft.videoSegments.length === 0 &&
+      draft.audioSegments.length === 0 &&
+      draft.effects.length === 0 &&
+      draft.captions.length === 0 &&
+      draft.stickers.length === 0 &&
+      draft.markers.length === 0;
     return (
       <aside aria-label="Project Details Inspector" className="flex flex-col bg-surface w-full min-h-0">
         <div className="px-4 py-3 border-b border-hairline">
@@ -180,17 +187,25 @@ export function InspectorPanel() {
                 ))}
               </dd>
             </div>
-            <div className="flex items-center justify-between"><dt className="text-muted">Frame Rate</dt><dd className="font-mono text-ink">{draft.fps} fps</dd></div>
-            <div className="flex items-center justify-between"><dt className="text-muted">Duration</dt><dd className="font-mono text-ink">{formatTimecode(draft.durationUs, draft.fps)}</dd></div>
-            <div className="flex items-center justify-between"><dt className="text-muted">Timeline Clips</dt><dd className="font-mono text-ink">{draft.videoSegments.length}</dd></div>
-            <div className="flex items-center justify-between"><dt className="text-muted">Active Song</dt><dd className="font-mono text-ink">{activeAudio ? `${activeAudio.beatMap.bpm.toFixed(1)} BPM` : "None"}</dd></div>
-            <div className="flex items-center justify-between"><dt className="text-muted">GPU Effects</dt><dd className="font-mono text-ink">{draft.effects.length}</dd></div>
-            <div className="flex items-center justify-between"><dt className="text-muted">Markers</dt><dd className="font-mono text-ink">{draft.markers.length}</dd></div>
+            {!isEmpty && (
+              <>
+                <div className="flex items-center justify-between"><dt className="text-muted">Frame Rate</dt><dd className="font-mono text-ink">{draft.fps} fps</dd></div>
+                <div className="flex items-center justify-between"><dt className="text-muted">Duration</dt><dd className="font-mono text-ink">{formatTimecode(draft.durationUs, draft.fps)}</dd></div>
+                <div className="flex items-center justify-between"><dt className="text-muted">Timeline Clips</dt><dd className="font-mono text-ink">{draft.videoSegments.length}</dd></div>
+                <div className="flex items-center justify-between"><dt className="text-muted">Active Song</dt><dd className="font-mono text-ink">{activeAudio ? `${activeAudio.beatMap.bpm.toFixed(1)} BPM` : "None"}</dd></div>
+                <div className="flex items-center justify-between"><dt className="text-muted">GPU Effects</dt><dd className="font-mono text-ink">{draft.effects.length}</dd></div>
+                <div className="flex items-center justify-between"><dt className="text-muted">Markers</dt><dd className="font-mono text-ink">{draft.markers.length}</dd></div>
+              </>
+            )}
           </dl>
-          <BeatDipPanel draft={draft} />
-          <p className="text-[11px] text-muted pt-3 border-t border-hairline leading-relaxed">
-            Click any clip, overlay, sticker, effect, caption, or audio track on the timeline to edit its properties here.
-          </p>
+          {!isEmpty && (
+            <>
+              <BeatDipPanel draft={draft} />
+              <p className="text-[11px] text-muted pt-3 border-t border-hairline leading-relaxed">
+                Click any clip, overlay, sticker, effect, caption, or audio track on the timeline to edit its properties here.
+              </p>
+            </>
+          )}
         </div>
       </aside>
     );

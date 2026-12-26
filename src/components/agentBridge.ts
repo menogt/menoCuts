@@ -85,7 +85,7 @@ export const bridge: AgentBridge = {
   importFiles: async (files) => {
     const before = useEditorStore.getState().draft;
     const known = new Set([...before.materials.videos, ...before.materials.audios].map((m) => m.id));
-    const { errors } = await importMediaFiles(files, { autoAddToTimeline: false });
+    const { errors } = await importMediaFiles(files, { autoAddToTimeline: false, autoFormat: false });
     // The importer drops every song at the playhead; an agent places sound itself
     useEditorStore.getState().commitDraftMutation((d) => {
       d.audioSegments = d.audioSegments.filter((s) => known.has(s.materialId));

@@ -6,11 +6,11 @@ import { triggerLoadDemoProject, triggerLoadEmeraldPopPack, triggerLoadObsidianV
 import { Icon } from "./icons";
 import { mayLeave } from "./projectStore";
 
-const TEMPLATES = [
+export const TEMPLATES = [
   { name: "Demo project", about: "Three clips, a 124 BPM beat and captions", dot: "bg-red-brand", load: async () => triggerLoadDemoProject() },
   { name: "Emerald Glow Pop", about: "Soft green glow with pop lyrics", dot: "bg-emerald-400", load: triggerLoadEmeraldPopPack },
   { name: "Obsidian Velocity", about: "Dark, fast, cyan titles", dot: "bg-cyan-400", load: triggerLoadObsidianVelocityPack },
-];
+] as const;
 const ITEM = "w-full flex items-center gap-2.5 px-2.5 py-2 rounded text-left hover:bg-elevated focus-visible:bg-elevated";
 
 /** Ready-made projects to start from, and clearing the timeline */

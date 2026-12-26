@@ -147,6 +147,28 @@ async function readSound(
   return channels;
 }
 
+/** Reads displayed width and height after phone rotation metadata, falling back to the video element */
+async function displayVideoSize(
+  objectUrl: string,
+  fallbackW: number,
+  fallbackH: number
+): Promise<{ width: number; height: number }> {
+  const input = new Input({
+    source: new UrlSource(objectUrl, { getRetryDelay: () => null }),
+    formats: [MP4, QTFF, WEBM, MATROSKA],
+  });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) return { width: fallbackW, height: fallbackH };
+    const [w, h] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight()]);
+    return w > 0 && h > 0 ? { width: Math.round(w), height: Math.round(h) } : { width: fallbackW, height: fallbackH };
+  } catch {
+    return { width: fallbackW, height: fallbackH };
+  } finally {
+    input.dispose();
+  }
+}
+
 class MediaRuntime {
   public readonly audioGraph = new StudioAudioGraph();
   /** Goes up when another project takes over, so files that still load for the one before are not added to it */
@@ -588,12 +610,16 @@ class MediaRuntime {
         this.lengths.set(id, video.duration);
         // Second decoder is warmed up front so the first transition has a live handle
         this.videos.set(id, [entry, this.createDecoder(objectUrl)]);
-        resolve({
-          durationUs: Math.max(1_000_000, Math.round((video.duration || 5) * 1_000_000)),
-          width: video.videoWidth || 1280,
-          height: video.videoHeight || 720,
-          thumbnailUrl: thumb,
-        });
+        const fallbackW = video.videoWidth || 1280;
+        const fallbackH = video.videoHeight || 720;
+        void displayVideoSize(objectUrl, fallbackW, fallbackH).then(({ width, height }) =>
+          resolve({
+            durationUs: Math.max(1_000_000, Math.round((video.duration || 5) * 1_000_000)),
+            width,
+            height,
+            thumbnailUrl: thumb,
+          })
+        );
       };
 
       const fail = (reason: string) => {

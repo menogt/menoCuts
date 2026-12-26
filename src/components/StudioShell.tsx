@@ -20,9 +20,11 @@ import { LeftLibraryPanel } from "./LeftLibraryPanel";
 import { mediaRuntime } from "./mediaRuntime";
 import { PreviewCanvas } from "./PreviewCanvas";
 import { ConnectAi } from "./ConnectAi";
+import { resumeAgentLink, useAgentLink } from "./agentLink";
+import { HomeScreen } from "./HomeScreen";
 import { GitHubMark, Icon } from "./icons";
-import { ProjectBar, ProjectMenu } from "./ProjectMenu";
-import { exportProblem, saveNow, startProjects, useProjects } from "./projectStore";
+import { ProjectBar, ProjectBusy, ProjectMenu } from "./ProjectMenu";
+import { enterEditor, exportProblem, saveNow, showHome, startProjects, useProjects } from "./projectStore";
 import { TemplatesMenu } from "./TemplatesMenu";
 import { TimelinePanel } from "./TimelinePanel";
 
@@ -45,6 +47,10 @@ export function StudioShell() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [loadingAmv, setLoadingAmv] = useState(false);
   const [mobilePane, setMobilePane] = useState<"monitor" | "library" | "inspector">("monitor");
+  const screen = useProjects((s) => s.screen);
+  const agentDoing = useAgentLink((s) => s.doing);
+  const editorLogoRef = useRef<HTMLButtonElement | null>(null);
+  const prevScreenRef = useRef(screen);
 
   const draft = useEditorStore((s) => s.draft);
   const statusNotice = useEditorStore((s) => s.statusNotice);
@@ -84,6 +90,7 @@ export function StudioShell() {
   // Auto-load royalty-free Style Packs (?pack=emerald|obsidian) or archived study demos (?amv=xenoz|rztrc)
   useEffect(() => {
     if (typeof window === "undefined") return;
+    resumeAgentLink();
     void startProjects();
     const params = new URLSearchParams(window.location.search);
     const packMode = params.get("pack");
@@ -112,9 +119,25 @@ export function StudioShell() {
     }
   }, [setStatusNotice]);
 
+  // When an AI starts working through Connect AI while Home is open, show the editor so the person can watch
+  useEffect(() => {
+    if (screen === "home" && agentDoing) enterEditor();
+  }, [screen, agentDoing]);
+
+  // Move focus sensibly back into the editor when leaving Home
+  useEffect(() => {
+    if (prevScreenRef.current === "home" && screen === "editor") {
+      if (!document.activeElement || document.activeElement === document.body) {
+        editorLogoRef.current?.focus();
+      }
+    }
+    prevScreenRef.current = screen;
+  }, [screen]);
+
   // Complete CapCut-aligned keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useProjects.getState().screen !== "editor") return;
       if (e.key === "Escape") {
         // While an export runs its window stays, because Cancel and the finished video are in it
         if (exportState !== "recording") setExportOpen(false);
@@ -492,20 +515,40 @@ export function StudioShell() {
     }
   };
 
+  const homeOpen = screen === "home";
+  const covered = screen !== "editor";
+
   return (
-    <div className="min-h-screen lg:h-screen flex flex-col bg-void text-ink lg:overflow-hidden">
+    <>
+      {screen === "booting" && <div aria-hidden="true" className="fixed inset-0 z-40 bg-void" />}
+      {homeOpen && <HomeScreen />}
+      <ProjectBusy />
+      <div
+        inert={covered || undefined}
+        aria-hidden={covered || undefined}
+        className="min-h-screen lg:h-screen flex flex-col bg-void text-ink lg:overflow-hidden"
+      >
       <header className="h-12 lg:h-10 px-3 flex lg:grid lg:grid-cols-[1fr_auto_1fr] items-center justify-between gap-2 sm:gap-3 topbar border-b border-hairline shrink-0">
         <div className="flex items-center gap-2 min-w-0 max-sm:shrink-0">
-          <img
-            src="/brand/menocuts-icon.png?v=2"
-            alt="menoCuts logo"
-            width={26}
-            height={26}
-            className="w-6 h-6 max-w-none rounded-[6px] shrink-0"
-          />
-          <h1 className="max-sm:sr-only font-display text-[15px] font-bold tracking-tight text-ink whitespace-nowrap leading-none">
-            meno<span className="text-red-brand">Cuts</span>
-          </h1>
+          <button
+            ref={editorLogoRef}
+            type="button"
+            onClick={() => void showHome()}
+            aria-label="Home"
+            title="Home and projects"
+            className="flex items-center gap-2 rounded-md py-0.5 pr-1 hover:opacity-90"
+          >
+            <img
+              src="/brand/menocuts-icon.png?v=2"
+              alt=""
+              width={26}
+              height={26}
+              className="w-6 h-6 max-w-none rounded-[6px] shrink-0"
+            />
+            <span className="max-sm:sr-only font-display text-[15px] font-bold tracking-tight text-ink whitespace-nowrap leading-none">
+              meno<span className="text-red-brand">Cuts</span>
+            </span>
+          </button>
           <span aria-hidden="true" className="hidden sm:block w-px h-4 bg-hairline ml-1" />
           <TemplatesMenu />
         </div>
@@ -535,6 +578,7 @@ export function StudioShell() {
           <button
             type="button"
             aria-pressed={aiDrawerOpen}
+            title="AI Pilot: built in"
             onClick={() => {
               setAiDrawerOpen(!aiDrawerOpen);
               setMobilePane("inspector");
@@ -548,7 +592,7 @@ export function StudioShell() {
             <Icon name="spark" className="w-3.5 h-3.5 text-violet-300" />
             AI Pilot
           </button>
-          <ConnectAi />
+          {!covered && <ConnectAi />}
           <button
             type="button"
             onClick={() => {
@@ -625,6 +669,7 @@ export function StudioShell() {
                     type="button"
                     role="tab"
                     aria-selected={aiDrawerOpen === ai}
+                    title={ai ? "AI Pilot: built in" : undefined}
                     onClick={() => setAiDrawerOpen(ai)}
                     className={`flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-medium transition-colors ${
                       aiDrawerOpen === ai ? "bg-elevated text-ink" : "text-muted hover:text-ink"
@@ -891,6 +936,7 @@ export function StudioShell() {
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }

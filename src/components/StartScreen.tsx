@@ -72,7 +72,7 @@ export function StartScreen() {
             />
           </label>
           <button type="button" className={CHOICE} onClick={() => useAgentLink.setState({ panelOpen: true })}>
-            <Choice icon="link" colour="bg-overlay-edge" name="Let your AI edit" about="Claude, ChatGPT and others work here while you watch" />
+            <Choice icon="link" colour="bg-overlay-edge" name="Edit with your own AI" about="Claude, ChatGPT and others work here while you watch" />
           </button>
           <button type="button" className={CHOICE} onClick={() => mayLeave() && triggerLoadDemoProject()}>
             <Choice icon="play" colour="bg-fx-edge" name="Try the demo" about="A short finished edit to click around in" />

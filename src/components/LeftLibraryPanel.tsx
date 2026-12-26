@@ -385,23 +385,7 @@ export function LeftLibraryPanel() {
             </div>
 
             {draft.materials.videos.length === 0 ? (
-              <>
-                <div className="rounded-lg border border-dashed border-muted/30 px-4 py-10 text-center space-y-1.5">
-                  <p className="text-sm font-semibold text-ink">Drop your clips here</p>
-                  <p className="text-xs text-muted leading-relaxed">Videos, photos and a song. They stay on this computer.</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => mayLeave() && triggerLoadDemoProject()}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded border border-hairline bg-field hover:bg-elevated text-left"
-                >
-                  <span>
-                    <span className="block text-xs font-medium text-ink">Load Demo Project</span>
-                    <span className="block text-[11px] text-muted">Three clips, a beat and captions to play with</span>
-                  </span>
-                  <Icon name="arrow" className="w-3.5 h-3.5 text-muted" />
-                </button>
-              </>
+              <p className="py-10 text-center text-xs text-muted">No clips yet.</p>
             ) : (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">

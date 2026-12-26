@@ -23,7 +23,7 @@ async function main() {
   page.on("pageerror", (e) => check("no error on the page", false, e.message));
   await page.goto(opts.url ?? "http://localhost:3120");
   if (opts.video) await page.locator('input[type="file"][multiple]').first().setInputFiles(opts.video);
-  else await page.getByRole("button", { name: /^Load Demo Project/ }).click();
+  else await page.getByRole("button", { name: /^Try the demo/ }).click();
   const clips = page.getByRole("button", { name: /^Video clip/ });
   await clips.first().waitFor({ timeout: 20_000 });
 

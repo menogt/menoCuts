@@ -1,5 +1,5 @@
 /**
- * Pictures of the editor in the states people see it in, at desktop, laptop and phone size.
+ * Pictures of Home and the editor in the states people see them in, at desktop, laptop and phone size.
  *   npx tsx scripts/qc/ui-shots.ts --out dir [--url http://localhost:3120]
  */
 import { mkdirSync } from "node:fs";
@@ -17,6 +17,19 @@ const problems = (page: Page) =>
   page.evaluate(() => {
     const found: string[] = [];
     if (document.documentElement.scrollWidth > innerWidth) found.push(`page is ${document.documentElement.scrollWidth} wide in ${innerWidth}`);
+    const home = document.querySelector<HTMLElement>('div[aria-label="Home"]');
+    if (home) {
+      const m = home.querySelector("main");
+      if (m && m.scrollWidth > m.clientWidth + 1) found.push(`home is ${m.scrollWidth} wide in ${m.clientWidth}`);
+      for (const el of home.querySelectorAll<HTMLElement>("button, a")) {
+        const r = el.getBoundingClientRect();
+        if (!r.width) continue;
+        const name = el.getAttribute("aria-label") || el.textContent?.trim();
+        if (!name) found.push(`no name: ${el.outerHTML.slice(0, 80)}`);
+        else if (r.left < -1 || r.right > innerWidth + 1) found.push(`outside: ${name}`);
+      }
+      return found;
+    }
     for (const el of document.querySelectorAll<HTMLElement>("header button, header a, [aria-label=Player] button, [aria-label=Player] select, main button")) {
       const r = el.getBoundingClientRect();
       if (!r.width) continue;
@@ -42,14 +55,35 @@ async function main() {
       const phone = size === "phone";
       const pane = (name: string) => page.getByRole("navigation").getByRole("button", { name }).click();
       await page.goto(url);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1200);
+      await shot("0-home-empty");
+
+      await page.getByRole("button", { name: /^Try the demo/ }).click();
+      await page.waitForTimeout(2200);
+      if (phone) await pane("Player");
+      await shot("2-demo");
+
+      // Visit Home with an open project so Continue appears on Home too
+      await page.getByRole("button", { name: "Home", exact: true }).click();
+      await page.waitForTimeout(600);
+      await shot("0b-home-continue");
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await page.waitForTimeout(600);
+
+      // Empty editor state via Project menu -> New
+      await page.locator('header button[aria-haspopup="dialog"]').first().click();
+      await page.getByRole("button", { name: "New", exact: true }).click();
+      await page.waitForTimeout(700);
+      if (phone) await pane("Player");
       await shot("1-empty");
       if (phone) await pane("Media & FX");
       if (phone) await shot("1b-media");
-      await page.getByRole("button", { name: /^Load Demo Project/ }).click();
-      await page.waitForTimeout(2500);
+
+      // Reload demo from StartScreen / Templates to shoot the active editor panels
       if (phone) await pane("Player");
-      await shot("2-demo");
+      await page.getByRole("button", { name: /^Try the demo/ }).click();
+      await page.waitForTimeout(2200);
+
       await page.getByRole("button", { name: /^Video clip/ }).nth(1).click();
       if (phone) await pane("Details");
       await shot("3-clip");

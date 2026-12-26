@@ -304,11 +304,11 @@ async function main() {
     await page.evaluate(() => localStorage.setItem("menocuts-opening", (window as unknown as Win).__menoCutsStore.getState().draft.id));
     await reload(page);
     const [closed, said] = [await now(page), await page.getByText(/^"Typed name" did not open last time/).isVisible()];
-    await (await openMenu(page)).getByRole("button", { name: /^Typed name/ }).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await clips(page, 4);
     await ready(page);
     const opened = difference(special, await frames(page, spots));
-    check("a project that did not open last time stays closed and says so, and the menu opens it", closed === "Untitled Project: 0" && said && opened < 0.5, [closed, said, opened]);
+    check("a project that did not open last time stays closed and says so, and Continue opens it", closed === "Untitled Project: 0" && said && opened < 0.5, [closed, said, opened]);
 
     // ---- a picture that cannot be drawn ----
     let told = 0;
@@ -424,7 +424,7 @@ async function main() {
     const disk = await context.newCDPSession(context.pages()[0]);
     await disk.send("Storage.overrideQuotaForOrigin", { origin: new URL(url).origin, quotaSize: 3_000_000 });
     const other = await visit(context);
-    await (await openMenu(other)).locator('input[type=file][accept*=".json"]').setInputFiles(file);
+    await other.locator('input[type=file][accept*=".json"]').first().setInputFiles(file);
     await other.getByText("4 media files are missing:").waitFor({ timeout: 15_000 });
     await other.getByRole("button", { name: "Export", exact: true }).first().click();
     await other.getByRole("button", { name: "Start Export" }).click();

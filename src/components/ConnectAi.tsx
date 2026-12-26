@@ -49,6 +49,7 @@ export function ConnectAi() {
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
+        title="Connect AI: use your own Claude or ChatGPT"
         onClick={() => setOpen(!open)}
         className="flex items-center gap-1.5 h-8 lg:h-7 px-2.5 rounded border border-hairline bg-field text-xs text-ink hover:border-muted/70 whitespace-nowrap"
       >
@@ -64,14 +65,15 @@ export function ConnectAi() {
         >
           {status === "off" ? (
             <>
-              <p className="text-xs text-ink">Let Claude, ChatGPT or another AI edit in this tab.</p>
-              <p>You see every change and can undo it. Your videos stay on this computer. The AI gets the project details and small pictures of the frames it looks at.</p>
+              <p className="text-xs font-medium text-ink">Connect AI: use your own Claude or ChatGPT</p>
+              <p>Let Claude, ChatGPT or another AI edit in this tab. You see every change and can undo it. Your videos stay on this computer. The AI gets the project details and small pictures of the frames it looks at.</p>
               <button type="button" onClick={connectAgent} className="w-full px-3 py-1.5 rounded bg-red-cta text-white text-xs font-semibold hover:bg-red-brand">
                 Turn on
               </button>
             </>
           ) : (
             <>
+              <p className="text-[11px] text-muted">Connect AI: use your own Claude or ChatGPT</p>
               <p role="status" className="text-xs text-ink">{state}</p>
               {status === "elsewhere" ? (
                 <button type="button" className={BUTTON} onClick={connectAgent}>Use this tab</button>

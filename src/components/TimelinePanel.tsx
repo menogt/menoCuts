@@ -975,9 +975,6 @@ export function TimelinePanel() {
               <div className={`h-full rounded-md ${colour}`} style={{ marginLeft: left, width }} />
             </div>
           ))}
-          <p className="absolute inset-0 flex items-center justify-center text-xs text-ink">
-            <span className="px-3 py-1.5 rounded-full bg-elevated">Drop clips or a song here to start</span>
-          </p>
         </div>
       ) : (
         <div className="flex overflow-x-auto bg-rail max-h-72 lg:max-h-[40vh] overflow-y-auto">
@@ -1500,8 +1497,8 @@ export function TimelinePanel() {
                     );
                   })
                 ) : (
-                  <div className="h-full flex items-center px-3 text-[11px] text-muted/70">
-                    Drop an audio file here or open the Audio tab for songs, SFX, and voiceover.
+                  <div className="h-full flex items-center px-3 text-[11px] text-muted/60">
+                    No audio yet
                   </div>
                 )}
               </div>

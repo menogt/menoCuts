@@ -1,5 +1,6 @@
 "use client";
 
+import { type FormatChoice } from "@/engine/aspect";
 import { getDisplayFontFamily } from "@/engine/captions";
 import { mediaKindOf, type MediaKind } from "@/engine/projectFile";
 import {
@@ -45,7 +46,7 @@ export async function loadMediaFile(id: string, file: File, kind: MediaKind, bea
  */
 export async function importMediaFiles(
   files: FileList | File[],
-  options: { autoAddToTimeline?: boolean } = { autoAddToTimeline: true }
+  options: { autoAddToTimeline?: boolean; format?: FormatChoice; autoFormat?: boolean } = { autoAddToTimeline: true }
 ): Promise<{ importedCount: number; errors: string[] }> {
   const list = Array.from(files);
   const errors: string[] = [];
@@ -54,6 +55,8 @@ export async function importMediaFiles(
   const store = useEditorStore.getState();
   const { turn } = mediaRuntime;
   const left = () => mediaRuntime.turn !== turn || useEditorStore.getState().draft.id !== store.draft.id;
+  const formatOpt = options.autoFormat === false ? false : options.format;
+  const explicitFormat = formatOpt && formatOpt !== "auto" ? formatOpt : undefined;
 
   for (const [at, file] of list.entries()) {
     try {
@@ -69,8 +72,8 @@ export async function importMediaFiles(
         errors.push(`Not imported, because another project was opened: ${list.slice(at).map((f) => f.name).join(", ")}`);
         break;
       }
-      if ("audio" in loaded) store.addAudioMaterial(loaded.audio);
-      else store.addVideoMaterial(loaded.video, options.autoAddToTimeline ?? true);
+      if ("audio" in loaded) store.addAudioMaterial(loaded.audio, undefined, explicitFormat);
+      else store.addVideoMaterial(loaded.video, options.autoAddToTimeline ?? true, formatOpt);
       importedCount++;
     } catch (err) {
       errors.push(

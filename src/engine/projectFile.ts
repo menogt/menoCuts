@@ -6,6 +6,7 @@
  */
 
 import { CAPTION_STYLES, EFFECT_KINDS, STICKER_KINDS, TRANSITION_KINDS } from "./catalog";
+import { isValidCutMove } from "./cutMoves";
 import {
   createDefaultAudioSegment,
   createDefaultSegmentFields,
@@ -321,6 +322,8 @@ const isHex: Check = (v) => /^#[0-9a-f]{6}$/i.test(String(v));
 const isHexPair: Check = (v) => Array.isArray(v) && v.length === 2 && v.every((c) => /^#[0-9a-f]{6}$/i.test(String(c)));
 const CLIP_PARTS: Record<string, Check> = {
   follow: (v) => isFollow(v),
+  cutIn: isValidCutMove,
+  cutOut: isValidCutMove,
   land: (v) => isBag(v) && has(v, "sourceUs", "atUs"),
   forHits: isBag,
   footage: (v) => isBag(v) && has(v, "startUs", "endUs"),

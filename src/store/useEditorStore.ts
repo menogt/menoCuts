@@ -211,7 +211,7 @@ function tablesFrom(keys: NonNullable<VideoSegment["lutKeys"]>): NonNullable<Vid
 }
 
 /** One clip cut in two. Everything in it that has a time stays at its moment, so the picture goes on as if there was no cut */
-function cutClip(seg: VideoSegment, cutUs: number, rightId: string): [VideoSegment, VideoSegment] {
+export function cutClip(seg: VideoSegment, cutUs: number, rightId: string): [VideoSegment, VideoSegment] {
   const { sourceRange: source, targetRange: target, mask, motionRig, cornerPin } = seg;
   const graph = resolveSpeedGraph(seg);
   const cut = graph && splitSpeedGraph(graph, cutUs / target.durationUs);
@@ -231,6 +231,8 @@ function cutClip(seg: VideoSegment, cutUs: number, rightId: string): [VideoSegme
   left.animOut = "none";
   right.animIn = "none";
   right.transitionIn = { kind: "none", durationUs: 0 };
+  delete left.cutOut;
+  delete right.cutIn;
   right.id = rightId;
   // All camera keys stay in both halves, because the movement at the cut comes from the keys on both sides of it
   const later = <T extends { offsetUs: number }>(k: T): T => ({ ...k, offsetUs: k.offsetUs - cutUs });
@@ -1113,6 +1115,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const copy = JSON.parse(JSON.stringify(orig)) as VideoSegment;
       dupId = `seg-dup-${Date.now()}`;
       copy.id = dupId;
+      delete copy.cutIn;
+      delete copy.cutOut;
       copy.targetRange.startUs = orig.targetRange.startUs + orig.targetRange.durationUs;
       d.videoSegments.splice(idx + 1, 0, copy);
       return normalizeTimeline(d, get().rippleEnabled);

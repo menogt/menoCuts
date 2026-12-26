@@ -7,6 +7,7 @@ import { computeBeatPulse } from "@/engine/audioEngine";
 import { renderKineticCaptions } from "@/engine/captions";
 import { tablesAt } from "@/engine/colorMath";
 import type { CameraShutter, FrameGrade, FrameLayer, RenderFrameInput, Warp } from "@/engine/compositor";
+import { cutMoveMirror, cutMoveMotionBlur, hasCutMoves } from "@/engine/cutMoves";
 import { renderDemoScene } from "@/engine/demoFootage";
 import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop, drawMirrored, fillWithMirror } from "@/engine/masking";
 import { activeBeatMap, followed, followedCamera, followedShare, songTimeUs } from "@/engine/musicFollow";
@@ -307,7 +308,7 @@ function hasShaderCamera(seg: VideoSegment | null, playUs: number, draft: DraftD
   if (!seg || seg.trackIndex !== 0 || !canUseShaderCamera(seg)) return false;
   // A cutout over its own background moves as one picture; over another backdrop only the character moves
   if (seg.mask && seg.mask.kind !== "none" && seg.mask.bgMode !== "original" && seg.mask.bgMode !== "dim-bg") return false;
-  if (!seg.mirrorEdges && !seg.motionBlur) return false;
+  if (!seg.mirrorEdges && !seg.motionBlur && !hasCutMoves(seg)) return false;
   const pinned = (i: { startUs: number; durationUs: number; inScene?: boolean }) =>
     !i.inScene && playUs >= i.startUs && playUs < i.startUs + i.durationUs;
   return !draft.stickers.some((s) => isBehindSubjectSticker(s, false) && pinned(s)) && !draft.captions.some((c) => c.behindSubject && pinned(c));
@@ -382,7 +383,7 @@ function* paintSegment(
   const mat = draft.materials.videos.find((m) => m.id === seg.materialId);
   const isVideo = mat?.kind === "video";
   const { sec, rate, range } = sampleSource(seg, playUs, isVideo ? mat.durationUs / US_PER_SEC : Infinity);
-  const camera = followedCamera(draft, seg, evaluateSegmentTransform(seg, playUs), playUs);
+  const camera = followedCamera(draft, seg, evaluateSegmentTransform(seg, playUs, draft.fps), playUs);
   const tr = shaderCamera ? { ...camera, scale: 1, xOffset: 0, yOffset: 0, rotationDeg: 0 } : camera;
   const place = (draw: () => void) => withTransform(ctx, { ...seg, flipH: false, flipV: false }, tr, w, h, draw);
 
@@ -425,8 +426,9 @@ function* paintSegment(
     return;
   }
 
+  const mirror = cutMoveMirror(draft, seg);
   const mirrorOut = () => {
-    if (frame && shaderCamera && seg.mirrorEdges) fillWithMirror(ctx, seg, frame.width, frame.height, w, h);
+    if (frame && shaderCamera && mirror) fillWithMirror(ctx, seg, frame.width, frame.height, w, h);
   };
   const mask = seg.mask && seg.mask.kind !== "none" ? seg.mask : null;
   if (mask && frame) {
@@ -497,7 +499,7 @@ function* paintSegment(
     if (frame) {
       const { source, width, height } = frame;
       const picture = () => drawCroppedToContext(ctx, source, width, height, w, h, seg);
-      if (seg.mirrorEdges && !shaderCamera) drawMirrored(ctx, seg, width, height, w, h, picture);
+      if (mirror && !shaderCamera) drawMirrored(ctx, seg, width, height, w, h, picture);
       else picture();
     } else if (mat?.kind !== "video" && mat?.kind !== "image") {
       const crop = seg.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
@@ -570,10 +572,10 @@ type RigUniforms = {
 /** Where a clip's own camera stands when the shutter opens and closes */
 function cameraOf(draft: DraftDocument, seg: VideoSegment, playUs: number, motionBlur: boolean): RigUniforms & { shutter: CameraShutter; luma: number } {
   const pose = (us: number) => {
-    const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us), us);
+    const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us, draft.fps), us);
     return { ...t, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number], warp: [t.stretch, t.bow, t.bowX] as Warp };
   };
-  const exposure = motionBlur ? ((seg.motionBlur ?? 0) * US_PER_SEC) / Math.max(1, draft.fps) : 0;
+  const exposure = motionBlur ? (cutMoveMotionBlur(seg, playUs, draft.fps) * US_PER_SEC) / Math.max(1, draft.fps) : 0;
   const [open, middle, close] = [pose(playUs), pose(playUs + exposure / 2), pose(playUs + exposure)];
   return {
     transform: open.at, anchor: [0.5, 0.5], vel: [0, 0, 0, 0], luma: middle.luma,
@@ -671,8 +673,8 @@ export function* composeFrame(
     shutter: to.shutter,
     fromShutter: from.shutter,
     // Clips that never heard of the switch keep their mirrored edges
-    open: Boolean(to.shutter) && plan.to?.mirrorEdges === false,
-    fromOpen: Boolean(from.shutter) && plan.from?.mirrorEdges === false,
+    open: Boolean(to.shutter) && cutMoveMirror(draft, plan.to) === false,
+    fromOpen: Boolean(from.shutter) && cutMoveMirror(draft, plan.from) === false,
     layer,
   };
 }

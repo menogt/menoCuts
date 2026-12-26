@@ -481,7 +481,8 @@ export function reviewEdit(draft: DraftDocument) {
     const loudSec = (draft.durationUs - dropUs) / US_PER_SEC;
     const late = accents.length - early.length;
     if (loudSec > 2 && late / loudSec > 3) say(6, `${(late / loudSec).toFixed(1)} accents a second after the drop`, "When everything hits, nothing does. Keep them on the strongest third of the cuts");
-    if (!late && !v1.some((s) => s.keyframes.length && s.targetRange.startUs >= dropUs - 100_000)) say(8, "The drop has no force: no hit, no camera move", "Give the drop and two or three strong beats after it a hit with add_hits, and leave the rest plain", dropUs);
+    const cutAtDrop = v1.some((s) => (s.cutIn && Math.abs(s.targetRange.startUs - dropUs) <= 100_000) || (s.cutOut && Math.abs(s.targetRange.startUs + s.targetRange.durationUs - dropUs) <= 100_000));
+    if (!late && !cutAtDrop && !v1.some((s) => s.keyframes.length && s.targetRange.startUs >= dropUs - 100_000)) say(8, "The drop has no force: no hit, no camera move", "Give the drop and two or three strong beats after it a hit with add_hits or a cut move with add_cut_moves, and leave the rest plain", dropUs);
   }
   let gaps = 0;
   cuts.forEach((c, i) => {

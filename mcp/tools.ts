@@ -12,7 +12,7 @@ import {
   blockAt, blueprintShape, describeNotes, fitBlueprint, isScanned, listBlueprints, noteSchema, noteShots, planEdit, planShape, reviewEdit, shotPage,
 } from "./director";
 import {
-  BEAT_FIXES, beatFix, builtInSounds, changeHits, clipSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
+  BEAT_FIXES, beatFix, builtInSounds, changeCutMoves, changeHits, clipSchema, cutMoveSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
   effectSchema, finish, followsMusic, footageNamed, footagePart, footageToLand, gradeSchema, HIT_LISTS, hitSchema, listOptions, onFrame, OPTION_KINDS, setClips,
   missedHits, setOverlays, setSounds, setTexts, songOf, soundSchema, stickerSchema, syncOptions, syncShape, textSchema, warnings,
 } from "./timeline";
@@ -368,6 +368,20 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
       const done = [remove && "hit moves removed", hits.length && `${hits.length - missed.length} hit(s) added`].filter(Boolean).join(", ");
       const note = "No V1 clip with a camera of its own is there (nothing on V1, a card, or a motion rig)";
       return [text({ ...(await outcome(after, done)), ...(missed.length ? { not_added: missed, why: note } : {}) })];
+    });
+
+  tool("add_cut_moves", "Put camera moves on both sides of touching V1 cuts (old shot rushes away, new shot arrives moving the same way). Use only on strong cuts (at most 40% of cuts, aim for about 1 in 3, at most 2 drop-slam per 30s). `remove` takes cut moves off first. One call is one undo step.",
+    {
+      cuts: z.array(cutMoveSchema).max(100).optional(),
+      remove: z.object({ from: second.optional(), to: second.optional() }).strict().optional().describe("Timeline seconds. {} = all of them"),
+    },
+    async ({ cuts = [], remove }) => {
+      let result: ReturnType<typeof changeCutMoves> | undefined;
+      const after = await editor.change((d) => (result = changeCutMoves(d, cuts, remove)).draft, "Agent: cut moves");
+      const done = [remove && "cut moves removed", cuts.length && `${cuts.length} cut move(s) added`].filter(Boolean).join(", ");
+      const out = await outcome(after, done);
+      const check = [...(out.check ?? []), ...(result?.warnings ?? [])];
+      return [text({ ...out, ...(check.length ? { check } : {}) })];
     });
 
   tool("set_project", "Set the project's name, shape, frame rate, overall colour and sound. Only the fields given are changed.",

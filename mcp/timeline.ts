@@ -137,7 +137,7 @@ export const clipSchema = z
           stretch: z.number().min(-0.6).max(0.6).optional().describe("Squash and stretch: 0.07 = 7 % taller and that much narrower, -0.07 = flatter and wider. V1 clips need mirror_edges or motion_blur, also for bow"),
           bow: z.number().min(-1).max(1).optional().describe("Arc through the picture: 0.15 = the sides curl up, -0.15 = they hang down"),
           bow_x: z.number().min(-1).max(1).optional().describe("The same arc on its side: 0.15 = top and bottom lean to the left"),
-          blur: z.number().min(0).max(200).optional().describe("Defocus: lens radius in px at 720p, 0 = sharp, 8 = soft, 40 = unreadable. V1 clips need mirror_edges or motion_blur"),
+          blur: z.number().min(0).max(200).optional().describe("Defocus: lens radius in px at 720p on the picture at scale 1, 0 = sharp, 8 = soft, 40 = unreadable. A clip at scale 2 looks twice as soft, so divide by the scale. V1 clips need mirror_edges or motion_blur"),
           luma: unit.optional().describe("V2: only what is brighter than this shows, 0 = everything. Going from 1 to 0 in about 0.2 s draws a character in from the light on its edges"),
         }).strict()
       )
@@ -147,6 +147,7 @@ export const clipSchema = z
     keyframe_flow: z.enum(["ease", "spline"]).optional().describe("ease settles on each key; spline moves through them without stopping"),
     mirror_edges: z.boolean().optional().describe("Fill outside the picture with its mirror image, so rotation and shake never show black corners. V1 clips"),
     motion_blur: z.number().min(0).max(1.5).optional().describe("Real blur along the keyframed camera move: the part of a frame the shutter is open. 0.5 = film look, 1 = heavy. Clips without card or motion; a V1 clip with a cutout only on its own background (original, dim-bg)"),
+    colors_first: z.boolean().optional().describe("Colours before the camera: blur keys and motion_blur mix the finished colours, as in After Effects. Use it with a strong lut or lut_keys, otherwise soft edges get dark or coloured rims. V1 clips with mirror_edges or motion_blur, not during a transition"),
     nest: z
       .object({
         x: unit, y: unit, ratio: z.number().min(0.05).max(0.95).optional(), copies: z.number().int().min(1).max(12).optional().describe("Default 6"),
@@ -475,7 +476,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
     defined({
       fitMode: input.fit, scale: input.scale, xOffset: input.x, yOffset: input.y, rotationDeg: input.rotation,
       opacity: input.opacity, flipH: input.flip_h, flipV: input.flip_v, keyframeInterpolation: input.keyframe_flow,
-      mirrorEdges: input.mirror_edges, motionBlur: input.motion_blur,
+      mirrorEdges: input.mirror_edges, motionBlur: input.motion_blur, colorsFirst: input.colors_first,
     })
   );
   if (input.crop) seg.crop = { ...seg.crop, ...input.crop };
@@ -884,7 +885,7 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
       ? s.keyframes.map(describeKey)
       : s.keyframes.length ? `${s.keyframes.length} keys` : undefined,
     keyframe_flow: s.keyframes.length ? s.keyframeInterpolation : undefined, luma_soft: s.lumaSoft,
-    mirror_edges: s.mirrorEdges || undefined, motion_blur: s.motionBlur || undefined,
+    mirror_edges: s.mirrorEdges || undefined, motion_blur: s.motionBlur || undefined, colors_first: s.colorsFirst || undefined,
     nest: s.nest && trim({ x: s.nest.x, y: s.nest.y, ...(s.nest.depths ? { depths: s.nest.depths } : { ratio: s.nest.ratio, copies: s.nest.copies }), turn: s.nest.turnDeg }),
     transition: s.transitionIn.kind === "none" ? undefined
       : trim({ kind: s.transitionIn.kind, duration: sec(s.transitionIn.durationUs), center_x: p?.centerX, center_y: p?.centerY, angle: p?.angleDeg, feather: p?.feather, prism: p?.prism }),

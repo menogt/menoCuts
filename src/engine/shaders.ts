@@ -103,14 +103,15 @@ void main() {
     vec4 sum = vec4(0.0);
     if (u_defocus > 0.6) {
       // Points of a lens disc spread along the move
-      taps = max(taps, 44);
+      taps = max(taps, 72);
       jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-      // Every sample stands for its share of the blurred area, so no dots show
-      float lod = max(0.0, 0.5 * log2((3.14159 * u_defocus + 2.0 * way) * u_defocus / float(taps)));
+      // Every sample stands for a little more than its share of the blurred area, so no dots show
+      float lod = max(0.0, 0.75 + 0.5 * log2((3.14159 * u_defocus + 2.0 * way) * u_defocus / float(taps)));
       for (int i = 0; i < taps; i++) {
         float f = (float(i) + jitter) / float(taps);
-        float turn = float(i) * 2.39996 + jitter * 6.28318;
-        vec2 disc = vec2(cos(turn), sin(turn)) * sqrt(fract(float(i) * 0.618034 + jitter)) * u_defocus / u_frame;
+        // Two steps that never line up, so the points fill the disc instead of one spiral arm
+        float turn = 6.28318 * fract(0.5 + float(i) * 0.7548777);
+        vec2 disc = vec2(cos(turn), sin(turn)) * sqrt(fract(0.5 + float(i) * 0.5698403)) * u_defocus / u_frame;
         sum += pick(mix(a, b, f) + disc, lod, px);
       }
     } else {

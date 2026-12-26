@@ -744,6 +744,7 @@ export function InspectorPanel() {
                 <>
                   <SliderRow id="clip-mblur" recordUndo label="Camera motion blur" value={selectedVideo.motionBlur ?? 0} min={0} max={1.5} display={`${Math.round((selectedVideo.motionBlur ?? 0) * 100)}%`} onChange={(motionBlur) => updateSegment(selectedVideo.id, { motionBlur })} />
                   <button type="button" aria-pressed={!!selectedVideo.mirrorEdges} onClick={() => updateSegment(selectedVideo.id, { mirrorEdges: !selectedVideo.mirrorEdges })} className={`w-full py-1.5 rounded border text-[11px] ${selectedVideo.mirrorEdges ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>Mirror edges</button>
+                  <button type="button" aria-pressed={!!selectedVideo.colorsFirst} title="Blur and streaks mix the finished colours. Best with a strong look" onClick={() => updateSegment(selectedVideo.id, { colorsFirst: !selectedVideo.colorsFirst })} className={`w-full py-1.5 rounded border text-[11px] ${selectedVideo.colorsFirst ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>Colours before blur</button>
                 </>
               )}
             </div>

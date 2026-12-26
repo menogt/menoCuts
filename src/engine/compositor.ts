@@ -171,6 +171,8 @@ export interface RenderFrameInput {
   shutter?: CameraShutter;
   fromShutter?: CameraShutter;
   transitionParams?: TransitionParams;
+  /** Grade the picture before its camera, so defocus and motion blur mix finished colours. Not during a transition */
+  colorsFirst?: boolean;
   /** Black outside the picture instead of its mirror image */
   open?: boolean;
   fromOpen?: boolean;
@@ -364,6 +366,8 @@ export class PingPongCompositor {
   private texLayer!: WebGLTexture;
   private fbos!: [WebGLFramebuffer, WebGLFramebuffer];
   private fboTex!: [WebGLTexture, WebGLTexture];
+  /** The graded picture before its camera, only made when a clip asks for it */
+  private early: { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number } | null = null;
   private fboWidth = 0;
   private fboHeight = 0;
 
@@ -411,6 +415,7 @@ export class PingPongCompositor {
     this.fboTex = [create2DTexture(gl, gl.CLAMP_TO_EDGE), create2DTexture(gl, gl.CLAMP_TO_EDGE)];
     this.fboWidth = 0;
     this.fboHeight = 0;
+    this.early = null;
 
     for (const lut of this.luts.values()) this.uploadLut(lut);
     this.ensureSize(this.canvas.width || 1280, this.canvas.height || 720);
@@ -710,6 +715,16 @@ export class PingPongCompositor {
       gl.disable(gl.BLEND);
     };
 
+    // Colours first: the camera, its blur and its streaks then work on the finished picture
+    const early = Boolean(input.colorsFirst && grade && input.shutter && !hasFrom);
+    if (early && grade) {
+      const target = this.earlyTarget(w, h);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+      this.drawGrade(grade, input, input.colorGrade, false, this.texTo);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, target.tex);
+    }
+
     // PASS 0: Transition/Source blit -> FBO 0 (flips Y once so all subsequent passes are right-side-up)
     // Until the grade program is linked, show the clip ungraded straight on screen
     gl.bindFramebuffer(gl.FRAMEBUFFER, grade ? this.fbos[0] : null);
@@ -790,7 +805,11 @@ export class PingPongCompositor {
     // PASS 1: Unified Color Grade + 3D LUT + Wheels + 8-Band HSL + Grain + ChromaKey
     const graded = over.length === 0 ? null : this.fbos[1 - at];
     gl.bindFramebuffer(gl.FRAMEBUFFER, graded);
-    this.drawGrade(grade, input, input.colorGrade, false, this.fboTex[at]);
+    if (early) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fbos[at]);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, graded);
+    } else this.drawGrade(grade, input, input.colorGrade, false, this.fboTex[at]);
 
     if (input.layer) {
       // PASS 1b: the V2 clip through its own camera, then graded on top of V1
@@ -817,6 +836,25 @@ export class PingPongCompositor {
     // never let an export keep a frame drawn on a dead context
     if (wait && gl.isContextLost()) throw new Error("WebGL context lost while rendering this frame.");
     return complete;
+  }
+
+  private earlyTarget(w: number, h: number): { tex: WebGLTexture; fbo: WebGLFramebuffer } {
+    const gl = this.gl;
+    if (!this.early) {
+      const fbo = gl.createFramebuffer();
+      if (!fbo) throw new Error("Failed to allocate the early grade buffer.");
+      this.early = { tex: create2DTexture(gl, gl.MIRRORED_REPEAT), fbo, w: 0, h: 0 };
+    }
+    const early = this.early;
+    if (early.w !== w || early.h !== h) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, early.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, early.fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, early.tex, 0);
+      Object.assign(early, { w, h });
+    }
+    return early;
   }
 
   /** Grade the picture in `from` into the bound target; a layer keeps its see-through parts */
@@ -914,6 +952,10 @@ export class PingPongCompositor {
     gl.deleteTexture(this.texLayer);
     this.fboTex.forEach((t) => gl.deleteTexture(t));
     this.fbos.forEach((f) => gl.deleteFramebuffer(f));
+    if (this.early) {
+      gl.deleteTexture(this.early.tex);
+      gl.deleteFramebuffer(this.early.fbo);
+    }
     this.lutTextures.forEach((t) => gl.deleteTexture(t));
     if (this.vao) gl.deleteVertexArray(this.vao);
   }

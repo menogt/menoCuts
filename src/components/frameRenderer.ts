@@ -652,6 +652,7 @@ export function* composeFrame(
     timeSec: playUs / US_PER_SEC,
     beatPulse: songUs === null ? 0 : computeBeatPulse(songUs, activeBeatMap(draft)),
     colorGrade,
+    colorsFirst: Boolean(plan.main?.colorsFirst && to.shutter && !plan.from),
     colorWheels: draft.colorWheels,
     hsl: draft.hsl,
     chromaKey: draft.chromaKey,

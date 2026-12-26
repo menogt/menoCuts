@@ -739,6 +739,8 @@ export interface VideoSegment {
   mirrorEdges?: boolean;
   /** Blur along the clip's own camera move, as the part of a frame the shutter stays open (0..1.5) */
   motionBlur?: number;
+  /** V1: the colours come before the camera, so blur and streaks mix finished colours. Without it the table works on the blurred picture */
+  colorsFirst?: boolean;
   /** V2: the cutout repeats inside itself around a fixed point, so a zoom never ends */
   nest?: ClipNest;
   /** Show the clip only inside these four corners (x,y pairs from the top left, 0..1), for split screens */

@@ -125,10 +125,10 @@ async function main() {
     await call("delete_items", { ids: ["ask", "tap"] });
 
     const id = edit.data.ids[1];
-    const swing = { id, mirror_edges: true, motion_blur: 0.8, keyframe_flow: "spline", keyframes: [{ at: 0.25, scale: 2, rotation: 25, bend: -0.4 }, { at: 0.35, scale: 1.2, rotation: 8, bend: -0.1 }, { at: 0.45, scale: 1, rotation: 0 }] };
+    const swing = { id, mirror_edges: true, motion_blur: 0.8, colors_first: true, keyframe_flow: "spline", keyframes: [{ at: 0.25, scale: 2, rotation: 25, bend: -0.4 }, { at: 0.35, scale: 1.2, rotation: 8, bend: -0.1 }, { at: 0.45, scale: 1, rotation: 0 }] };
     check("a swinging camera with mirrored edges is kept", !(await call("set_clips", { clips: [swing] })).error);
     const swung = (await call("get_project", { ids: [id] })).data.clips.find((c: { id: string }) => c.id === id);
-    check("camera settings read back", swung?.mirror_edges === true && swung?.motion_blur === 0.8 && swung?.keyframes?.[0]?.bend === -0.4, swung);
+    check("camera settings read back", swung?.mirror_edges === true && swung?.motion_blur === 0.8 && swung?.colors_first === true && swung?.keyframes?.[0]?.bend === -0.4, swung);
     const swinging = await call("view_timeline", { times: [1.67, 1.7], reference: raw, reference_offset: 5.1 }, "swing");
     const resting = await call("view_timeline", { times: [2.2, 2.3], reference: raw, reference_offset: 5.1 }, "swing-rest");
     check("the camera swings, then comes to rest", swinging.data.average_difference > resting.data.average_difference + 3, [swinging.data, resting.data]);
@@ -139,7 +139,7 @@ async function main() {
     await call("set_clips", { clips: [{ ...atRest, keyframes: [{ at: 0, scale: 1.1, stretch: 0.3, bow: 0.4 }] }] });
     const elastic = (await call("view_timeline", { times: [1.9], reference: raw, reference_offset: 5.1 }, "elastic")).data.average_difference;
     check("stretch and bow change the picture", elastic > asShot + 1, [asShot, elastic]);
-    await call("set_clips", { clips: [{ id, mirror_edges: false, motion_blur: 0, keyframe_flow: "ease", keyframes: [{ at: 0, scale: 1.4, x: 0.1 }, { at: 1.2, scale: 1 }] }] });
+    await call("set_clips", { clips: [{ id, mirror_edges: false, motion_blur: 0, colors_first: false, keyframe_flow: "ease", keyframes: [{ at: 0, scale: 1.4, x: 0.1 }, { at: 1.2, scale: 1 }] }] });
     const overlap = await call("set_clips", { clips: [{ id, start: 1.0 }] });
     check("rejects overlapping clips", overlap.error && /overlap/.test(overlap.raw), overlap.raw);
     const long = await call("set_clips", { clips: [{ media: footage.name, start: 4, duration: 5, source_start: 14 }] });

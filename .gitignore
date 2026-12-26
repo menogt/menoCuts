@@ -25,6 +25,13 @@
 .env
 .env*.local
 
+# Other
+/learning sources/
+/Security insights/
+/ad sample references/
+/handoffs/
+
+
 # TypeScript incremental info
 *.tsbuildinfo
 next-env.d.ts

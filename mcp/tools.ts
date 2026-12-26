@@ -3,6 +3,7 @@
  * the one that reaches a browser tab over the internet (src/components/remoteAgent.ts) share them.
  */
 import { z } from "zod";
+import { analyzeCuts, cutSheetCells, pickCutsToShow } from "../src/engine/cutCheck";
 import { activeBeatMap } from "../src/engine/musicFollow";
 import { planSync, type SyncPlan } from "../src/engine/musicSync";
 import type { DraftDocument, SfxKind } from "../src/engine/types";
@@ -271,6 +272,39 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
       const { answer, cells } = reviewEdit(draft.audioSegments.length ? await withMusic() : draft);
       const { image } = await editor.sheet(cells.map((c) => ({ label: c.label, timeSec: onFrame(c.at) / 1e6 })), Math.min(6, cells.length));
       return [{ type: "image", data: image, mimeType: "image/jpeg" }, text(answer)];
+    }, { readOnly: true });
+
+  tool("check_cuts", "Measure cut timing, camera speed before and after each cut, direction continuity, and whole-edit jitter, with a labelled contact sheet (4 frames before and 4 after each cut). Default shows the 6 cuts most likely to be weak; pass times for up to 8 specific cuts.",
+    {
+      times: z.array(second).min(1).max(8).optional().describe("Timeline seconds of specific V1 cuts to inspect (at most 8). Omit for the 6 weakest cuts"),
+    },
+    async ({ times }) => {
+      const cur = await editor.draft();
+      const draft = cur.audioSegments.length ? await withMusic() : cur;
+      const report = analyzeCuts(draft);
+      if (!report.total_cuts) throw new EditError("There is no touching V1 cut to check yet");
+      let chosen: ReturnType<typeof pickCutsToShow>;
+      try {
+        chosen = pickCutsToShow(report, times);
+      } catch (err) {
+        throw new EditError(err instanceof Error ? err.message : String(err));
+      }
+      const cells = cutSheetCells(draft, chosen);
+      const { image } = await editor.sheet(cells, 8);
+      const clean = (c: (typeof report.cuts)[number]) => {
+        const { atUs: _, weakness: __, ...rest } = c;
+        return rest;
+      };
+      return [
+        { type: "image", data: image, mimeType: "image/jpeg" },
+        text({
+          total_cuts: report.total_cuts,
+          jitter_per_sec: report.jitter_per_sec,
+          findings: report.findings.map((f) => f.message),
+          shown_cuts: chosen.map(clean),
+          cuts: report.cuts.map(clean),
+        }),
+      ];
     }, { readOnly: true });
 
   tool("view_timeline", "Look at finished frames of the edit as a labelled contact sheet, exactly as they will be exported. " + (referenceFrames ? "With a reference video, each frame is shown beside the reference with a difference score (0 = same). " : "") + "Takes 10 seconds or more for a full sheet; ask for fewer frames to go faster.",

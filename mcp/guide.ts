@@ -26,6 +26,7 @@ Choosing and joining shots (rules of thumb, the song and the person come first):
 - Feeling before rhythm. Every clip adds a feeling or a step of the story, or it goes. A face, eyes or hands that show something beat a pretty view. After a strong moment stay on the reaction a beat longer.
 - Length follows the song: quiet start 3 to 8 s a shot, verse 2 to 4 s, build-up from 2 s down to 0.5 s, then hold one shot or one or two black frames right before the drop, drop 0.2 to 0.8 s, ending 3 to 6 s. Do not cut on every beat.
 - 7 or 8 of 10 cuts are plain hard cuts. Use two or three kinds of transition in the whole edit, never the same one twice in a row, and keep the really big accents to two or three in 30 seconds.
+- Cut moves (add_cut_moves): save them for strong cuts only (about 1 cut in 3), pick a direction that follows the movement in the shots, and leave most cuts plain.
 - Put cuts and flashes 1 to 3 frames before the beat, never after it. A flash comes in over 2 or 3 frames and leaves over 5 to 8.
 - Movement carries over a cut: join shots that move the same way. If they move against each other, take a hard cut or a flash. No whip into a face that stands still.
 - Keep what people look at in the same place across a cut, above all in shots under 0.5 s: the eye needs about a quarter of a second to find a new spot.

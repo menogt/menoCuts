@@ -97,6 +97,11 @@ export const noteSchema = z
     about: z.string().max(160).optional().describe("What happens"),
     moves: names(MOVES).optional().describe("Where the main movement on screen goes. in / out = towards us / away"),
     strength: z.number().int().min(1).max(5).optional().describe("1 = filler, 3 = useful, 5 = the few pictures people would remember. At most one in ten is a 5"),
+    focus: z
+      .object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })
+      .strict()
+      .optional()
+      .describe("Place of the face or main subject in the footage, x and y from 0 to 1 from top left"),
   })
   .strict();
 
@@ -118,7 +123,7 @@ export function describeNotes(draft: DraftDocument) {
   const shots = allShots(draft);
   const rows = shots.flatMap((s) => {
     const n = noteOf(draft, s);
-    return n ? [{ strength: n.strength ?? 0, line: `${s.id} (${((s.endUs - s.startUs) / US_PER_SEC).toFixed(1)} s) ${[n.strength && `strength ${n.strength}`, n.size, n.who, n.feeling, n.about, n.moves && `moves ${n.moves}`].filter(Boolean).join(", ")}` }] : [];
+    return n ? [{ strength: n.strength ?? 0, line: `${s.id} (${((s.endUs - s.startUs) / US_PER_SEC).toFixed(1)} s) ${[n.strength && `strength ${n.strength}`, n.size, n.who, n.feeling, n.about, n.moves && `moves ${n.moves}`, n.focus && `focus (${n.focus.x.toFixed(2)}, ${n.focus.y.toFixed(2)})`].filter(Boolean).join(", ")}` }] : [];
   });
   return rows.sort((a, b) => b.strength - a.strength).map((r) => r.line);
 }
@@ -481,7 +486,8 @@ export function reviewEdit(draft: DraftDocument) {
     const loudSec = (draft.durationUs - dropUs) / US_PER_SEC;
     const late = accents.length - early.length;
     if (loudSec > 2 && late / loudSec > 3) say(6, `${(late / loudSec).toFixed(1)} accents a second after the drop`, "When everything hits, nothing does. Keep them on the strongest third of the cuts");
-    if (!late && !v1.some((s) => s.keyframes.length && s.targetRange.startUs >= dropUs - 100_000)) say(8, "The drop has no force: no hit, no camera move", "Give the drop and two or three strong beats after it a hit with add_hits, and leave the rest plain", dropUs);
+    const cutAtDrop = v1.some((s) => (s.cutIn && Math.abs(s.targetRange.startUs - dropUs) <= 100_000) || (s.cutOut && Math.abs(s.targetRange.startUs + s.targetRange.durationUs - dropUs) <= 100_000));
+    if (!late && !cutAtDrop && !v1.some((s) => s.keyframes.length && s.targetRange.startUs >= dropUs - 100_000)) say(8, "The drop has no force: no hit, no camera move", "Give the drop and two or three strong beats after it a hit with add_hits or a cut move with add_cut_moves, and leave the rest plain", dropUs);
   }
   let gaps = 0;
   cuts.forEach((c, i) => {

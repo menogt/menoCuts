@@ -710,6 +710,19 @@ export interface ClipNest {
   turnDeg?: number;
 }
 
+export type CutMoveKind = "slide" | "zoom-through" | "spin" | "drop-slam" | "soft-focus";
+export type CutMoveDirection = "left" | "right" | "up" | "down" | "in" | "out";
+
+/** Camera move tied to a clip's start or end cut, evaluated live on top of keyframes */
+export interface CutMove {
+  kind: CutMoveKind;
+  /** 0..1 */
+  strength: number;
+  direction?: CutMoveDirection;
+  /** Point in the footage (0..1 from top left) to keep still during zooms and spins */
+  focus?: { x: number; y: number };
+}
+
 export interface VideoSegment {
   id: string;
   materialId: string;
@@ -727,6 +740,10 @@ export interface VideoSegment {
   animOut: ClipAnimOutKind;
   animOutUs: number;
   keyframes: TransformKeyframe[];
+  /** Move this clip makes in its first frames */
+  cutIn?: CutMove;
+  /** Move this clip makes in its last frames */
+  cutOut?: CutMove;
   /** Four-corner warp onto a framed card over a night sky (the sky only under the main track) */
   cornerPin?: CornerPin;
   /** Plays on a floating phone, window or card */
@@ -932,6 +949,8 @@ export interface ShotNote {
   moves?: "left" | "right" | "in" | "out" | "still";
   /** 1 = filler, 5 = the pictures people remember */
   strength?: number;
+  /** Place of the face or main subject in the footage, 0..1 from top left */
+  focus?: { x: number; y: number };
 }
 
 /** The idea behind an edit, kept with it so that a later look can be measured against it */

@@ -20,6 +20,7 @@ import { STICKER_CATALOG } from "../src/engine/overlays";
 import { AD_RECIPE } from "./adRecipe";
 import { TECHNIQUES } from "./guide";
 import { endUs } from "../src/engine/aiDirectorGrid";
+import { applyCutMoves, CUT_MOVE_DIRECTIONS, CUT_MOVE_KINDS, type CutMoveResult } from "../src/engine/cutMoves";
 import { addHits, canHit, hasHitMoves, HIT_ID, onFrameUs, removeHits } from "../src/engine/hitMoves";
 import { landOn, momentsOf, shotAround } from "../src/engine/landing";
 import { activeBeatMap, FOLLOW_VALUES, MUSIC_PARTS } from "../src/engine/musicFollow";
@@ -889,6 +890,8 @@ function describeClip(draft: DraftDocument, s: VideoSegment, full: boolean) {
     nest: s.nest && trim({ x: s.nest.x, y: s.nest.y, ...(s.nest.depths ? { depths: s.nest.depths } : { ratio: s.nest.ratio, copies: s.nest.copies }), turn: s.nest.turnDeg }),
     transition: s.transitionIn.kind === "none" ? undefined
       : trim({ kind: s.transitionIn.kind, duration: sec(s.transitionIn.durationUs), center_x: p?.centerX, center_y: p?.centerY, angle: p?.angleDeg, feather: p?.feather, prism: p?.prism }),
+    cut_in: s.cutIn && trim({ kind: s.cutIn.kind, direction: s.cutIn.direction, strength: round(s.cutIn.strength), focus: s.cutIn.focus && [round(s.cutIn.focus.x), round(s.cutIn.focus.y)] }),
+    cut_out: s.cutOut && trim({ kind: s.cutOut.kind, direction: s.cutOut.direction, strength: round(s.cutOut.strength), focus: s.cutOut.focus && [round(s.cutOut.focus.x), round(s.cutOut.focus.y)] }),
     motion: s.motionRig && trim({
       in: s.motionRig.inPreset, out: s.motionRig.outPreset, in_duration: s.motionRig.inDurSec, out_duration: s.motionRig.outDurSec,
       anchor_x: s.motionRig.anchorX, anchor_y: s.motionRig.anchorY, drift: s.motionRig.secondaryScale, shake: s.motionRig.circularShake,
@@ -1111,6 +1114,31 @@ const hitOf = (h: HitInput) => ({ atUs: onFrame(h.at), kind: h.kind, strength: h
 
 /** Hits that would change nothing, because no camera is there */
 export const missedHits = (draft: DraftDocument, hits: HitInput[]) => hits.filter((h) => !canHit(draft, hitOf(h))).map(({ at, kind }) => ({ at, kind }));
+
+export const cutMoveSchema = z
+  .object({
+    at: time.describe("Timeline second of the V1 cut (matched to the nearest touching cut within 2 frames)"),
+    kind: names(CUT_MOVE_KINDS).describe("slide, zoom-through, spin, drop-slam, or soft-focus"),
+    direction: names(CUT_MOVE_DIRECTIONS).optional().describe("slide: left/right/up/down; zoom-through: in/out; spin: left/right; omit for drop-slam and soft-focus"),
+    strength: unit.optional().describe("0..1, default 0.6"),
+  })
+  .strict();
+export type CutMoveInput = z.infer<typeof cutMoveSchema>;
+
+export function changeCutMoves(draft: DraftDocument, cuts: CutMoveInput[], remove?: { from?: number; to?: number }): CutMoveResult {
+  if (!cuts.length && !remove) throw new EditError("Give cuts, remove or both");
+  const range = remove ? span(remove.from, remove.to) : undefined;
+  try {
+    const res = applyCutMoves(
+      draft,
+      cuts.map((c) => ({ atSec: c.at, kind: c.kind, direction: c.direction, strength: c.strength })),
+      range && { fromUs: onFrame(range.from), toUs: range.to === Infinity ? Infinity : onFrame(range.to) }
+    );
+    return { ...res, draft: finish(res.draft) };
+  } catch (err) {
+    throw new EditError(err instanceof Error ? err.message : String(err));
+  }
+}
 
 const LIGHT_FX = {
   "wall-star:<deg>": "hollow star painted on the wall under it, keeping the wall's texture and shadows. Use layer behind-subject and a path that follows the wall; scale 1 = 100 px radius at 720p",

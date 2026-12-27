@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ensureFootage } from "@/components/musicActions";
 import { playbackClock } from "@/components/playbackClock";
 import { nearestUs, timelineBeatsUs } from "@/components/timelineBeats";
+import { hasCutMoves } from "@/engine/cutMoves";
 import { hasHitMoves, HIT_ID, removeHits } from "@/engine/hitMoves";
 import { landOn, momentsOf, shotAround } from "@/engine/landing";
 import { evaluateSpeedCurve } from "@/engine/speedCurves";
@@ -52,6 +53,35 @@ export function HitMovesNote({ seg, draft }: { seg: VideoSegment; draft: DraftDo
         className="px-2 py-1 rounded border border-hairline text-[11px] text-ink hover:border-red-brand"
       >
         Remove hit moves
+      </button>
+    </div>
+  );
+}
+
+export function CutMovesNote({ seg }: { seg: VideoSegment }) {
+  if (seg.trackIndex !== 0 || !hasCutMoves(seg)) return null;
+  return (
+    <div className="flex items-center justify-between gap-2 p-2.5 rounded bg-field border border-hairline text-xs">
+      <span className="text-muted">This clip has cut moves</span>
+      <button
+        type="button"
+        onClick={() => {
+          const store = useEditorStore.getState();
+          store.commitDraftMutation((d) => ({
+            ...d,
+            videoSegments: d.videoSegments.map((s) => {
+              if (s.id !== seg.id) return s;
+              const next = { ...s };
+              delete next.cutIn;
+              delete next.cutOut;
+              return next;
+            }),
+          }));
+          store.setStatusNotice("Removed the cut moves.");
+        }}
+        className="px-2 py-1 rounded border border-hairline text-[11px] text-ink hover:border-red-brand"
+      >
+        Remove cut moves
       </button>
     </div>
   );

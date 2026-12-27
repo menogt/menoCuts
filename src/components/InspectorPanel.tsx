@@ -21,7 +21,7 @@ import { BeatDipControls, BeatDipPanel } from "./inspector/BeatDipControls";
 import { SliderRow, undoable } from "./inspector/controls";
 import { ScreenControls } from "./inspector/AdControls";
 import { FollowControls, followPatch } from "./inspector/FollowControls";
-import { HitMovesNote, LandOnBeat } from "./inspector/MusicMoves";
+import { CutMovesNote, HitMovesNote, LandOnBeat } from "./inspector/MusicMoves";
 import { BehindTextField, defaultPathMask, PathMaskControls } from "./inspector/RotoControls";
 import { SpeedGraphEditor } from "./inspector/SpeedGraphEditor";
 import { StickerControls } from "./inspector/StickerControls";
@@ -738,6 +738,7 @@ export function InspectorPanel() {
               </div>
             )}
             <HitMovesNote seg={selectedVideo} draft={draft} />
+            <CutMovesNote seg={selectedVideo} />
 
             <div className="grid grid-cols-3 gap-1.5">
               <button type="button" aria-pressed={selectedVideo.flipH} onClick={() => updateSegment(selectedVideo.id, { flipH: !selectedVideo.flipH })} className={`py-1.5 rounded border text-[11px] ${selectedVideo.flipH ? "border-red-brand bg-elevated text-ink" : "border-hairline bg-field text-muted hover:text-ink"}`}>Flip H</button>

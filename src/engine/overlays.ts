@@ -1,6 +1,7 @@
 import { drawUiCard } from "./uiCards";
 import { drawLightFx, stickerPose } from "./lightFx";
 import { getDisplayFontFamily } from "./captions";
+import { evaluateCutMoves, type FrameGeometry } from "./cutMoves";
 import { spline } from "./spline";
 import {
   formatTimecode,
@@ -105,10 +106,13 @@ export function keyedAt(seg: VideoSegment, localUs: number): EvaluatedTransform 
  * Evaluate transform for a clip at playheadUs by combining:
  * 1) Keyframe interpolation (if keyframes exist) OR static clip properties
  * 2) Clip In / Out animation offsets
+ * 3) Live cut moves (cutIn / cutOut), never baked into keyframes
  */
 export function evaluateSegmentTransform(
   seg: VideoSegment,
-  playheadUs: number
+  playheadUs: number,
+  fps = 30,
+  frame?: FrameGeometry
 ): EvaluatedTransform {
   const localUs = Math.max(0, playheadUs - seg.targetRange.startUs);
   const durUs = Math.max(1, seg.targetRange.durationUs);
@@ -166,6 +170,13 @@ export function evaluateSegmentTransform(
     }
   }
 
+  // 4. Cut moves (evaluated live, never inside keyedAt)
+  const cut = evaluateCutMoves(seg, playheadUs, fps, { scale, rotationDeg }, frame);
+  scale *= cut.scaleMul;
+  xOffset += cut.xOffset;
+  yOffset += cut.yOffset;
+  rotationDeg += cut.rotationDeg;
+
   return {
     ...keyed,
     scale: Math.max(0.05, scale),
@@ -173,7 +184,8 @@ export function evaluateSegmentTransform(
     yOffset,
     rotationDeg,
     opacity: Math.max(0, Math.min(1, opacity)),
-    blur: Math.max(0, keyed.blur),
+    bend: keyed.bend + cut.bend,
+    blur: Math.max(0, keyed.blur + cut.blur),
     luma: Math.max(0, Math.min(1, keyed.luma)),
   };
 }

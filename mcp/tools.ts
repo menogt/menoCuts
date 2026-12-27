@@ -3,6 +3,7 @@
  * the one that reaches a browser tab over the internet (src/components/remoteAgent.ts) share them.
  */
 import { z } from "zod";
+import { analyzeCuts, cutSheetCells, pickCutsToShow } from "../src/engine/cutCheck";
 import { activeBeatMap } from "../src/engine/musicFollow";
 import { planSync, type SyncPlan } from "../src/engine/musicSync";
 import type { DraftDocument, SfxKind } from "../src/engine/types";
@@ -12,7 +13,7 @@ import {
   blockAt, blueprintShape, describeNotes, fitBlueprint, isScanned, listBlueprints, noteSchema, noteShots, planEdit, planShape, reviewEdit, shotPage,
 } from "./director";
 import {
-  BEAT_FIXES, beatFix, builtInSounds, changeHits, clipSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
+  BEAT_FIXES, beatFix, builtInSounds, changeCutMoves, changeHits, clipSchema, cutMoveSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
   effectSchema, finish, followsMusic, footageNamed, footagePart, footageToLand, gradeSchema, HIT_LISTS, hitSchema, listOptions, onFrame, OPTION_KINDS, setClips,
   missedHits, setOverlays, setSounds, setTexts, songOf, soundSchema, stickerSchema, syncOptions, syncShape, textSchema, warnings,
 } from "./timeline";
@@ -273,6 +274,39 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
       return [{ type: "image", data: image, mimeType: "image/jpeg" }, text(answer)];
     }, { readOnly: true });
 
+  tool("check_cuts", "Measure cut timing, camera speed before and after each cut, direction continuity, and whole-edit jitter, with a labelled contact sheet (4 frames before and 4 after each cut). Default shows the 6 cuts most likely to be weak; pass times for up to 8 specific cuts.",
+    {
+      times: z.array(second).min(1).max(8).optional().describe("Timeline seconds of specific V1 cuts to inspect (at most 8). Omit for the 6 weakest cuts"),
+    },
+    async ({ times }) => {
+      const cur = await editor.draft();
+      const draft = cur.audioSegments.length ? await withMusic() : cur;
+      const report = analyzeCuts(draft);
+      if (!report.total_cuts) throw new EditError("There is no touching V1 cut to check yet");
+      let chosen: ReturnType<typeof pickCutsToShow>;
+      try {
+        chosen = pickCutsToShow(report, times);
+      } catch (err) {
+        throw new EditError(err instanceof Error ? err.message : String(err));
+      }
+      const cells = cutSheetCells(draft, chosen);
+      const { image } = await editor.sheet(cells, 8);
+      const clean = (c: (typeof report.cuts)[number]) => {
+        const { atUs: _, weakness: __, ...rest } = c;
+        return rest;
+      };
+      return [
+        { type: "image", data: image, mimeType: "image/jpeg" },
+        text({
+          total_cuts: report.total_cuts,
+          jitter_per_sec: report.jitter_per_sec,
+          findings: report.findings.map((f) => f.message),
+          shown_cuts: chosen.map(clean),
+          cuts: report.cuts.map(clean),
+        }),
+      ];
+    }, { readOnly: true });
+
   tool("view_timeline", "Look at finished frames of the edit as a labelled contact sheet, exactly as they will be exported. " + (referenceFrames ? "With a reference video, each frame is shown beside the reference with a difference score (0 = same). " : "") + "Takes 10 seconds or more for a full sheet; ask for fewer frames to go faster.",
     {
       ...timesShape,
@@ -368,6 +402,20 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
       const done = [remove && "hit moves removed", hits.length && `${hits.length - missed.length} hit(s) added`].filter(Boolean).join(", ");
       const note = "No V1 clip with a camera of its own is there (nothing on V1, a card, or a motion rig)";
       return [text({ ...(await outcome(after, done)), ...(missed.length ? { not_added: missed, why: note } : {}) })];
+    });
+
+  tool("add_cut_moves", "Put camera moves on both sides of touching V1 cuts (old shot rushes away, new shot arrives moving the same way). Use only on strong cuts (at most 40% of cuts, aim for about 1 in 3, at most 2 drop-slam per 30s). `remove` takes cut moves off first. One call is one undo step.",
+    {
+      cuts: z.array(cutMoveSchema).max(100).optional(),
+      remove: z.object({ from: second.optional(), to: second.optional() }).strict().optional().describe("Timeline seconds. {} = all of them"),
+    },
+    async ({ cuts = [], remove }) => {
+      let result: ReturnType<typeof changeCutMoves> | undefined;
+      const after = await editor.change((d) => (result = changeCutMoves(d, cuts, remove)).draft, "Agent: cut moves");
+      const done = [remove && "cut moves removed", cuts.length && `${cuts.length} cut move(s) added`].filter(Boolean).join(", ");
+      const out = await outcome(after, done);
+      const check = [...(out.check ?? []), ...(result?.warnings ?? [])];
+      return [text({ ...out, ...(check.length ? { check } : {}) })];
     });
 
   tool("set_project", "Set the project's name, shape, frame rate, overall colour and sound. Only the fields given are changed.",

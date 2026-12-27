@@ -62,7 +62,8 @@ type Win = Window & { __menoCutsStore: Store; __menoCutsStepFrame: (us: number) 
 
 const ready = async (page: Page) => {
   await page.waitForFunction(() => "__menoCutsStore" in window && "__menoCutsStepFrame" in window);
-  // The overlay shows while a project is opening
+  // First the storage is looked at behind an empty page, then an overlay shows while a project is opening
+  await page.locator('div[aria-hidden="true"].fixed.inset-0.bg-void').waitFor({ state: "detached" });
   await page.waitForTimeout(150);
   await page.getByText(/^Opening /).waitFor({ state: "hidden" });
 };

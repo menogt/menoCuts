@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { applyEditOps, compileLocalOps, EFFECT_CATALOG, validateOps } from "@/engine/aiDirector";
+import { exportSize } from "@/engine/aspect";
 import { buildDirectorContext } from "@/engine/aiDirectorContext";
 import { runDirector } from "@/engine/aiDirectorProviders";
 import {
@@ -134,6 +135,8 @@ check("every effect has its own shader", numbered.ok && !bodiless.length && new 
 // ---- LUTs ----
 const luts = createBuiltInLuts();
 const lutCheck = same(BUILT_IN_LUT_IDS, luts.map((l) => l.id));
+const sizes = (["9:16", "1:1", "16:9"] as const).flatMap((a) => (["720p", "1080p"] as const).map((r) => Object.values(exportSize(a, r)).join("x"))).join(" ");
+check("export sizes go by the short side", sizes === "720x1280 1080x1920 720x720 1080x1080 1280x720 1920x1080", sizes);
 check("BUILT_IN_LUT_IDS matches createBuiltInLuts()", lutCheck.ok, lutCheck.detail);
 const fading = [["hit", 0], ["hit", 100], ["calm", 300], ["calm", 500], ["end", 500]].map(([lutId, ms]) => ({ lutId: String(lutId), offsetUs: Number(ms) * 1000 }));
 const faded = [-50, 50, 200, 300, 400, 500, 900].map((ms) => Object.values(tablesAt(fading, ms * 1000)).join(" ")).join(", ");

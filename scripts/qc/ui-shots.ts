@@ -64,7 +64,7 @@ async function main() {
       await shot("2-demo");
 
       // Visit Home with an open project so Continue appears on Home too
-      await page.getByRole("button", { name: "Home", exact: true }).click();
+      await page.getByRole("button", { name: "Back to Home" }).click();
       await page.waitForTimeout(600);
       await shot("0b-home-continue");
       await page.getByRole("button", { name: "Continue", exact: true }).click();

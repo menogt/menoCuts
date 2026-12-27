@@ -1,6 +1,7 @@
 "use client";
 
 import { z } from "zod";
+import { exportSize } from "@/engine/aspect";
 import { exportBrowserMp4 } from "@/engine/browserMp4Export";
 import { US_PER_SEC, type DraftDocument } from "@/engine/types";
 import { contactSheet } from "../../mcp/contactSheet";
@@ -9,7 +10,7 @@ import { createToolbox, pickTimes, text, timesShape, type EditorPort, type ToolS
 import { bridge } from "./agentBridge";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
-import { exportProblem } from "./projectStore";
+import { exportProblem, useProjects } from "./projectStore";
 import { useEditorStore } from "@/store/useEditorStore";
 
 /**
@@ -109,13 +110,13 @@ export function remoteTools(): ToolSpec[] {
       if (problem) throw new EditError(problem);
       if (mediaRuntime.isOfflineExportActive()) throw new EditError("The person is exporting a video right now. Try again when it is done");
       startJob("Export", async (state) => {
-        const height = resolution === "1080p" ? 1080 : 720;
-        const width = Math.round(draft.aspectRatio === "9:16" ? (height * 9) / 16 : draft.aspectRatio === "1:1" ? height : (height * 16) / 9);
+        const { width, height } = exportSize(draft.aspectRatio, resolution);
         const at = playbackClock.getTimeUs();
         useEditorStore.getState().setIsPlaying(false);
         mediaRuntime.pauseAllVideos();
         mediaRuntime.audioGraph.stop();
         mediaRuntime.setOfflineExportActive(true);
+        useProjects.setState({ exporting: true });
         try {
           mediaRuntime.ensureBuffersForDraft(draft);
           const signal = new AbortController().signal;
@@ -129,9 +130,10 @@ export function remoteTools(): ToolSpec[] {
           const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
           link.click();
           setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
-          return `Exported "${name}" (${(blob.size / 1024 / 1024).toFixed(1)} MB) to the person's Downloads folder${warning ? `. ${warning}` : ""}`;
+          return `Exported "${name}" (${width} x ${height}, ${(blob.size / 1024 / 1024).toFixed(1)} MB) to the person's Downloads folder${warning ? `. ${warning}` : ""}`;
         } finally {
           mediaRuntime.setOfflineExportActive(false);
+          useProjects.setState({ exporting: false });
           playbackClock.setTimeUs(at);
         }
       });

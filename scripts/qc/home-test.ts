@@ -161,7 +161,7 @@ async function main() {
 
     // 2b. Go to Home via logo -> drop tall photo -> 9:16 AND leaves Wide Project untouched behind Home!
     const wideId = (await draftOf(page)).id;
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Home" }).click();
     await page.locator('div[aria-label="Home"]').waitFor();
     await importOnHome(page, ["tall.png"]);
     await page.locator('div[aria-label="Home"]').waitFor({ state: "hidden" });
@@ -178,7 +178,7 @@ async function main() {
     await saved(page);
 
     // 2c. Square photo -> 1:1
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Home" }).click();
     await page.locator('div[aria-label="Home"]').waitFor();
     await importOnHome(page, ["square.png"]);
     await page.locator('div[aria-label="Home"]').waitFor({ state: "hidden" });
@@ -186,7 +186,7 @@ async function main() {
     const squareRatio = (await draftOf(page)).aspectRatio;
 
     // 2d. Rotated phone video (640x360 with 90deg rotation) -> 9:16
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Home" }).click();
     await page.locator('div[aria-label="Home"]').waitFor();
     await importOnHome(page, ["phone-rotated.mp4"]);
     await page.locator('div[aria-label="Home"]').waitFor({ state: "hidden" });
@@ -194,7 +194,7 @@ async function main() {
     const rotatedRatio = (await draftOf(page)).aspectRatio;
 
     // 2e. Explicit format choice (1:1) on Home wins over wide video
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Home" }).click();
     await page.locator('div[aria-label="Home"]').waitFor();
     await page.getByRole("button", { name: "1:1", exact: true }).click();
     await importOnHome(page, ["wide.mp4"]);
@@ -208,7 +208,7 @@ async function main() {
     );
 
     // ---- 3. Dropping clips on Home left Wide Project unchanged ----
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Home" }).click();
     await page.locator('div[aria-label="Home"]').waitFor();
     await page.getByRole("button", { name: /Wide Project/ }).first().click();
     await page.locator('div[aria-label="Home"]').waitFor({ state: "hidden" });
@@ -227,7 +227,7 @@ async function main() {
       s.setSelection({ type: "video", id: s.draft.videoSegments[0].id });
     });
     const revBeforeHome = (await draftOf(page)).revision;
-    await page.getByRole("button", { name: "Home", exact: true }).click();
+    await page.getByRole("button", { name: "Back to Home" }).click();
     await page.locator('div[aria-label="Home"]').waitFor();
     const showsEditedName = await page.getByRole("region", { name: "Continue editing" }).getByText("Wide Just Edited").isVisible();
     // Try editing shortcuts while Home is open — none may affect the project behind Home
@@ -419,6 +419,51 @@ async function main() {
       !(await noStoragePage.getByRole("region", { name: "Your projects" }).isVisible());
     check("blocked browser storage still opens Home cleanly without a project section", noStorageOk);
     await noStoragePage.close();
+
+    // ---- 14. The browser's Back button: editor -> Home -> out of the site, and Forward ----
+    const backPage = await context.newPage();
+    backPage.on("pageerror", (e) => errors.push(`back: ${e.message}`));
+    const home = backPage.locator('div[aria-label="Home"]');
+    const back = () => backPage.evaluate(() => window.history.back());
+    await backPage.goto(url, { waitUntil: "domcontentloaded" });
+    await home.waitFor();
+    await waitSettled(backPage);
+    await importOnHome(backPage, ["tall.png"]);
+    await home.waitFor({ state: "hidden" });
+    await backPage.waitForFunction(() => (window as unknown as Win).__menoCutsStore.getState().draft.videoSegments.length === 1);
+    const backId = (await draftOf(backPage)).id;
+    await back();
+    const wentHome = await home.waitFor({ timeout: 10_000 }).then(() => true, () => false);
+    await backPage.evaluate(() => window.history.forward());
+    const cameBack = await home.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true, () => false);
+    check("the browser's Back goes from the editor to Home, and Forward returns to the same edit", wentHome && cameBack && (await draftOf(backPage)).id === backId, { wentHome, cameBack });
+
+    // ---- 15. An upright 1080p export is 1080 x 1920, and neither Back nor closing the tab throws a running one away ----
+    await backPage.getByRole("button", { name: "Export", exact: true }).first().click();
+    const told = await backPage.getByText("1080 x 1920 @ 30 fps").isVisible();
+    await backPage.getByRole("button", { name: "Start Export" }).click();
+    await backPage.getByText(/^Encoding frame/).waitFor({ timeout: 30_000 });
+    await back();
+    await backPage.waitForTimeout(800);
+    const stayed = !(await home.isVisible()) && (await backPage.evaluate(() => history.state?.menoCuts === "editor"));
+    const warned = await backPage.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    const link = backPage.getByRole("link", { name: /Download Video/ });
+    await link.waitFor({ timeout: 180_000 });
+    const calm = await backPage.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    const [video] = await Promise.all([backPage.waitForEvent("download"), link.click()]);
+    await video.saveAs(inOut("upright.mp4"));
+    const size = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height", "-of", "csv=p=0", inOut("upright.mp4")]).toString().trim();
+    check("an upright 1080p export is 1080 x 1920, as the window says", told && size === "1080,1920", { told, size });
+    check("a running export is not lost with Back, and the browser asks before the tab closes", stayed && warned && calm, { stayed, warned, calm });
+
+    // The button on the page takes the step back, so Back on Home leaves the site at once
+    await backPage.getByRole("button", { name: "Close", exact: true }).click();
+    await backPage.getByRole("button", { name: "Back to Home" }).click();
+    await home.waitFor();
+    await backPage.waitForFunction(() => history.state?.menoCuts !== "editor");
+    await Promise.all([backPage.waitForURL("about:blank", { timeout: 10_000 }).catch(() => {}), back().catch(() => {})]);
+    check("after the Back button on the page, the browser's Back leaves the site", backPage.url() === "about:blank", backPage.url());
+    await backPage.close();
 
     check("no errors on any page", errors.length === 0, errors);
   } finally {

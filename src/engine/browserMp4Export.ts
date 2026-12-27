@@ -69,7 +69,7 @@ export async function exportBrowserMp4(
   const evenH = Math.max(2, opts.height & ~1);
   const fps = opts.fps;
   const totalFrames = Math.max(1, Math.round((opts.draft.durationUs / US_PER_SEC) * fps));
-  const videoBitrate = evenH >= 1080 ? 8_000_000 : 5_000_000;
+  const videoBitrate = Math.min(evenW, evenH) >= 1080 ? 8_000_000 : 5_000_000;
 
   opts.onProgress?.(2, "Checking browser H.264 & audio encoders...");
 

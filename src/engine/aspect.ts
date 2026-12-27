@@ -13,3 +13,14 @@ export function autoAspectRatio(width: number, height: number): AspectRatio {
   if (ratio <= 1.18) return "1:1";
   return "16:9";
 }
+
+export type ExportResolution = "720p" | "1080p";
+
+/** Size of the exported video. The number is the short side, so an upright 1080p video is 1080 x 1920 as phones and apps expect */
+export function exportSize(aspect: AspectRatio, resolution: ExportResolution): { width: number; height: number } {
+  const short = resolution === "1080p" ? 1080 : 720;
+  const long = Math.round((short * 16) / 9);
+  if (aspect === "9:16") return { width: short, height: long };
+  if (aspect === "1:1") return { width: short, height: short };
+  return { width: long, height: short };
+}

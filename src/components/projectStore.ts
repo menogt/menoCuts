@@ -47,6 +47,8 @@ interface ProjectsState {
   lockedIds: string[];
   /** Project id whose previous open crashed before drawing */
   failedId: string;
+  /** A video is being exported, and is lost when the edit goes off the screen */
+  exporting: boolean;
 }
 
 export const useProjects = create<ProjectsState>(() => ({
@@ -59,6 +61,7 @@ export const useProjects = create<ProjectsState>(() => ({
   homeProjects: [],
   lockedIds: [],
   failedId: "",
+  exporting: false,
 }));
 const show = (next: Partial<ProjectsState>) => useProjects.setState(next);
 const notice = (text: string) => useEditorStore.getState().setStatusNotice(text);
@@ -369,7 +372,7 @@ function leaveAddress(): void {
   if (!url.searchParams.has("pack") && !url.searchParams.has("amv")) return;
   url.searchParams.delete("pack");
   url.searchParams.delete("amv");
-  window.history.replaceState(null, "", url);
+  window.history.replaceState(window.history.state, "", url);
 }
 
 /** Stores one edit and what it needs. `gone` = it is not on screen any more */
@@ -832,6 +835,7 @@ export async function refreshHome(): Promise<void> {
 
 /** Opens Home while keeping the current project open and saving recent edits */
 export async function showHome(): Promise<void> {
+  if (useProjects.getState().exporting) return notice("The export is still running. Let it finish first.");
   useEditorStore.getState().setIsPlaying(false);
   await saveNow();
   await refreshHome();
@@ -840,6 +844,31 @@ export async function showHome(): Promise<void> {
 
 export function enterEditor(): void {
   show({ screen: "editor" });
+}
+
+const atEditor = () => (window.history.state as { menoCuts?: string } | null)?.menoCuts === "editor";
+
+/**
+ * The browser's own Back button, or the swipe on a phone, goes from the editor to Home instead of leaving the site.
+ * For that the editor is a step of its own in the tab's history.
+ */
+function followBackButton(): void {
+  useProjects.subscribe((now, before) => {
+    if (now.screen === before.screen) return;
+    if (now.screen === "editor" && !atEditor()) window.history.pushState({ menoCuts: "editor" }, "");
+    // Left with the button on the page, so the step is taken back, or Back would seem to do nothing on Home
+    if (now.screen === "home" && before.screen === "editor" && atEditor()) window.history.back();
+  });
+  window.addEventListener("popstate", () => {
+    const { screen, exporting } = useProjects.getState();
+    if (atEditor()) {
+      if (screen === "home") enterEditor();
+    } else if (screen === "editor") {
+      if (exporting) window.history.forward();
+      else leaveAddress();
+      void showHome();
+    }
+  });
 }
 
 /** Earlier states of the open project, newest first */
@@ -1118,8 +1147,10 @@ export async function startProjects(): Promise<void> {
   });
   window.addEventListener("beforeunload", (e) => {
     // The browser asks before closing only when something would be lost
-    if (!saveOnLeaving() && useEditorStore.getState().draft !== downloaded) e.preventDefault();
+    const kept = saveOnLeaving() || useEditorStore.getState().draft === downloaded;
+    if (!kept || useProjects.getState().exporting) e.preventDefault();
   });
+  followBackButton();
 
   const params = new URLSearchParams(window.location.search);
   if (params.has("pack") || params.has("amv")) {

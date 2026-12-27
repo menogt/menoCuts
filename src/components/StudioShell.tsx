@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { exportSize, type ExportResolution } from "@/engine/aspect";
 import { encodeAudioBufferToWav } from "@/engine/audioEngine";
 import { exportBrowserMp4, isBrowserMp4Supported } from "@/engine/browserMp4Export";
 import { onThisComputer } from "@/engine/thisComputer";
@@ -36,7 +37,7 @@ export function StudioShell() {
   const [exportMode, setExportMode] = useState<"browser-mp4" | "live-webm" | "local-ffmpeg">("browser-mp4");
   const [isLocalHost, setIsLocalHost] = useState(false);
   const [exportFps, setExportFps] = useState<30 | 60>(30);
-  const [exportRes, setExportRes] = useState<"720p" | "1080p">("720p");
+  const [exportRes, setExportRes] = useState<ExportResolution>("1080p");
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatusLabel, setExportStatusLabel] = useState("Rendering...");
   const [exportDownloadUrl, setExportDownloadUrl] = useState<string | null>(null);
@@ -124,8 +125,19 @@ export function StudioShell() {
     if (screen === "home" && agentDoing) enterEditor();
   }, [screen, agentDoing]);
 
+  // Leaving now would throw the video away, so Home and the browser ask first (see projectStore)
+  useEffect(() => {
+    if (exportState !== "recording") return;
+    useProjects.setState({ exporting: true });
+    return () => useProjects.setState({ exporting: false });
+  }, [exportState]);
+
   // Move focus sensibly back into the editor when leaving Home
   useEffect(() => {
+    if (prevScreenRef.current === "editor" && screen === "home") {
+      setExportOpen(false);
+      setShortcutsOpen(false);
+    }
     if (prevScreenRef.current === "home" && screen === "editor") {
       if (!document.activeElement || document.activeElement === document.body) {
         editorLogoRef.current?.focus();
@@ -263,14 +275,7 @@ export function StudioShell() {
 
     try {
       mediaRuntime.ensureBuffersForDraft(active);
-      const baseH = exportRes === "1080p" ? 1080 : 720;
-      const width =
-        active.aspectRatio === "9:16"
-          ? Math.round((baseH * 9) / 16)
-          : active.aspectRatio === "1:1"
-            ? baseH
-            : Math.round((baseH * 16) / 9);
-      const height = baseH;
+      const { width, height } = exportSize(active.aspectRatio, exportRes);
       const fps = exportFps;
       const totalFrames = Math.max(1, Math.round((active.durationUs / US_PER_SEC) * fps));
 
@@ -364,14 +369,7 @@ export function StudioShell() {
 
     try {
       mediaRuntime.ensureBuffersForDraft(active);
-      const baseH = exportRes === "1080p" ? 1080 : 720;
-      const width =
-        active.aspectRatio === "9:16"
-          ? Math.round((baseH * 9) / 16)
-          : active.aspectRatio === "1:1"
-            ? baseH
-            : Math.round((baseH * 16) / 9);
-      const height = baseH;
+      const { width, height } = exportSize(active.aspectRatio, exportRes);
 
       const result = await exportBrowserMp4({
         draft: active,
@@ -534,16 +532,20 @@ export function StudioShell() {
             ref={editorLogoRef}
             type="button"
             onClick={() => void showHome()}
-            aria-label="Home"
-            title="Home and projects"
-            className="flex items-center gap-2 rounded-md py-0.5 pr-1 hover:opacity-90"
+            aria-label="Back to Home"
+            title="Back to Home and your projects"
+            className="group flex items-center gap-2 rounded-md py-0.5 pr-1"
           >
+            <span className="inline-flex items-center gap-1 h-8 lg:h-7 px-1.5 lg:pl-1.5 lg:pr-2.5 rounded-full border border-hairline bg-field/70 text-ink text-xs font-medium group-hover:bg-elevated">
+              <Icon name="back" />
+              <span className="hidden lg:inline">Back</span>
+            </span>
             <img
               src="/brand/menocuts-icon.png?v=2"
               alt=""
               width={26}
               height={26}
-              className="w-6 h-6 max-w-none rounded-[6px] shrink-0"
+              className="max-sm:hidden w-6 h-6 max-w-none rounded-[6px] shrink-0"
             />
             <span className="max-sm:sr-only font-display text-[15px] font-bold tracking-tight text-ink whitespace-nowrap leading-none">
               meno<span className="text-red-brand">Cuts</span>
@@ -555,7 +557,7 @@ export function StudioShell() {
 
         <ProjectMenu />
 
-        <div className="flex items-center justify-end gap-1.5 sm:gap-2">
+        <div className="flex items-center justify-end gap-1.5 sm:gap-2 max-sm:shrink-0">
           <a
             href="https://github.com/menogt/menoCuts"
             target="_blank"
@@ -812,7 +814,7 @@ export function StudioShell() {
             <div className="p-3 rounded bg-field border border-hairline text-xs space-y-1 text-muted font-mono">
               <p>Project: {draft.name}</p>
               <p>
-                {draft.aspectRatio} | {exportMode === "browser-mp4" || exportMode === "local-ffmpeg" ? `${exportRes} @ ${exportFps} fps` : `${draft.fps} fps`} | {(draft.durationUs / US_PER_SEC).toFixed(1)}s
+                {draft.aspectRatio} | {exportMode === "browser-mp4" || exportMode === "local-ffmpeg" ? `${Object.values(exportSize(draft.aspectRatio, exportRes)).join(" x ")} @ ${exportFps} fps` : `${draft.fps} fps`} | {(draft.durationUs / US_PER_SEC).toFixed(1)}s
               </p>
               <p>
                 Clips: {draft.videoSegments.length} | Effects: {draft.effects.filter((e) => e.enabled).length}

@@ -141,8 +141,11 @@ async function main() {
   }
 
   await page.reload();
-  await page.waitForTimeout(4000);
-  r = await call("get_project");
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(1000);
+    r = await call("get_project");
+    if (/apothecary_raw/.test(r.raw)) break;
+  }
   check("connects again after a reload", !r.error && /apothecary_raw/.test(r.raw), r);
   await button.click();
   await page.getByRole("button", { name: "New link" }).click();

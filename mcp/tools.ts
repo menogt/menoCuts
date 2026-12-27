@@ -9,6 +9,7 @@ import { planSync, type SyncPlan } from "../src/engine/musicSync";
 import type { DraftDocument, SfxKind } from "../src/engine/types";
 import type { AgentBridge } from "../src/components/agentBridge";
 import type { Sheet, SheetCell } from "./contactSheet";
+import { addTalkTools } from "./talk";
 import {
   blockAt, blueprintShape, describeNotes, fitBlueprint, isScanned, listBlueprints, noteSchema, noteShots, planEdit, planShape, reviewEdit, shotPage,
 } from "./director";
@@ -34,6 +35,11 @@ export interface EditorPort {
   ensureMusic(audioId: string): Promise<void>;
   ensureFootage(onProgress: (text: string) => void, parts?: Parameters<AgentBridge["ensureFootage"]>[0]): Promise<void>;
   correctBeats(audioId: string, action: Parameters<AgentBridge["correctBeats"]>[1], at?: number, to?: number): Promise<void>;
+  /** Writes down what is said in a video, on the person's computer */
+  hearSpeech(mediaId: string, options: Parameters<AgentBridge["hearSpeech"]>[1], onProgress: (text: string) => void): Promise<void>;
+  findFaces(mediaId: string, onProgress: (text: string) => void): Promise<void>;
+  /** Returns how often something was put right */
+  fixWords(mediaId: string, fixes: Array<{ heard: string; right: string }>): Promise<number>;
 }
 
 export interface Job {
@@ -455,30 +461,34 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
   tool("undo", "Undo the last change in the editor, whoever made it.", {},
     async () => [text((await editor.undo()) ? "Undone" : "There is nothing to undo")]);
 
+  async function makeCutouts(ids: string[], state: Job): Promise<string> {
+    for (const [i, id] of ids.entries()) {
+      const clip = `clip ${i + 1} of ${ids.length}`;
+      state.progress = clip;
+      const matteMaterialId = await editor.makeCutout(id, (text) => (state.progress = `${clip}: ${text}`));
+      await editor.change((d) => ({
+        ...d,
+        videoSegments: d.videoSegments.map((s) =>
+          s.id === id
+            ? { ...s, mask: { ...(s.mask ?? { bgMode: "dim-bg" as const, rimGlow: 0.5, rimColor: "#54fce2", feather: 0.2 }), kind: "ai-matte" as const, matteMaterialId } }
+            : s
+        ),
+      }), `Agent: cutout ${i + 1} of ${ids.length}`);
+    }
+    return `${ids.length} cutout(s) ready. Check them with view_timeline`;
+  }
+
   tool("make_cutouts", "Cut the character out of clips with the editor's own AI, then use wait_for_job. Clips keep their background settings; clips without a cutout get one. Do this after the clips' footage range is final.",
     { clip_ids: z.array(z.string()).min(1).max(40) },
     async ({ clip_ids }) => {
       const draft = await editor.draft();
       const missing = clip_ids.filter((id) => !draft.videoSegments.some((s) => s.id === id));
       if (missing.length) throw new EditError(`No clip has the id ${missing.join(", ")}`);
-      startJob("Making cutouts", async (state) => {
-        for (const [i, id] of clip_ids.entries()) {
-          const clip = `clip ${i + 1} of ${clip_ids.length}`;
-          state.progress = clip;
-          const matteMaterialId = await editor.makeCutout(id, (text) => (state.progress = `${clip}: ${text}`));
-          await editor.change((d) => ({
-            ...d,
-            videoSegments: d.videoSegments.map((s) =>
-              s.id === id
-                ? { ...s, mask: { ...(s.mask ?? { bgMode: "dim-bg" as const, rimGlow: 0.5, rimColor: "#54fce2", feather: 0.2 }), kind: "ai-matte" as const, matteMaterialId } }
-                : s
-            ),
-          }), `Agent: cutout ${i + 1} of ${clip_ids.length}`);
-        }
-        return `${clip_ids.length} cutout(s) ready. Check them with view_timeline`;
-      });
+      startJob("Making cutouts", (state) => makeCutouts(clip_ids, state));
       return [text("Started. Call wait_for_job")];
     });
+
+  addTalkTools({ editor, tool, quickOrJob, outcome, makeCutouts });
 
   tool("wait_for_job", "Wait for an export, cutouts or a scan. Returns the result, or the progress if it is still running; then call it again.",
     { seconds: z.number().min(1).max(50).optional().describe("Longest wait in this call. Default 45") },

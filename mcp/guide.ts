@@ -41,6 +41,7 @@ Good to know:
 - If the beats are off, repair them with fix_beats before you cut: shift, double or halve the tempo, bar_starts_here.
 - Cut inside a shot, never across a cut in the footage: check find_cuts.
 - A cutout needs a matte: pass a matte video, or call make_cutouts (slow, seconds to minutes per clip).
+- Somebody talks to the camera (reel, tutorial, podcast): read list_options talk-recipe, then start_talk_edit. The steps above about songs and shots do not apply; there the words decide.
 - An ad, a product video or an app demo: read list_options ad-recipe first. screen puts a clip on a floating phone or app window, ui-card stickers are typed prompts, to-do lists that tick off, a clean timeline, chat messages, counting numbers, headlines and pointers, and sounds like sfx:click need no file. Show only what the product really does, and use only numbers the person can prove.
 - Your own ids ("s01") make a long edit easier to change later.
 - Check a transition by viewing frames just before, on and just after the cut.

@@ -3,6 +3,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // The speech library asks for the engine for graphics cards. Its file is bigger than Cloudflare takes (25 MiB), and
+  // the models here run on the plain one
+  turbopack: { resolveAlias: { "onnxruntime-web/webgpu": "onnxruntime-web/wasm" } },
   // The export routes name this folder, and finished videos have no place in a server build
   outputFileTracingExcludes: { "/*": ["./exports/**", "./public/**"] },
   // Cross-origin isolation unlocks multi-threaded WASM for AI matting. "credentialless"

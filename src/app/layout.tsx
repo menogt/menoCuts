@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Archivo, Cormorant_Garamond, Inter_Tight, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Archivo, Caveat_Brush, Cormorant_Garamond, Inter_Tight, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
 const cormorant = Cormorant_Garamond({
@@ -15,6 +15,15 @@ const archivo = Archivo({
   axes: ["wdth"],
   style: ["normal", "italic"],
   variable: "--font-archivo",
+  display: "swap",
+  preload: false,
+});
+
+/** Hand-written words in talking videos */
+const caveat = Caveat_Brush({
+  subsets: ["latin"],
+  weight: "400",
+  variable: "--font-caveat-brush",
   display: "swap",
   preload: false,
 });
@@ -74,7 +83,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${cormorant.variable} ${jakarta.variable} ${jetbrains.variable} ${interTight.variable} ${archivo.variable}`}
+      className={`${cormorant.variable} ${jakarta.variable} ${jetbrains.variable} ${interTight.variable} ${archivo.variable} ${caveat.variable}`}
     >
       <body className="bg-void text-ink antialiased selection:bg-red-brand/30 selection:text-ink">
         <a href="#editor-main" className="skip-link">

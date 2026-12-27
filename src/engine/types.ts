@@ -382,9 +382,15 @@ export interface StickerOverlay {
   ui?: UiCard;
 }
 
+export type UiCardLook =
+  | "prompt" | "chat" | "counter" | "headline" | "badge" | "pointer" | "tasks" | "timeline"
+  // Drawn in talkCards.ts, for videos in which somebody talks
+  | "word" | "crayon" | "strike" | "tape" | "stamp" | "title" | "checklist" | "messages" | "chart" | "versus" | "comment" | "follow" | "photo"
+  | "countdown" | "names" | "circle" | "brackets";
+
 /** A piece of an app in front of the footage. Times are seconds after the sticker starts */
 export interface UiCard {
-  look: "prompt" | "chat" | "counter" | "headline" | "badge" | "pointer" | "tasks" | "timeline";
+  look: UiCardLook;
   theme?: "light" | "dark";
   /** chat: messages, headline: lines. Words between *stars* get the accent colour */
   lines?: Array<{ text: string; at: number; /** tasks: the moment it is ticked off */ done?: number }>;
@@ -413,6 +419,12 @@ export interface UiCard {
   levels?: number[];
   /** timeline: bars over the clips that grow in, each 0..1 long */
   layers?: Array<{ text: string; at: number; from?: number; to?: number; color?: string }>;
+  /** chart: heights of the line from left to right, in any unit */
+  values?: number[];
+  /** circle and brackets: width and height in percent of the frame */
+  size?: [number, number];
+  /** Degrees it leans */
+  tilt?: number;
 }
 
 export interface TimelineMarker {
@@ -456,6 +468,44 @@ export interface VideoMaterial {
   accentHex: string;
   sceneCuts?: SceneCuts;
   movement?: FootageMovement;
+  /** What is said in the footage, and where nobody says anything */
+  speech?: Speech;
+  /** Where the biggest face is, from time to time */
+  faces?: FaceSpot[];
+}
+
+export interface SpokenWord {
+  text: string;
+  /** Time in the footage */
+  startUs: number;
+  endUs: number;
+}
+
+export interface Speech {
+  /** Two letters, such as "en" */
+  language: string;
+  words: SpokenWord[];
+  /** Quiet stretches of the footage, from and to */
+  pausesUs: number[][];
+}
+
+/** Middle and size of a face as parts of the footage, 0..1 from its left and top */
+export interface FaceSpot {
+  atUs: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** How the words of a talking video are written under it. The captions are made from this again after every change */
+export interface TalkCaptions {
+  style: CaptionStylePreset;
+  /** Words in the accent colour, lower case */
+  keywords: string[];
+  mostWords: number;
+  yPercent: number;
+  fontSizePx: number;
 }
 
 /** How much the picture changes from step to step, a byte each as base64. Hard cuts count as no movement */
@@ -634,6 +684,8 @@ export interface ClipMaskSpec {
   matteOffsetSec?: number;
   /** Synthetic or styled background composited behind the masked subject */
   bgMode: ClipMaskBgMode;
+  /** dim-bg: how much light the room keeps, 0 to 1. Default 0.76 */
+  light?: number;
   /** Optional local clip offset (sec) where background smoothly reveals the original footage */
   revealOriginalAtSec?: number;
   /** Silhouette rim-glow strength hugging cutout edges (0..1) */
@@ -744,6 +796,8 @@ export interface VideoSegment {
   cutIn?: CutMove;
   /** Move this clip makes in its last frames */
   cutOut?: CutMove;
+  /** A moment of a talking video that changed this clip, and how the clip was before */
+  moment?: { id: string; before: Partial<VideoSegment> };
   /** Four-corner warp onto a framed card over a night sky (the sky only under the main track) */
   cornerPin?: CornerPin;
   /** Plays on a floating phone, window or card */
@@ -810,6 +864,9 @@ export type CaptionStylePreset =
   | "xenoz-marquee"
   | "voiceframe-blur"
   | "molob-whisper"
+  | "talk-clean"
+  | "talk-bold"
+  | "talk-bar"
   | "gothic-crimson"
   | "winter-script"
   | "zyper-bento"
@@ -987,6 +1044,7 @@ export interface DraftDocument {
   captionsEnabled?: boolean;
   motionBlurEnabled?: boolean;
   director?: DirectorNotes;
+  talk?: TalkCaptions;
 }
 
 export type SelectionTarget =

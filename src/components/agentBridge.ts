@@ -11,6 +11,7 @@ import { importMediaFiles } from "./fileImporter";
 import type { FootageParts } from "./footageScan";
 import { mediaRuntime } from "./mediaRuntime";
 import { ensureFootage, ensureMusic } from "./musicActions";
+import { ensureFaces, ensureSpeech, fixWords, type HearOptions } from "./talkScan";
 import { currentProjectFile, presentProjectFile, useProjects } from "./projectStore";
 
 /** What each correction does, with times of the song in microseconds. "at" stands for the beat nearest to it */
@@ -31,7 +32,7 @@ export type BeatAction = keyof typeof BEAT_ACTIONS;
  * so every agent edit shows up in the editor and in its undo history.
  */
 export interface AgentBridge {
-  version: 4;
+  version: 5;
   /** Text shown while a cutout is being made */
   progress: string;
   getDraft: () => DraftDocument;
@@ -55,14 +56,24 @@ export interface AgentBridge {
   ensureFootage: (parts?: FootageParts) => Promise<void>;
   /** `at` picks the nearest beat, for shift it is the amount. `to` is for move. Fails when nothing changes */
   correctBeats: (audioId: string, action: BeatAction, at?: number, to?: number) => Promise<void>;
+  /** Writes down what is said in a video. Nothing leaves this computer */
+  hearSpeech: (mediaId: string, options: HearOptions) => Promise<void>;
+  findFaces: (mediaId: string) => Promise<void>;
+  fixWords: (mediaId: string, fixes: Array<{ heard: string; right: string }>) => number;
   /** The whole edit; the MCP server adds where the files are */
   saveProject: () => Promise<ProjectFile>;
   /** Replaces the open project. `order` says which of the files belongs to which media item */
   openProject: (project: ProjectFile, files: FileList, order: Record<string, number>) => Promise<string[]>;
 }
 
+/** For the agent and for the person who watches */
+const tell = (text: string) => {
+  bridge.progress = text;
+  useEditorStore.getState().setStatusNotice(text);
+};
+
 export const bridge: AgentBridge = {
-  version: 4,
+  version: 5,
   progress: "",
   getDraft: () => useEditorStore.getState().draft,
 
@@ -129,6 +140,8 @@ export const bridge: AgentBridge = {
       useEditorStore.getState().setStatusNotice(text);
     };
     const matteId = `ai-matte-${seg.id}-${Date.now()}`;
+    const { startUs, durationUs } = seg.sourceRange;
+    const model = material.faces?.some((f) => f.atUs > startUs - US_PER_SEC && f.atUs < startUs + durationUs + US_PER_SEC) ? "person" : "any";
     if (material.kind === "image") {
       const img = mediaRuntime.getImageElement(material.id);
       if (!img) throw new Error("The image is not loaded.");
@@ -141,7 +154,8 @@ export const bridge: AgentBridge = {
         seg.sourceRange.durationUs / US_PER_SEC,
         10,
         (id, sec) => mediaRuntime.seekVideoExact(id, sec),
-        report
+        report,
+        { model }
       );
       mediaRuntime.registerGeneratedMatte(matteId, matte);
     }
@@ -166,6 +180,10 @@ export const bridge: AgentBridge = {
     useEditorStore.getState().correctBeats(audioId, (map) => BEAT_ACTIONS[action](map, at, to), "Agent corrected the beats");
     if (songOf()?.beatMap === before.beatMap) throw new Error("The beats stay as they are: that change is not possible or changes nothing.");
   },
+
+  hearSpeech: (mediaId, options) => ensureSpeech(mediaId, tell, options).finally(() => (bridge.progress = "")),
+  findFaces: (mediaId) => ensureFaces(mediaId, tell).finally(() => (bridge.progress = "")),
+  fixWords,
 
   saveProject: currentProjectFile,
 

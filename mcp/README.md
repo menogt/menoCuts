@@ -64,6 +64,7 @@ Then ask for an edit, for example:
 | Look at material | `import_media` (also font files and .cube colour tables), `get_beats`, `find_cuts`, `find_moments`, `view_footage` |
 | Direct an edit | `list_shots` and `note_shots` (what is in the footage), `fit_blueprint` (the build of a proven edit, laid over the song), `plan_edit` (idea, a job for every shot, rough cut), `review_edit` (what is weak in it, with a score) |
 | Make an ad | `list_options` with `ad-recipe` first, then `screen` in `set_clips` (floating phone or app window), `ui-card` stickers in `set_overlays` (typed prompt, to-do list, clean timeline, chat, counting number, headline, badge, pointer) and built-in sounds such as `sfx:click` in `set_project` |
+| Edit somebody who talks | `list_options` with `talk-recipe` first, then `start_talk_edit` (writes down the words, cuts the pauses, frames the face, writes captions), `get_words`, `cut_talk`, `talk_captions` and `add_moments` (a word behind the head, crossed-out text, checklists that tick along, zooms, b-roll, each placed by the words it belongs to) |
 | Work with the music | `sync_to_audio` (a whole cut on the song, first as a plan), `add_hits`, `fix_beats` |
 | Edit | `set_clips`, `set_text`, `set_overlays`, `set_project`, `delete_items`, `undo`, `make_cutouts` |
 | Check | `view_timeline`, `get_project`, `list_options` |
@@ -92,7 +93,8 @@ Notes and idea are saved with the project (`director` in the project file).
 - The first look through new footage can take a minute. The tool then answers with "Call wait_for_job", which brings the result.
 - The agent gets its own Chrome window with its own profile in `.menocuts/agent-chrome` in your home folder. Your normal browser and projects are not touched.
 - The agent can read any media file you name and writes only `.mp4` and `.json` files. It never replaces a file unless told to.
-- `make_cutouts` runs in the browser and is slow. The first use downloads a 44 MB model. Its results are not stored by `save_project`; a matte video is.
+- `start_talk_edit` and `get_words` listen in the browser with Whisper. The first use downloads a 77 MB model (250 MB with `careful`). The recording stays on the computer; the words go to the AI that asked for them.
+- `make_cutouts` runs in the browser and is slow. The first use downloads a 44 MB model, or a 13 MB one for people whose face was found. Its results are not stored by `save_project`; a matte video is.
 - `MENOCUTS_HEADLESS=1` hides the window.
 - If Chrome's window is closed, the next call opens a new one and restores the edit.
 - `save_project` and the editor's own **Save file** write the same project file, so a person can open an agent's project (project name > Open file) and an agent a person's (`open_project`). Media files stay outside; colour tables and what was recorded or frozen in the app are inside. Media is looked for where it was, then beside the project file and in `media_folder`, by name and content, so renamed files are found too.
@@ -109,5 +111,6 @@ Notes and idea are saved with the project (`director` in the project file).
 - `footage.ts`: ffmpeg
 - Test without the app: `npx tsx scripts/qc/sync-mcp-test.ts`
 - Test the director tools without the app: `npx tsx scripts/qc/director-test.ts`
+- Test talking videos: `npx tsx scripts/qc/talk-test.ts` without the app, `npx tsx scripts/qc/talk-mcp-test.ts --video talk.mp4` with it and a recording of your own
 - Test the hosted way: `npx tsx scripts/qc/hosted-mcp-test.ts`, see the top of the file
 - Test: `npm run mcp:test -- --out qc-out/mcp` with the app running

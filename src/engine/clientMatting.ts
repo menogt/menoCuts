@@ -1,11 +1,11 @@
 /**
- * Client-side AI subject matting powered by ONNX Runtime Web + quantized IS-Net.
+ * Client-side AI subject matting powered by ONNX Runtime Web: IS-Net, and MODNet for people.
  * Runs 100% in the user's browser (multi-threaded WASM in a worker) with Cache API
  * persistence, so the model downloads once and never incurs GPU server costs.
  */
 
 import { breathe } from "./breathe";
-import type { MatteWorkerReply, MatteWorkerRequest } from "./matteWorker";
+import type { MatteModel, MatteWorkerReply, MatteWorkerRequest } from "./matteWorker";
 
 const ORT_VERSION = "1.31.1";
 const ORT_WASM_CDN = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
@@ -14,32 +14,49 @@ const MODEL_INPUT_SIZE = 512;
 const MAX_VIDEO_MATTE_FRAMES = 120;
 /** Longest matte side. 120 video frames at 640x360 is ~110 MB of canvas. */
 const VIDEO_MATTE_SIZE = 640;
+/** People get finer edges as long as the clip is short enough for the memory */
+const FINE_MATTE_SIZE = 896;
+const FINE_MATTE_FRAMES = 48;
 const IMAGE_MATTE_SIZE = 1024;
 /** A new keyframe once the busiest quarter of the picture has changed this much in luma */
 const KEYFRAME_CHANGE = 0.1;
 const MAX_KEYFRAME_GAP_SEC = 0.8;
 const CUT_CHANGE = 0.14;
 
-function preprocessToTensor(source: CanvasImageSource, prepCanvas: HTMLCanvasElement): Float32Array {
-  const S = MODEL_INPUT_SIZE;
-  if (prepCanvas.width !== S || prepCanvas.height !== S) {
-    prepCanvas.width = S;
-    prepCanvas.height = S;
+interface ModelInput {
+  model: MatteModel;
+  width: number;
+  height: number;
+}
+
+/** IS-Net wants a square. MODNet keeps the shape of the picture, in steps of 32 */
+function modelInput(model: MatteModel, sw: number, sh: number): ModelInput {
+  if (model === "any") return { model, width: MODEL_INPUT_SIZE, height: MODEL_INPUT_SIZE };
+  const scale = Math.min(MODEL_INPUT_SIZE / Math.min(sw, sh), FINE_MATTE_SIZE / Math.max(sw, sh));
+  const step = (side: number) => Math.max(32, Math.round((side * scale) / 32) * 32);
+  return { model, width: step(sw), height: step(sh) };
+}
+
+function preprocessToTensor(source: CanvasImageSource, prepCanvas: HTMLCanvasElement, { model, width, height }: ModelInput): Float32Array {
+  if (prepCanvas.width !== width || prepCanvas.height !== height) {
+    prepCanvas.width = width;
+    prepCanvas.height = height;
   }
   const pctx = prepCanvas.getContext("2d", { willReadFrequently: true });
   if (!pctx) throw new Error("Failed to create preprocessing canvas.");
-  pctx.clearRect(0, 0, S, S);
+  pctx.clearRect(0, 0, width, height);
   pctx.imageSmoothingQuality = "high";
-  pctx.drawImage(source, 0, 0, S, S);
+  pctx.drawImage(source, 0, 0, width, height);
 
-  const img = pctx.getImageData(0, 0, S, S).data;
-  const planeSize = S * S;
+  const img = pctx.getImageData(0, 0, width, height).data;
+  const planeSize = width * height;
+  const gain = model === "person" ? 2 : 1;
   const floatData = new Float32Array(3 * planeSize);
   for (let i = 0; i < planeSize; i++) {
     const px = i * 4;
-    floatData[i] = img[px] / 255 - 0.5;
-    floatData[planeSize + i] = img[px + 1] / 255 - 0.5;
-    floatData[planeSize * 2 + i] = img[px + 2] / 255 - 0.5;
+    floatData[i] = (img[px] / 255 - 0.5) * gain;
+    floatData[planeSize + i] = (img[px + 1] / 255 - 0.5) * gain;
+    floatData[planeSize * 2 + i] = (img[px + 2] / 255 - 0.5) * gain;
   }
   return floatData;
 }
@@ -48,6 +65,8 @@ export interface ClientMatteOptions {
   signal?: AbortSignal;
   /** Edge softness in matte pixels (default 1) */
   feather?: number;
+  /** What to look for (default any) */
+  model?: MatteModel;
 }
 
 let worker: Worker | null = null;
@@ -84,6 +103,7 @@ function inferenceThreads(): number {
 
 function runModel(
   tensor: Float32Array,
+  input: ModelInput,
   checkCancel: () => void,
   signal?: AbortSignal,
   onProgress?: (label: string) => void
@@ -124,7 +144,7 @@ function runModel(
       w.onerror = (event) => fail(event.message || "The matting worker could not start.");
       const request: MatteWorkerRequest = {
         tensor,
-        size: MODEL_INPUT_SIZE,
+        ...input,
         threads: inferenceThreads(),
         wasmPaths: ORT_WASM_CDN,
       };
@@ -135,23 +155,23 @@ function runModel(
   return result;
 }
 
-/** Min-max normalize the model output and resample it to the matte size, as 0..1 alpha */
+/** Min-max normalize the model output and resample it to the matte size, as 0..1 alpha. MODNet's answer is alpha already */
 function outputToAlpha(
   rawData: ArrayLike<number>,
+  { model, width, height }: ModelInput,
   outW: number,
   outH: number,
   maskScratch: HTMLCanvasElement
 ): Float32Array {
-  const S = MODEL_INPUT_SIZE;
-  const planeSize = S * S;
-  if (maskScratch.width !== S || maskScratch.height !== S) {
-    maskScratch.width = S;
-    maskScratch.height = S;
+  const planeSize = width * height;
+  if (maskScratch.width !== width || maskScratch.height !== height) {
+    maskScratch.width = width;
+    maskScratch.height = height;
   }
 
-  let minV = Infinity;
-  let maxV = -Infinity;
-  for (let i = 0; i < planeSize; i++) {
+  let minV = model === "person" ? 0 : Infinity;
+  let maxV = model === "person" ? 1 : -Infinity;
+  for (let i = 0; model === "any" && i < planeSize; i++) {
     const v = Number(rawData[i]);
     if (v < minV) minV = v;
     if (v > maxV) maxV = v;
@@ -160,7 +180,7 @@ function outputToAlpha(
 
   const sctx = maskScratch.getContext("2d");
   if (!sctx) throw new Error("Failed to create matte output canvas.");
-  const outImg = sctx.createImageData(S, S);
+  const outImg = sctx.createImageData(width, height);
   const dst = outImg.data;
   for (let i = 0; i < planeSize; i++) {
     const gray = Math.round(Math.max(0, Math.min(1, (Number(rawData[i]) - minV) / span)) * 255);
@@ -211,11 +231,15 @@ function featherAlpha(src: Float32Array, w: number, h: number, amount: number): 
   return cur;
 }
 
-/** Push the model's soft haze to clean black/white, then soften the edge by `feather` pixels */
-function refineAlpha(src: Float32Array, w: number, h: number, feather: number): HTMLCanvasElement {
+/**
+ * Push the model's soft haze to clean black/white, then soften the edge by `feather` pixels. The edge of a person moves
+ * a little inwards, or a bright room would glow around them as soon as it gets dark
+ */
+function refineAlpha(src: Float32Array, w: number, h: number, feather: number, model: MatteModel): HTMLCanvasElement {
+  const [from, over] = model === "person" ? [0.5, 0.48] : [0.12, 0.76];
   const hard = new Float32Array(src.length);
   for (let i = 0; i < src.length; i++) {
-    const t = Math.max(0, Math.min(1, (src[i] - 0.12) / 0.76));
+    const t = Math.max(0, Math.min(1, (src[i] - from) / over));
     hard[i] = t * t * (3 - 2 * t);
   }
   const soft = featherAlpha(hard, w, h, feather);
@@ -283,13 +307,14 @@ export async function runClientImageMatte(
   options: ClientMatteOptions = {}
 ): Promise<HTMLCanvasElement> {
   const checkCancel = cancelCheck(options.signal);
-  onProgress?.("Running IS-Net inference on frame...");
-  const tensor = preprocessToTensor(source, document.createElement("canvas"));
-  const { data } = await runModel(tensor, checkCancel, options.signal, onProgress);
+  onProgress?.("Cutting out the subject...");
+  const input = modelInput(options.model ?? "any", sw, sh);
+  const tensor = preprocessToTensor(source, document.createElement("canvas"), input);
+  const { data } = await runModel(tensor, input, checkCancel, options.signal, onProgress);
   checkCancel();
   const { outW, outH } = computeMatteDims(sw, sh, IMAGE_MATTE_SIZE);
-  const alpha = outputToAlpha(data, outW, outH, document.createElement("canvas"));
-  return refineAlpha(alpha, outW, outH, options.feather ?? 1);
+  const alpha = outputToAlpha(data, input, outW, outH, document.createElement("canvas"));
+  return refineAlpha(alpha, outW, outH, options.feather ?? 1, input.model);
 }
 
 /** Sample indices worth running the model on: both sides of each cut, then wherever the picture moves */
@@ -306,7 +331,7 @@ function pickKeyframes(sigs: Float32Array[], cuts: boolean[], maxGap: number): n
 }
 
 /**
- * Sample frames across a video clip range and generate grayscale IS-Net alpha mattes
+ * Sample frames across a video clip range and generate grayscale alpha mattes
  * inside the browser. The model runs on keyframes only; the samples between them are
  * interpolated. Caps total sampled frames to 120 to stay responsive and avoid OOM.
  */
@@ -327,6 +352,7 @@ export async function runClientVideoMatte(
   const effectiveFps = Math.max(1, Math.min(sampleFps, MAX_VIDEO_MATTE_FRAMES / safeDur));
   const totalFrames = Math.max(1, Math.min(MAX_VIDEO_MATTE_FRAMES, Math.ceil(safeDur * effectiveFps)));
   const feather = options.feather ?? 1;
+  const model = options.model ?? "any";
   const timeOf = (i: number) => startSec + i / effectiveFps;
   const read = async (i: number) => {
     checkCancel();
@@ -345,7 +371,7 @@ export async function runClientVideoMatte(
   for (let i = 0; i < totalFrames; i++) {
     onProgress?.(`Analysing motion ${i + 1} / ${totalFrames}...`);
     const frame = await read(i);
-    if (frame && !outW) ({ outW, outH } = computeMatteDims(frame.width, frame.height, VIDEO_MATTE_SIZE));
+    if (frame && !outW) ({ outW, outH } = computeMatteDims(frame.width, frame.height, model === "person" && totalFrames <= FINE_MATTE_FRAMES ? FINE_MATTE_SIZE : VIDEO_MATTE_SIZE));
     // An unreadable sample repeats its neighbour so indices stay aligned with time
     sigs.push(frame ? lumaSignature(frame.source, sigCanvas) : (sigs[i - 1] ?? new Float32Array(32 * 18)));
   }
@@ -366,12 +392,13 @@ export async function runClientVideoMatte(
     onProgress?.(label);
     const frame = await read(keys[k]);
     if (!frame) continue;
-    const tensor = preprocessToTensor(frame.source, prepCanvas);
+    const input = modelInput(model, frame.width, frame.height);
+    const tensor = preprocessToTensor(frame.source, prepCanvas, input);
     // Only inference time counts towards the estimate, not model download or session start
-    const { data, ms } = await runModel(tensor, checkCancel, options.signal, onProgress);
+    const { data, ms } = await runModel(tensor, input, checkCancel, options.signal, onProgress);
     spentMs += ms;
     timed++;
-    alphas.set(keys[k], outputToAlpha(data, outW, outH, maskScratch));
+    alphas.set(keys[k], outputToAlpha(data, input, outW, outH, maskScratch));
   }
   checkCancel();
   if (alphas.size === 0) throw new Error("Could not read frames from the selected video clip.");
@@ -402,7 +429,7 @@ export async function runClientVideoMatte(
     const to = alphas.get(b)!;
     const t = b > a ? (travel[i] - travel[a]) / (travel[b] - travel[a]) : 0;
     for (let p = 0; p < mixed.length; p++) mixed[p] = from[p] + (to[p] - from[p]) * t;
-    frames.push(refineAlpha(mixed, outW, outH, feather));
+    frames.push(refineAlpha(mixed, outW, outH, feather, model));
     // Playback may blend neighbouring samples except across a cut
     if (i < totalFrames - 1) breaks.push(cuts[i]);
     await breathe();

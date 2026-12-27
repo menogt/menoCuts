@@ -11,7 +11,7 @@ import { analyzeSong } from "./songAnalysis";
 type Materials = DraftDocument["materials"];
 
 /** Facts about the media are no edit: no undo step and no new revision. What undo brings back knows them too */
-function learn(change: (materials: Materials) => Materials): void {
+export function learn(change: (materials: Materials) => Materials): void {
   const taught = (draft: DraftDocument) => ({ ...draft, materials: change(draft.materials) });
   useEditorStore.setState(({ draft, past, future }) => ({ draft: taught(draft), past: past.map(taught), future: future.map(taught) }));
 }

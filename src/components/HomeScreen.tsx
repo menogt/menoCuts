@@ -119,6 +119,14 @@ export function HomeScreen() {
     };
   }, []);
 
+  // A project that is open in another tab can be opened here as soon as that tab is closed, and nothing tells this page
+  const waits = lockedIds.length > 0;
+  useEffect(() => {
+    if (!waits) return;
+    const timer = setInterval(() => document.visibilityState === "visible" && void refreshHome(), 2000);
+    return () => clearInterval(timer);
+  }, [waits]);
+
   const addFiles = async (files: FileList | File[] | null) => {
     if (!files || !files.length) return;
     const list = [...files];

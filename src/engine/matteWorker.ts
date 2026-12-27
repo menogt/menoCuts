@@ -1,13 +1,18 @@
 /**
- * IS-Net inference off the main thread, so the UI stays live and cancel is just terminate().
- * WASM only: the model needs ceil_mode pooling, which ONNX Runtime's WebGPU backend lacks.
+ * Cutout models off the main thread, so the UI stays live and cancel is just terminate().
+ * WASM only: IS-Net needs ceil_mode pooling, which ONNX Runtime's WebGPU backend lacks.
  */
 
 import * as ort from "onnxruntime-web/wasm";
 
+/** any = IS-Net, for whatever stands out. person = MODNet, which knows people and finds them in a messy room */
+export type MatteModel = "any" | "person";
+
 export interface MatteWorkerRequest {
+  model: MatteModel;
   tensor: Float32Array;
-  size: number;
+  width: number;
+  height: number;
   threads: number;
   wasmPaths: string;
 }
@@ -18,17 +23,19 @@ export type MatteWorkerReply =
   | { type: "error"; message: string };
 
 const MODEL_CACHE_NAME = "menocuts-ai-models-v1";
-const MODEL_URL =
-  "https://huggingface.co/SacredNoir/isnet-general-use-onnx/resolve/main/isnet-general-use-q8.onnx";
+const MODEL_URLS: Record<MatteModel, string> = {
+  any: "https://huggingface.co/SacredNoir/isnet-general-use-onnx/resolve/main/isnet-general-use-q8.onnx",
+  person: "https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_fp16.onnx",
+};
 /** Breaks in a row before giving up; any progress resets the count */
 const MAX_BREAKS = 4;
 
-let sessionPromise: Promise<ort.InferenceSession> | null = null;
+const sessions = new Map<MatteModel, Promise<ort.InferenceSession>>();
 
 const reply = (msg: MatteWorkerReply, transfer: ArrayBuffer[] = []) => self.postMessage(msg, { transfer });
 const progress = (label: string) => reply({ type: "progress", label });
 
-/** A 44 MB download often breaks on slow connections, so it continues where it stopped */
+/** A big download often breaks on slow connections, so it continues where it stopped */
 async function downloadModel(url: string): Promise<ArrayBuffer> {
   const parts: Uint8Array<ArrayBuffer>[] = [];
   let have = 0;
@@ -66,40 +73,41 @@ async function downloadModel(url: string): Promise<ArrayBuffer> {
   return new Blob(parts).arrayBuffer();
 }
 
-async function fetchModelBytes(): Promise<ArrayBuffer> {
+async function fetchModelBytes(url: string): Promise<ArrayBuffer> {
   const cache = typeof caches === "undefined" ? null : await caches.open(MODEL_CACHE_NAME).catch(() => null);
-  const hit = await cache?.match(MODEL_URL);
+  const hit = await cache?.match(url);
   if (hit) {
     progress("Loading the saved cutout model...");
     return hit.arrayBuffer();
   }
-  const buf = await downloadModel(MODEL_URL);
+  const buf = await downloadModel(url);
   // Storage quota errors are fine; the bytes stay in memory for this session
   await cache
-    ?.put(MODEL_URL, new Response(buf.slice(0), { headers: { "Content-Type": "application/octet-stream" } }))
+    ?.put(url, new Response(buf.slice(0), { headers: { "Content-Type": "application/octet-stream" } }))
     .catch(() => {});
   return buf;
 }
 
-async function createSession(threads: number, wasmPaths: string): Promise<ort.InferenceSession> {
+async function createSession(model: MatteModel, threads: number, wasmPaths: string): Promise<ort.InferenceSession> {
   ort.env.wasm.wasmPaths = wasmPaths;
   ort.env.wasm.numThreads = threads;
-  const bytes = await fetchModelBytes();
+  const bytes = await fetchModelBytes(MODEL_URLS[model]);
   progress(`Starting ONNX Runtime (${threads} thread${threads > 1 ? "s" : ""})...`);
   return ort.InferenceSession.create(bytes, { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
 }
 
 self.onmessage = async (event: MessageEvent<MatteWorkerRequest>) => {
-  const { tensor, size, threads, wasmPaths } = event.data;
+  const { model, tensor, width, height, threads, wasmPaths } = event.data;
   try {
-    sessionPromise ??= createSession(threads, wasmPaths).catch((err) => {
-      sessionPromise = null;
+    const starting = sessions.get(model) ?? createSession(model, threads, wasmPaths);
+    sessions.set(model, starting);
+    const session = await starting.catch((err) => {
+      sessions.delete(model);
       throw err;
     });
-    const session = await sessionPromise;
     const start = performance.now();
     const results = await session.run({
-      [session.inputNames[0]]: new ort.Tensor("float32", tensor, [1, 3, size, size]),
+      [session.inputNames[0]]: new ort.Tensor("float32", tensor, [1, 3, height, width]),
     });
     const ms = performance.now() - start;
     const data = new Float32Array(results[session.outputNames[0]].data as Float32Array);

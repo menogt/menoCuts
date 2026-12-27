@@ -1,4 +1,5 @@
 import { drawPopLetters } from "./popLetters";
+import { drawTalkCaption } from "./talkCaptions";
 import type { CaptionStylePreset, KineticCaptionClip } from "./types";
 
 /**
@@ -98,6 +99,36 @@ interface StyleTokens {
 }
 
 const STYLE_MAP: Record<CaptionStylePreset, StyleTokens> = {
+  "talk-clean": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "800",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [1.0, 0.18, 0.18],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: false,
+  },
+  "talk-bold": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "800",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [1.0, 0.18, 0.18],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: false,
+  },
+  "talk-bar": {
+    fontFamily: "DISPLAY_TOKEN",
+    weight: "800",
+    unreadRgb: [1.0, 1.0, 1.0],
+    activeRgb: [1.0, 0.18, 0.18],
+    readRgb: [1.0, 1.0, 1.0],
+    strokeColor: "transparent",
+    pillBg: null,
+    uppercase: false,
+  },
   "soft-serif": {
     fontFamily: "'Cormorant Garamond', Georgia, serif",
     weight: "600",
@@ -759,6 +790,10 @@ export function renderKineticCaptions(
     }
     if (activeClip.style === "pop-letters") {
       drawPopLetters(ctx, activeClip, timeUs, width, height, getDisplayFontFamily());
+      continue;
+    }
+    if (activeClip.style === "talk-clean" || activeClip.style === "talk-bold" || activeClip.style === "talk-bar") {
+      drawTalkCaption(ctx, activeClip, activeClip.style, timeUs, width, height);
       continue;
     }
     if (activeClip.style === "impact-condensed") {

@@ -326,6 +326,9 @@ export function InspectorPanel() {
               <option value="xenoz-marquee">Xenoz Cyan Light-Sweep</option>
               <option value="voiceframe-blur">Voiceframe Blur-Rise</option>
               <option value="molob-whisper">Molob Whisper Subtitle</option>
+              <option value="talk-clean">Talk: Clean</option>
+              <option value="talk-bold">Talk: Bold</option>
+              <option value="talk-bar">Talk: Bar</option>
               <option value="gothic-crimson">Gothic Crimson Keyword</option>
               <option value="winter-script">Winter Frost Script</option>
               <option value="zyper-bento">Zyper Bento Poster Lockup</option>

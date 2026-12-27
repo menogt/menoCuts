@@ -157,7 +157,7 @@ export function usedMedia(draft: DraftDocument): string[] {
     ...draft.videoSegments.map((s) => s.materialId),
     // A cutout made in the app is no media file
     ...draft.videoSegments.flatMap((s) => videos.find((m) => m.id === s.mask?.matteMaterialId)?.id ?? []),
-    ...draft.stickers.flatMap((s) => (s.kind === "picture" && stickerPicture(draft, s)) || (s.ui?.look === "timeline" && s.materialId) || []),
+    ...draft.stickers.flatMap((s) => (s.kind === "picture" && stickerPicture(draft, s)) || ((s.ui?.look === "timeline" || s.ui?.look === "photo") && s.materialId) || []),
     ...draft.audioSegments.map((s) => s.materialId),
   ];
   return [...new Set(ids)].filter((id) => !/^audio-(demo-124$|sfx-)/.test(id) && !videos.some((m) => m.id === id && m.kind === "demo-scene"));
@@ -318,6 +318,10 @@ const partsFit = (item: Bag, parts: Record<string, Check>) => Object.entries(par
 /** Spelled out here, because musicFollow.ts builds on this file */
 const MUSIC_PARTS = ["kick", "snare", "hat", "beat", "bar", "loud", "low", "mid", "high"];
 const FOLLOWED = ["strength", "zoom", "shake", "turn", "x", "y", "bend", "blur", "size"];
+const CARD_LOOKS = [
+  "prompt", "chat", "counter", "headline", "badge", "pointer", "tasks", "timeline", "word", "crayon", "strike", "tape", "stamp", "title", "checklist", "messages", "chart",
+  "versus", "comment", "follow", "photo", "countdown", "names", "circle", "brackets",
+];
 const isHex: Check = (v) => /^#[0-9a-f]{6}$/i.test(String(v));
 const isHexPair: Check = (v) => Array.isArray(v) && v.length === 2 && v.every((c) => /^#[0-9a-f]{6}$/i.test(String(c)));
 const CLIP_PARTS: Record<string, Check> = {
@@ -341,8 +345,9 @@ const CLIP_PARTS: Record<string, Check> = {
   lutKeys: (v) => listOf(v, (k) => isTime(k.offsetUs) && typeof k.lutId === "string"),
   mask: (v) =>
     isBag(v) && typeof v.kind === "string" &&
-    partsFit(v, { pathKeyframes: (keys) => listOf(keys, (k) => isNumber(k.offsetUs) && listOf(k.points, (p) => has(p, "x", "y"))) }),
+    partsFit(v, { light: isNumber, pathKeyframes: (keys) => listOf(keys, (k) => isNumber(k.offsetUs) && listOf(k.points, (p) => has(p, "x", "y"))) }),
   motionRig: isBag,
+  moment: (v) => isBag(v) && typeof v.id === "string" && isBag(v.before),
 };
 const TRANSITION_PARTS: Record<string, Check> = { params: (v) => isBag(v) && partsFit(v, { path: (path) => listOf(path, (p) => has(p, "x", "y")) }) };
 const isFollow: Check = (v) => listOf(v, (f) => FOLLOWED.includes(String(f.value)) && MUSIC_PARTS.includes(String(f.part)) && isNumber(f.amount) && partsFit(f, { releaseUs: (r) => isNumber(r) && Number(r) > 0 }));
@@ -352,8 +357,9 @@ const STICKER_PARTS: Record<string, Check> = {
   path: (v) => listOf(v, (p) => has(p, "at", "x", "y", "scale") && Math.abs(Number(p.scale)) <= 1000),
   colorHex: (v) => typeof v === "string",
   ui: (v) =>
-    isBag(v) && ["prompt", "chat", "counter", "headline", "badge", "pointer", "tasks", "timeline"].includes(String(v.look)) &&
+    isBag(v) && CARD_LOOKS.includes(String(v.look)) &&
     partsFit(v, {
+      values: (x) => numbers(x), size: (x) => numbers(x, 2), tilt: isNumber,
       lines: (l) => listOf(l, (x) => typeof x.text === "string" && isNumber(x.at) && partsFit(x, { done: isNumber })), command: (x) => typeof x === "string", footer: (x) => typeof x === "string",
       type: (x) => numbers(x, 2), press: isNumber, width: isNumber, keep: isNumber, clicks: (x) => numbers(x), cuts: (x) => numbers(x), land: (x) => numbers(x, 2), play: (x) => numbers(x, 2), levels: (x) => numbers(x),
       layers: (l) => listOf(l, (x) => typeof x.text === "string" && isNumber(x.at) && partsFit(x, { from: isNumber, to: isNumber, color: isHex })),
@@ -384,7 +390,11 @@ const TITLE_PARTS: Record<string, Check> = {
   follow: isFollow,
   pop: (v) => listOf(v, (line) => typeof line.text === "string" && has(line, "at", "x", "y", "size") && partsFit(line, LINE_PARTS)),
 };
-const VIDEO_PARTS: Record<string, Check> = { sceneCuts: (v) => isBag(v) && has(v, "startUs", "endUs") && numbers(v.cutsUs) && partsFit(v, { blank: (b) => listOf(b, (r) => range(r)) }), movement: (v) => isBag(v) && has(v, "startUs", "stepUs") && typeof v.values === "string" };
+const VIDEO_PARTS: Record<string, Check> = {
+  speech: (v) => isBag(v) && typeof v.language === "string" && listOf(v.words, (w) => typeof w.text === "string" && has(w, "startUs", "endUs")) && Array.isArray(v.words) && Array.isArray(v.pausesUs) && v.pausesUs.every((p) => numbers(p, 2)),
+  faces: (v) => listOf(v, (f) => has(f, "atUs", "x", "y", "w", "h")),
+  sceneCuts: (v) => isBag(v) && has(v, "startUs", "endUs") && numbers(v.cutsUs) && partsFit(v, { blank: (b) => listOf(b, (r) => range(r)) }), movement: (v) => isBag(v) && has(v, "startUs", "stepUs") && typeof v.values === "string",
+};
 const isBeatMap: Check = (v) => isBag(v) && isNumber(v.bpm) && ["beatsUs", "downbeatsUs", "energyCurve", "waveformPeaks"].every((key) => numbers(v[key]));
 
 const BEAT_PARTS: Record<string, Check> = {
@@ -477,6 +487,13 @@ export function repairDraft(damaged: unknown, keepPreviews = false): { draft: Dr
     lost++;
   } else if (draft.director) {
     draft.director.shots = draft.director.shots.map((s) => cleaned(s as unknown as Bag, { focus: isFocus }) as unknown as typeof s);
+  }
+
+  const isTalk = (v: unknown) =>
+    isBag(v) && (CAPTION_STYLES as readonly string[]).includes(String(v.style)) && has(v, "mostWords", "yPercent", "fontSizePx") && Array.isArray(v.keywords) && v.keywords.every((k) => typeof k === "string");
+  if (raw.talk !== undefined && !isTalk(raw.talk)) {
+    delete draft.talk;
+    lost++;
   }
 
   if (!isTime(raw.durationUs) || raw.durationUs < 0) {

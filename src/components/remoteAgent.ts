@@ -60,6 +60,9 @@ const port: EditorPort = {
   ensureMusic: (id) => bridge.ensureMusic(id),
   ensureFootage: (onProgress, parts) => watched(onProgress, bridge.ensureFootage(parts)),
   correctBeats: (id, action, at, to) => bridge.correctBeats(id, action, at, to),
+  hearSpeech: (id, options, onProgress) => watched(onProgress, bridge.hearSpeech(id, options)),
+  findFaces: (id, onProgress) => watched(onProgress, bridge.findFaces(id)),
+  fixWords: async (id, fixes) => bridge.fixWords(id, fixes),
 };
 
 async function frameOf(id: string, sec: number): Promise<string | null> {

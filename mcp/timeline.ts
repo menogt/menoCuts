@@ -18,6 +18,9 @@ import {
 import { SFX_CATALOG } from "../src/engine/audioEngine";
 import { STICKER_CATALOG } from "../src/engine/overlays";
 import { AD_RECIPE } from "./adRecipe";
+import { TALK_RECIPE } from "./talk";
+import { TALK_LINE } from "../src/engine/speech";
+import { UI_CARD_LOOKS } from "../src/engine/uiCards";
 import { TECHNIQUES } from "./guide";
 import { endUs } from "../src/engine/aiDirectorGrid";
 import { applyCutMoves, CUT_MOVE_DIRECTIONS, CUT_MOVE_KINDS, type CutMoveResult } from "../src/engine/cutMoves";
@@ -323,7 +326,7 @@ export const stickerSchema = z
     follow: followSchema("sticker"),
     ui: z
       .object({
-        look: z.enum(["prompt", "chat", "counter", "headline", "badge", "pointer", "tasks", "timeline"]).describe("tasks = big list that writes itself, turns, ticks off and rolls up. timeline = a clean editor timeline on which clips land one by one"),
+        look: names(UI_CARD_LOOKS).describe("The looks from word on are hand-made ones for talking videos, and add_moments sets them up for you. tasks = big list that writes itself, turns, ticks off and rolls up. timeline = a clean editor timeline on which clips land one by one"),
         theme: z.enum(["light", "dark"]).describe("Default: prompt light, chat dark. headline: light = dark letters for a light background"),
         lines: z.array(z.object({ text: z.string().min(1).max(120), at: time, done: time.optional().describe("tasks: second at which the tick comes. Default when the next line starts") }).strict()).min(1).max(20)
           .describe("chat: messages, headline: lines, each with its second after the sticker starts. A chat message ending in ✓ draws a tick, one ending in ... shows waiting dots. In a headline *words between stars* get the accent colour"),
@@ -919,7 +922,9 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
   const { plan, shots: seen = [] } = draft.director ?? {};
   const items = {
     clips: pick(draft.videoSegments).map((s) => describeClip(draft, s, full)),
-    texts: pick(draft.captions).map((c) => trim({
+    // The captions of a talk follow its words by themselves, so they are not listed one by one
+    talk_captions: !ids && draft.talk ? { style: draft.talk.style, lines: draft.captions.filter((c) => c.id.startsWith(TALK_LINE)).length, keywords: draft.talk.keywords, y: draft.talk.yPercent } : undefined,
+    texts: pick(draft.captions).filter((c) => full || !draft.talk || !c.id.startsWith(TALK_LINE)).map((c) => trim({
       id: c.id, text: c.words.map((w) => w.text).join(" "), start: sec(c.startUs), duration: sec(c.durationUs), style: c.style,
       x: c.xPercent, y: c.yPercent, size: c.fontSizePx, font: c.font, align: c.align, behind_subject: c.behindSubject, in_scene: c.inScene,
       accents: c.words.filter((w) => w.accent).map((w) => w.text), lines: full ? c.pop : undefined, follow: describeFollow(c.follow, full),
@@ -944,7 +949,7 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
 
 export function describeMedia(draft: DraftDocument) {
   return [
-    ...draft.materials.videos.map((m) => ({ id: m.id, name: m.name, type: m.kind, duration: m.kind === "image" ? undefined : sec(m.durationUs), size: `${m.width}x${m.height}` })),
+    ...draft.materials.videos.map((m) => ({ id: m.id, name: m.name, type: m.kind, duration: m.kind === "image" ? undefined : sec(m.durationUs), size: `${m.width}x${m.height}`, words: m.speech?.words.length })),
     ...draft.materials.audios.map((m) => ({ id: m.id, name: m.name, type: "audio", duration: sec(m.durationUs), bpm: m.beatMap.bpm })),
   ];
 }
@@ -1156,6 +1161,7 @@ const TEXT_STYLES: Record<CaptionStylePreset, string> = {
   "zyper-cinematic": "cinematic title with accent words", "impact-condensed": "heavy condensed uppercase", "metal-3d": "solid 3D metal title: swings in, letters keep turning and catching light", "soft-serif": "film subtitle, letters drift into focus, closing mark glows teal",
   "xenoz-stretch": "cyan and chrome italic that slams in stretched", "xenoz-sweep": "white and electric cyan stack wiped in left to right",
   "xenoz-marquee": "heavy title with a cyan light sweeping over the letters", "voiceframe-blur": "each word rises out of a blur on its time",
+  "talk-clean": "captions of speech: white words as they are said, accents in a gold serif", "talk-bold": "captions of speech: huge condensed words that pop", "talk-bar": "captions of speech on a black bar, the spoken word in red",
   "molob-whisper": "tiny lowercase film subtitle", "gothic-crimson": "serif with glowing crimson keywords", "winter-script": "frosty italic handwriting",
   "zyper-bento": "stacked white words and one crimson word twice as big", "rztrc-arc": "words on a circling arc with a mint glow",
   "rztrc-box": "dark badges with a blinking mint cursor", "rztrc-pop": "thick pink and mint outlines popping in one by one",
@@ -1172,7 +1178,7 @@ const BACKGROUNDS: Record<ClipMaskBgMode, string> = {
   "teal-bloom": "soft teal glow", "teal-bloom-dark": "the same, darker", "teal-stage": "black above a bright teal floor", "night-sky": "near-black blue with drifting stars",
 };
 
-export const OPTION_KINDS = ["transitions", "effects", "stickers", "light-fx", "text-styles", "speed-curves", "cutout-backgrounds", "motion", "luts", "sounds", "ad-recipe", "techniques"] as const;
+export const OPTION_KINDS = ["transitions", "effects", "stickers", "light-fx", "text-styles", "speed-curves", "cutout-backgrounds", "motion", "luts", "sounds", "ad-recipe", "talk-recipe", "techniques"] as const;
 export function listOptions(kind: (typeof OPTION_KINDS)[number]): unknown {
   switch (kind) {
     case "transitions": return TRANSITION_CATALOG.map((t) => `${t.kind}: ${t.desc}`);
@@ -1185,6 +1191,7 @@ export function listOptions(kind: (typeof OPTION_KINDS)[number]): unknown {
     case "motion": return { in: RIG_IN_PRESETS, out: RIG_OUT_PRESETS };
     case "sounds": return SFX_CATALOG.map((s) => `sfx:${s.kind}: ${s.description}, ${s.durationSec} s`);
     case "ad-recipe": return AD_RECIPE;
+    case "talk-recipe": return TALK_RECIPE;
     case "techniques": return TECHNIQUES.split("\n").map((line) => line.slice(2));
     case "luts": return createBuiltInLuts().map((l) => `${l.id}: ${l.description}`);
   }

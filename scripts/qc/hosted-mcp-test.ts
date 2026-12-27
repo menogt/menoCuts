@@ -1,7 +1,7 @@
 /**
  * An AI edits in a person's tab through the hosted MCP server (repo menopixels-mcp).
  * Needs that server running (npm run dev there) and this app built with NEXT_PUBLIC_MCP_URL set to it.
- *   npx tsx scripts/qc/hosted-mcp-test.ts --out dir [--url http://localhost:3120]
+ *   npx tsx scripts/qc/hosted-mcp-test.ts --out dir [--talk talk.mp4] [--url http://localhost:3120]
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -120,6 +120,25 @@ async function main() {
   r = await wait();
   check("export ends in the person's downloads", !r.error && /Downloads/.test(r.raw), r);
   if (!r.error) await (await download).saveAs(path.join(out, "export.mp4"));
+
+  // A recording in which somebody talks, with --talk file.mp4. The first time, the models are downloaded
+  if (opts.talk) {
+    const name = path.basename(opts.talk);
+    await page.locator('input[type="file"][multiple]').first().setInputFiles([path.resolve(opts.talk)]);
+    for (let i = 0; i < 40 && !(await call("get_project")).raw.includes(path.parse(name).name); i++) await page.waitForTimeout(500);
+    const long = async (tool: string, args: Record<string, unknown>) => {
+      let answer = await call(tool, args);
+      for (let i = 0; i < 14 && !answer.error && !answer.raw.startsWith("{"); i++) answer = await call("wait_for_job", { seconds: 45 });
+      return answer;
+    };
+    r = await long("start_talk_edit", { media: name, replace_all: true });
+    check("start_talk_edit writes down the words in the person's tab", !r.error && JSON.parse(r.raw).words > 10, r);
+    r = await long("add_moments", { moments: [{ id: "one", kind: "word-behind", at: 2, text: "HELLO" }, { id: "two", kind: "strike", at: 5, items: [{ text: "slow" }, { text: "fast" }] }] });
+    check("add_moments with a cutout", !r.error && /2 moment\(s\) added/.test(r.raw) && !/no matte/.test(r.raw), r);
+    r = await call("view_timeline", { times: [1, 3, 7] }, "talk");
+    check("the talking video can be looked at", !r.error && r.picture > 20_000, r);
+    await page.screenshot({ path: path.join(out, "4-talk.png") });
+  }
 
   await page.reload();
   await page.waitForTimeout(4000);

@@ -267,6 +267,7 @@ async function main() {
     check("a project file finds media this browser already has", same < 0.5 && !(await page.getByText(/files are missing/).isVisible()), same);
     await saved(page);
     const list = await openMenu(page);
+    await list.locator("ul").first().locator("li").nth(1).waitFor({ timeout: 5000 }).catch(() => {});
     check("both projects are listed", (await list.locator("ul").first().locator("li").count()) === 2, await list.innerText());
     await list.getByRole("button", { name: /^Delete project/ }).last().click();
     await list.getByRole("button", { name: /^Delete project/ }).last().click();

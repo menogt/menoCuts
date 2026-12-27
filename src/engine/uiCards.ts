@@ -3,50 +3,16 @@
  * itself, chat messages, a counting number, a headline, a badge and a mouse pointer. Sizes are px at 720p.
  */
 import { stickerPose } from "./lightFx";
+import { back, clamp01, fade, heavy, inkOn, inOut, lighter, out3, shrinkToFit, UI, WIDE, wrap, ACCENT, type Scene } from "./cardKit";
+import { TALK_LOOKS } from "./talkCards";
 import type { StickerOverlay, UiCard } from "./types";
 
-const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
-const out3 = (t: number) => 1 - Math.pow(1 - clamp01(t), 3);
-const inOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const back = (t: number) => {
-  const u = clamp01(t) - 1;
-  return 1 + 2.4 * u * u * u + 1.4 * u * u;
-};
-
-const UI = "'Inter Tight', 'Plus Jakarta Sans', system-ui, sans-serif";
-/** Wide and heavy, for numbers and headlines */
-const WIDE = "Archivo, 'Inter Tight', 'Arial Black', sans-serif";
-export const UI_CARD_FONTS = [`600 40px 'Inter Tight'`, `500 40px 'Inter Tight'`, `900 expanded 40px Archivo`];
-const ACCENT = "#fe2f30";
+export { UI_CARD_FONTS } from "./cardKit";
 
 const THEMES = {
   light: { box: "#ffffff", ink: "#14161c", soft: "#7d8494", line: "rgba(10, 14, 24, 0.08)", shadow: "rgba(20, 24, 40, 0.28)" },
   dark: { box: "rgba(17, 19, 26, 0.86)", ink: "#f6f7fa", soft: "#9aa2b3", line: "rgba(255, 255, 255, 0.16)", shadow: "rgba(0, 0, 0, 0.5)" },
 };
-
-const channels = (hex: string) => {
-  const h = hex.replace("#", "");
-  const full = h.length === 3 ? h.replace(/./g, "$&$&") : h;
-  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) || 0);
-};
-const fade = (hex: string, alpha: number) => `rgba(${channels(hex).join(", ")}, ${alpha})`;
-const lighter = (hex: string, t: number) => `rgb(${channels(hex).map((c) => Math.round(c + (255 - c) * t)).join(", ")})`;
-const inkOn = (hex: string) => {
-  const [r, g, b] = channels(hex);
-  return r * 0.3 + g * 0.59 + b * 0.11 > 150 ? "#101218" : "#ffffff";
-};
-
-interface Scene {
-  ctx: CanvasRenderingContext2D;
-  st: StickerOverlay;
-  ui: UiCard;
-  sec: number;
-  life: number;
-  /** Room in px at 720p, so nothing is wider than an upright frame */
-  room: number;
-  accent: string;
-  picture?: HTMLImageElement;
-}
 
 function box(ctx: CanvasRenderingContext2D, theme: (typeof THEMES)["light"], x: number, y: number, w: number, h: number, r: number): void {
   ctx.save();
@@ -63,16 +29,6 @@ function box(ctx: CanvasRenderingContext2D, theme: (typeof THEMES)["light"], x: 
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, r);
   ctx.stroke();
-}
-
-function wrap(ctx: CanvasRenderingContext2D, text: string, width: number): string[] {
-  const lines: string[] = [];
-  for (const word of text.split(" ")) {
-    const last = lines[lines.length - 1];
-    if (last !== undefined && ctx.measureText(`${last} ${word}`).width <= width) lines[lines.length - 1] = `${last} ${word}`;
-    else lines.push(word);
-  }
-  return lines;
 }
 
 function drawPrompt({ ctx, st, ui, sec, life, room, accent }: Scene): void {
@@ -226,14 +182,6 @@ function wideText(ctx: CanvasRenderingContext2D, text: string, y: number, shift:
   }
   ctx.globalAlpha = alpha;
 }
-
-function shrinkToFit(ctx: CanvasRenderingContext2D, texts: string[], font: (px: number) => string, px: number, room: number): number {
-  ctx.font = font(px);
-  const widest = Math.max(1, ...texts.map((t) => ctx.measureText(t).width));
-  return widest > room ? (px * room) / widest : px;
-}
-
-const heavy = (px: number) => `900 expanded ${px}px ${WIDE}`;
 
 function drawCounter({ ctx, st, ui, sec, life, room, accent }: Scene): void {
   const { from = 0, to = 100, start = 0.1, end = Math.max(0.6, life * 0.6), prefix = "", suffix = "" } = ui.count ?? {};
@@ -554,6 +502,7 @@ function drawTimeline({ ctx, ui, sec, room, accent, picture }: Scene): void {
 
 const LOOKS: Record<UiCard["look"], (scene: Scene) => void> = {
   prompt: drawPrompt, chat: drawChat, counter: drawCounter, headline: drawHeadline, badge: drawBadge, pointer: drawPointer, tasks: drawTasks, timeline: drawTimeline,
+  ...TALK_LOOKS,
 };
 export const UI_CARD_LOOKS = Object.keys(LOOKS) as Array<UiCard["look"]>;
 
@@ -576,6 +525,8 @@ export function drawUiCard(ctx: CanvasRenderingContext2D, st: StickerOverlay, se
   ctx.translate((pose.x / 100) * w, (pose.y / 100) * h);
   const grow = unit * pose.scale * (soft ? 0.9 + 0.1 * here : 1) * (0.94 + 0.06 * leave);
   ctx.scale(grow, grow);
-  LOOKS[ui.look]({ ctx, st, ui, sec, life, room: (w * 0.9) / (unit * Math.max(0.05, pose.scale)), accent: st.colorHex ?? ACCENT, picture });
+  const size = unit * Math.max(0.05, pose.scale);
+  if (ui.tilt) ctx.rotate((ui.tilt * Math.PI) / 180);
+  LOOKS[ui.look]({ ctx, st, ui, sec, life, room: (w * 0.9) / size, frame: [w / size, h / size], accent: st.colorHex ?? ACCENT, picture });
   ctx.restore();
 }

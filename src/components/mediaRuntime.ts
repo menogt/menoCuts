@@ -9,6 +9,7 @@ import {
   synthesizeSfxBuffer,
   type PlacedSound,
 } from "@/engine/audioEngine";
+import { SPEECH_RATE } from "@/engine/speech";
 import { inPieces, MIN_PLAY_RATE, planSteps, rateSteps, SOUND_RATE, stretchLength, stretchSteps } from "@/engine/clipSound";
 import { renderDemoScene } from "@/engine/demoFootage";
 import type { BeatMap, DraftDocument, SfxKind } from "@/engine/types";
@@ -491,6 +492,40 @@ class MediaRuntime {
       ? `The sound of ${unreadable.join(", ")} could not be read, so it is missing from this video.`
       : null;
     return { sounds, warning };
+  }
+
+  /** The sound of a video as the speech model hears it: one channel, 16 kHz. Null when it has none */
+  public async speechSound(id: string, signal: AbortSignal, onProgress: (share: number) => void): Promise<Float32Array | null> {
+    const url = this.objectUrls.get(id);
+    if (!url) throw new Error("The file of this video is not loaded.");
+    const input = new Input({ source: new UrlSource(url, { getRetryDelay: () => null }), formats: [MP4, QTFF, WEBM, MATROSKA, OGG] });
+    try {
+      if (!(await input.getAudioTracks()).length) return null;
+      const [track] = await input.getAudioTracks({ filter: (t) => t.canDecode() });
+      if (!track) throw new Error("This browser cannot read the sound of this video.");
+      const length = await input.computeDuration();
+      const all = new Float32Array(Math.ceil(length * SPEECH_RATE));
+      // A minute at a time, because a long talk as full sound fills the memory
+      const PIECE = 60;
+      for (let from = 0; from < length; from += PIECE) {
+        const to = Math.min(length, from + PIECE);
+        const channels = await readSound(track, from, to, signal, (share) => onProgress((from + share * (to - from)) / length));
+        if (!channels) continue;
+        const ctx = new OfflineAudioContext(1, Math.ceil((to - from) * SPEECH_RATE), SPEECH_RATE);
+        const buffer = ctx.createBuffer(channels.length, channels[0].length, SOUND_RATE);
+        channels.forEach((c, i) => buffer.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        source.start();
+        const heard = (await ctx.startRendering()).getChannelData(0);
+        const at = Math.round(from * SPEECH_RATE);
+        all.set(heard.subarray(0, Math.min(heard.length, all.length - at)), at);
+      }
+      return all;
+    } finally {
+      input.dispose();
+    }
   }
 
   /** Everything that is heard in the edit, the same for every kind of export. Fails with an AbortError when `signal` stops it */

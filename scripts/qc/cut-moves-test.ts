@@ -32,7 +32,7 @@ import {
   type VideoMaterial,
   type VideoSegment,
 } from "@/engine/types";
-import { cutClip } from "@/store/useEditorStore";
+import { cutClip } from "@/engine/cutClip";
 import { describeNotes, noteShots, reviewEdit } from "../../mcp/director";
 import { changeCutMoves, describeProject } from "../../mcp/timeline";
 

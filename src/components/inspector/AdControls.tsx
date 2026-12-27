@@ -61,7 +61,12 @@ export function ScreenControls({ seg }: { seg: VideoSegment }) {
   );
 }
 
-const LOOK_NAMES: Record<UiCard["look"], string> = { prompt: "AI prompt", chat: "Chat", counter: "Number", headline: "Headline", badge: "Badge", pointer: "Pointer", tasks: "To-do list", timeline: "Timeline" };
+const LOOK_NAMES: Record<UiCard["look"], string> = { prompt: "AI prompt", chat: "Chat", counter: "Number", headline: "Headline", badge: "Badge", pointer: "Pointer", tasks: "To-do list", timeline: "Timeline",
+  word: "Huge word", crayon: "Crayon", strike: "Crossed out", tape: "Tape", stamp: "Stamp", title: "Boxed title", checklist: "Checklist", messages: "Messages", chart: "Chart", versus: "This or that",
+  comment: "Comment", follow: "Follow", photo: "Photo", countdown: "Countdown", names: "Names", circle: "Circle", brackets: "Corners",
+};
+/** Made of lines that come one after another */
+const WITH_LINES: Array<UiCard["look"]> = ["chat", "headline", "tasks", "strike", "title", "checklist", "messages", "versus", "names"];
 
 /** What an app card shows. Lines come one after another; an agent can time each of them */
 export function UiCardControls({ st }: { st: StickerOverlay }) {
@@ -81,7 +86,7 @@ export function UiCardControls({ st }: { st: StickerOverlay }) {
           </button>
         ))}
       </div>
-      {(ui.look === "chat" || ui.look === "headline" || ui.look === "tasks") && (
+      {WITH_LINES.includes(ui.look) && (
         <label className="block space-y-1 text-xs text-muted">
           One line each
           <textarea
@@ -97,7 +102,7 @@ export function UiCardControls({ st }: { st: StickerOverlay }) {
           />
         </label>
       )}
-      {ui.look === "counter" && (
+      {(ui.look === "counter" || ui.look === "chart" || ui.look === "countdown") && (
         <div className="grid grid-cols-2 gap-1.5">
           {(["from", "to"] as const).map((end) => (
             <label key={end} className="block space-y-1 text-xs text-muted">

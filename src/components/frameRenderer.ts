@@ -452,7 +452,7 @@ function* paintSegment(
 
     if (mask.bgMode === "dim-bg" || mask.bgMode === "original") {
       withTransform(ctx, seg, tr, w, h, () => {
-        if (mask.bgMode === "dim-bg") ctx.filter = "brightness(0.76) saturate(0.92)";
+        if (mask.bgMode === "dim-bg") ctx.filter = `brightness(${mask.light ?? 0.76}) saturate(${mask.light === undefined ? 0.92 : 0.7})`;
         drawCroppedToContext(ctx, rgb.source, rgb.width, rgb.height, w, h, seg);
       });
     } else {

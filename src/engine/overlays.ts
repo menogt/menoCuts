@@ -344,7 +344,7 @@ export function renderStickers(
     ctx.globalAlpha = Math.max(0, Math.min(1, st.opacity));
 
     if (st.kind === "ui-card") {
-      drawUiCard(ctx, st, localSec, width, height, st.ui?.look === "timeline" ? pictureOf(st) : undefined);
+      drawUiCard(ctx, st, localSec, width, height, st.ui?.look === "timeline" || st.ui?.look === "photo" ? pictureOf(st) : undefined);
       ctx.restore();
       continue;
     }

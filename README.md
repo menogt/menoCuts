@@ -47,7 +47,7 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
   - **8-Tap Velocity-Linked Directional Motion Blur** driven by centered finite-difference derivatives of the rig transform, with a live `Blur` toggle in the player toolbar so curves can be inspected raw before turning blur back on.
 
 ### 3. Subject Masking & Layered Compositing (`src/engine/masking.ts`, `src/engine/clientMatting.ts`)
-- **In-Browser AI Matting (User Uploads)**: Runs quantized **IS-Net (`isnet-general-use-q8` / `isnet_quint8`)** directly in the browser via **ONNX Runtime Web** (`webgpu` with `wasm` fallback), cached locally with Cache API after first download (~44 MB, zero GPU server bill).
+- **In-Browser AI Matting (User Uploads)**: Runs quantized **IS-Net (`isnet-general-use-q8` / `isnet_quint8`)** directly in the browser via **ONNX Runtime Web** (`webgpu` with `wasm` fallback), cached locally with Cache API after first download (~44 MB, zero GPU server bill). People whose face was found are cut out with **MODNet** (Apache 2.0, 13 MB), which also manages a messy room.
 - **Preset Pre-Rendered Mattes**: Clearly labeled in the Inspector when a study preset references a pre-rendered matte video.
 - **Instant GPU/Canvas Modes**: **Dark-Void Keying**, **Ellipse**, and **Rounded Rectangle** masks run instantaneously with zero model download.
 - Continuous procedural backdrops (`emerald-studio`, `feet-stage`, `starfield-indigo`, `dim-bg`), feathered rim glow, and behind-subject sticker/text occlusion.
@@ -86,6 +86,12 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
 - **Known weakness**: against beats marked by eye in six of our songs, 224 of 229 (97.8 %) are within 30 ms. Two songs miss the goal of 95 % per song: one cut into pieces (93.7 %) and one with almost no beat (6 of 7). So `scripts/qc/music-test.ts marks` reports two failures. Wrong beats can be corrected by hand or with `fix_beats`.
 - **Ramps that land** (`src/engine/landing.ts`): the speed curve is solved so that a chosen moment of the footage is on screen on a beat.
 - **Follow the music** (`src/engine/musicFollow.ts`): zoom, shake, turn, glow, text size and more move with a drum, the beat or the loudness, the same in preview and export.
+
+### 10. Talking Videos (`src/engine/speech.ts`, `src/engine/faces.ts`, `mcp/talk.ts`)
+- **Words**: Whisper writes down what is said, word by word, in the browser. Nothing is uploaded.
+- **Cuts**: pauses and sentences come out with their captions, and everything that lies over them moves along.
+- **Captions** in three looks follow the words, the cuts and the face, and make room for whatever stands in their place.
+- **Moments**: an AI says "crayon on *black hole*" and gets normal, editable clips, stickers and sounds beside the face (YuNet, MIT, `public/models`).
 
 ## Royalty-Free Style Packs
 

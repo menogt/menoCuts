@@ -68,7 +68,7 @@ export class Editor {
     await page.addInitScript("window.__MENOCUTS_AGENT__ = true; window.__name = (f) => f;");
     try {
       await page.goto(this.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 4, undefined, { timeout: 20_000 });
+      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 5, undefined, { timeout: 20_000 });
     } catch {
       await this.close();
       throw new EditError(
@@ -229,6 +229,21 @@ export class Editor {
   async correctBeats(audioId: string, action: Parameters<AgentBridge["correctBeats"]>[1], at?: number, to?: number): Promise<void> {
     const page = await this.open();
     await page.evaluate(([id, what, a, b]) => (window as unknown as PageWindow).menoCutsAgent.correctBeats(id, what, a, b), [audioId, action, at, to] as const);
+  }
+
+  async hearSpeech(mediaId: string, options: Parameters<AgentBridge["hearSpeech"]>[1], onProgress: (text: string) => void): Promise<void> {
+    const page = await this.open();
+    await this.watched(page, onProgress, page.evaluate(([id, how]) => (window as unknown as PageWindow).menoCutsAgent.hearSpeech(id, how), [mediaId, options] as const));
+  }
+
+  async findFaces(mediaId: string, onProgress: (text: string) => void): Promise<void> {
+    const page = await this.open();
+    await this.watched(page, onProgress, page.evaluate((id) => (window as unknown as PageWindow).menoCutsAgent.findFaces(id), mediaId));
+  }
+
+  async fixWords(mediaId: string, fixes: Array<{ heard: string; right: string }>): Promise<number> {
+    const page = await this.open();
+    return page.evaluate(([id, list]) => (window as unknown as PageWindow).menoCutsAgent.fixWords(id, list), [mediaId, fixes] as const);
   }
 
   /** Runs the app's own Export dialog. Returns what is missing from the video, if anything */

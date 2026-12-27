@@ -9,16 +9,18 @@ import { ConnectAi } from "./ConnectAi";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
 import { Icon } from "./icons";
 import {
-  deleteProject,
   enterEditor,
+  eraseProject,
   isBlankDraft,
   openProject,
   openProjectFile,
   prepareFreshProject,
   refreshHome,
+  restoreProject,
   useProjects,
   type ProjectInfo,
 } from "./projectStore";
+import { ProjectActions } from "./ProjectActions";
 import { TEMPLATES } from "./TemplatesMenu";
 
 const FORMATS: ReadonlyArray<{ id: FormatChoice; label: string }> = [
@@ -87,13 +89,12 @@ function FormatSwitch({ value, onChange }: { value: FormatChoice; onChange: (v: 
 
 /** Calm front door shown on first visit, fresh return visits, or when clicking the logo */
 export function HomeScreen() {
-  const { homeProjects, lockedIds, failedId, notes } = useProjects();
+  const { homeProjects, bin, lockedIds, failedId, notes } = useProjects();
   const openDraft = useEditorStore((s) => s.draft);
   const openHereId = isBlankDraft(openDraft) ? "" : openDraft.id;
 
   const [format, setFormat] = useState<FormatChoice>("auto");
   const [showAll, setShowAll] = useState(false);
-  const [sure, setSure] = useState("");
   const [over, setOver] = useState(false);
   const [busyText, setBusyText] = useState("");
   const [problem, setProblem] = useState("");
@@ -185,15 +186,6 @@ export function HomeScreen() {
     if (!ready) return;
     triggerLoadDemoProject();
     enterEditor();
-  };
-
-  const handleDelete = async (id: string) => {
-    if (sure !== id) {
-      setSure(id);
-      return;
-    }
-    setSure("");
-    await deleteProject(id);
   };
 
   const cardSurface = "rounded-xl border border-hairline bg-surface hover:bg-elevated hover:border-muted/45 transition-colors duration-150";
@@ -321,21 +313,7 @@ export function HomeScreen() {
                         Continue
                       </button>
                     )}
-                    {!isLocked && (
-                      <button
-                        type="button"
-                        aria-label={`Delete project ${continueProject.name}`}
-                        onBlur={() => setSure("")}
-                        onClick={() => void handleDelete(continueProject.id)}
-                        className={`h-11 sm:h-9 px-3 rounded-lg text-[11px] whitespace-nowrap transition-colors duration-150 ${
-                          sure === continueProject.id
-                            ? "bg-red-cta text-white font-semibold"
-                            : "text-muted hover:text-red-text hover:bg-elevated"
-                        }`}
-                      >
-                        {sure === continueProject.id ? "Delete for good?" : "Delete"}
-                      </button>
-                    )}
+                    {!isLocked && <ProjectActions project={continueProject} />}
                   </div>
                 </div>
               </section>
@@ -490,11 +468,10 @@ export function HomeScreen() {
                 {visibleOthers.map((p) => {
                   const isLocked = lockedSet.has(p.id);
                   const isFailed = !isLocked && failedId === p.id;
-                  const confirming = sure === p.id;
                   return (
                     <li
                       key={p.id}
-                      className="group rounded-xl border border-hairline bg-surface hover:border-muted/45 overflow-hidden flex flex-col min-w-0 transition-colors duration-150"
+                      className="group rounded-xl border border-hairline bg-surface hover:border-muted/45 flex flex-col min-w-0 transition-colors duration-150"
                     >
                       <button
                         type="button"
@@ -502,7 +479,7 @@ export function HomeScreen() {
                         onClick={() => void handleOpen(p.id)}
                         className="text-left min-w-0 hover:bg-elevated/50 transition-colors duration-150 disabled:opacity-75"
                       >
-                        <div className="aspect-video w-full bg-field border-b border-hairline overflow-hidden">
+                        <div className="aspect-video w-full rounded-t-xl bg-field border-b border-hairline overflow-hidden">
                           <Thumb src={p.thumb} name={p.name} />
                         </div>
                         <div className="px-2.5 pt-2.5 pb-1 space-y-0.5 min-w-0">
@@ -516,25 +493,11 @@ export function HomeScreen() {
                           {isFailed && <span className="block text-[11px] text-red-text">Did not open last time</span>}
                         </div>
                       </button>
-                      <div className="px-2.5 pb-2 pt-0.5 flex items-center justify-between gap-2">
+                      <div className="pl-2.5 pr-1 pb-1 flex items-center justify-between gap-2">
                         <span className="text-[10px] text-muted/75 truncate">
                           {p.clips} clip{p.clips === 1 ? "" : "s"}
                         </span>
-                        {!isLocked && (
-                          <button
-                            type="button"
-                            aria-label={`Delete project ${p.name}`}
-                            onBlur={() => setSure("")}
-                            onClick={() => void handleDelete(p.id)}
-                            className={`px-1.5 py-0.5 rounded text-[10px] transition-opacity duration-150 ${
-                              confirming
-                                ? "bg-red-cta text-white font-semibold opacity-100"
-                                : "text-muted hover:text-red-text sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100"
-                            }`}
-                          >
-                            {confirming ? "Delete for good?" : "Delete"}
-                          </button>
-                        )}
+                        {!isLocked && <ProjectActions project={p} up />}
                       </div>
                     </li>
                   );
@@ -552,6 +515,29 @@ export function HomeScreen() {
                 </div>
               )}
             </section>
+          )}
+
+          {bin.length > 0 && (
+            <details className="text-xs">
+              <summary className="w-fit cursor-pointer text-muted hover:text-ink">Recently deleted ({bin.length})</summary>
+              <p className="mt-2 text-[11px] text-muted">Kept for 7 days, or shorter if your browser runs out of space.</p>
+              <ul className="mt-2 space-y-1.5">
+                {bin.map((p) => (
+                  <li key={p.id} className="flex items-center gap-3 rounded-lg border border-hairline bg-surface p-1.5">
+                    <span className="w-14 aspect-video shrink-0 overflow-hidden rounded bg-field">
+                      <Thumb src={p.thumb} name={p.name} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-ink" title={p.name}>{p.name}</span>
+                    <button type="button" aria-label={`Restore ${p.name}`} onClick={() => void restoreProject(p.id)} className="h-9 sm:h-7 shrink-0 rounded-md border border-hairline px-2.5 text-ink hover:bg-elevated">
+                      Restore
+                    </button>
+                    <button type="button" aria-label={`Delete ${p.name} for good`} onClick={() => void eraseProject(p.id)} className="h-9 sm:h-7 shrink-0 rounded-md px-2 text-muted hover:text-red-text">
+                      Delete for good
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
 
           {/* Templates (same ones as TemplatesMenu, also visible on phones; non-red dots so red stays on main CTA) */}

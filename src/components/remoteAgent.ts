@@ -8,6 +8,7 @@ import { contactSheet } from "../../mcp/contactSheet";
 import { EditError, footageNamed, footagePart } from "../../mcp/timeline";
 import { createToolbox, pickTimes, text, timesShape, type EditorPort, type ToolSpec } from "../../mcp/tools";
 import { bridge } from "./agentBridge";
+import { exportEnded, exportMoved, exportStarted } from "./exportSignal";
 import { mediaRuntime } from "./mediaRuntime";
 import { playbackClock } from "./playbackClock";
 import { exportProblem, useProjects } from "./projectStore";
@@ -117,6 +118,8 @@ export function remoteTools(): ToolSpec[] {
         mediaRuntime.audioGraph.stop();
         mediaRuntime.setOfflineExportActive(true);
         useProjects.setState({ exporting: true });
+        exportStarted();
+        let ready = false;
         try {
           mediaRuntime.ensureBuffersForDraft(draft);
           const signal = new AbortController().signal;
@@ -124,16 +127,21 @@ export function remoteTools(): ToolSpec[] {
             draft, width, height, fps: Number(fps) as 30 | 60, signal,
             renderFrame: (us, w, h) => mediaRuntime.renderExactOfflineFrame(us, w, h),
             renderAudioBuffer: (onProgress) => mediaRuntime.renderSound(draft, signal, onProgress),
-            onProgress: (_, label) => (state.progress = label),
+            onProgress: (percent, label) => {
+              state.progress = label;
+              exportMoved(percent);
+            },
           });
           const name = `${draft.name.replace(/[^\p{L}\p{N} _-]+/gu, "").trim() || "menoCuts"}.mp4`;
           const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
           link.click();
           setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+          ready = true;
           return `Exported "${name}" (${width} x ${height}, ${(blob.size / 1024 / 1024).toFixed(1)} MB) to the person's Downloads folder${warning ? `. ${warning}` : ""}`;
         } finally {
           mediaRuntime.setOfflineExportActive(false);
           useProjects.setState({ exporting: false });
+          exportEnded(ready ? "ready" : "failed");
           playbackClock.setTimeUs(at);
         }
       });

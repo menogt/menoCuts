@@ -23,7 +23,9 @@ import { PreviewCanvas } from "./PreviewCanvas";
 import { ConnectAi } from "./ConnectAi";
 import { resumeAgentLink, useAgentLink } from "./agentLink";
 import { HomeScreen } from "./HomeScreen";
+import { chimeOn, exportEnded, exportMoved, exportStarted, setChime } from "./exportSignal";
 import { GitHubMark, Icon } from "./icons";
+import { ProjectToast } from "./ProjectActions";
 import { ProjectBar, ProjectBusy, ProjectMenu } from "./ProjectMenu";
 import { enterEditor, exportProblem, saveNow, showHome, startProjects, useProjects } from "./projectStore";
 import { TemplatesMenu } from "./TemplatesMenu";
@@ -39,6 +41,7 @@ export function StudioShell() {
   const [exportFps, setExportFps] = useState<30 | 60>(30);
   const [exportRes, setExportRes] = useState<ExportResolution>("1080p");
   const [exportProgress, setExportProgress] = useState(0);
+  const [chime, setChimeState] = useState(true);
   const [exportStatusLabel, setExportStatusLabel] = useState("Rendering...");
   const [exportDownloadUrl, setExportDownloadUrl] = useState<string | null>(null);
   const [exportDownloadExt, setExportDownloadExt] = useState<"mp4" | "webm">("mp4");
@@ -131,6 +134,13 @@ export function StudioShell() {
     useProjects.setState({ exporting: true });
     return () => useProjects.setState({ exporting: false });
   }, [exportState]);
+
+  // The tab's title tells how far it is, for somebody who is elsewhere meanwhile
+  useEffect(() => {
+    if (exportState === "recording") exportStarted();
+    else exportEnded(exportState === "done" ? "ready" : exportState === "error" ? "failed" : "canceled");
+  }, [exportState]);
+  useEffect(() => exportMoved(exportProgress), [exportProgress]);
 
   // Move focus sensibly back into the editor when leaving Home
   useEffect(() => {
@@ -521,6 +531,7 @@ export function StudioShell() {
       {screen === "booting" && <div aria-hidden="true" className="fixed inset-0 z-40 bg-void" />}
       {homeOpen && <HomeScreen />}
       <ProjectBusy />
+      <ProjectToast />
       <div
         inert={covered || undefined}
         aria-hidden={covered || undefined}
@@ -600,6 +611,7 @@ export function StudioShell() {
             onClick={() => {
               setExportState("idle");
               setExportError(null);
+              setChimeState(chimeOn());
               setExportOpen(true);
             }}
             className="cta h-8 lg:h-7 px-4 rounded-full text-white text-xs font-semibold"
@@ -810,6 +822,19 @@ export function StudioShell() {
                 </div>
               )}
             </div>
+
+            <label className="flex items-center gap-2 text-xs text-muted cursor-pointer">
+              <input
+                type="checkbox"
+                checked={chime}
+                onChange={(e) => {
+                  setChime(e.target.checked);
+                  setChimeState(e.target.checked);
+                }}
+                className="accent-red-brand"
+              />
+              Play a sound when a long export is ready
+            </label>
 
             <div className="p-3 rounded bg-field border border-hairline text-xs space-y-1 text-muted font-mono">
               <p>Project: {draft.name}</p>

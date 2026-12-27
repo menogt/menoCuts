@@ -5,7 +5,7 @@ import { US_PER_SEC } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { Icon } from "./icons";
 import {
-  addMissingFiles, deleteProject, downloadProjectFile, listProjects, listVersions, newProject, openProject, openProjectFile, openVersion,
+  addMissingFiles, continueInCopy, deleteProject, downloadProjectFile, listProjects, listVersions, newProject, openProject, openProjectFile, openVersion,
   useProjects, type ProjectInfo,
 } from "./projectStore";
 
@@ -115,8 +115,9 @@ export function ProjectMenu() {
           </label>
           {message && <p className={`text-[11px] ${status === "problem" ? "text-red-text" : "text-muted"}`}>{message}</p>}
 
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button type="button" className={BUTTON} onClick={() => leave(newProject())}>New</button>
+            <button type="button" className={BUTTON} title="Copies this project and goes on in the copy" onClick={() => leave(continueInCopy())}>Duplicate</button>
             <label className={`${BUTTON} text-center cursor-pointer`}>
               Open file
               <input
@@ -173,7 +174,7 @@ export function ProjectMenu() {
                     }}
                     className={`shrink-0 px-1.5 py-1 rounded text-[10px] ${sure === p.id ? "bg-red-cta text-white" : "text-muted hover:text-red-text"}`}
                   >
-                    {sure === p.id ? "Delete for good?" : "Delete"}
+                    {sure === p.id ? "Delete it?" : "Delete"}
                   </button>
                 </li>
               ))}

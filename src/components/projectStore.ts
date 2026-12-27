@@ -47,6 +47,10 @@ interface ProjectsState {
   lockedIds: string[];
   /** Project id whose previous open crashed before drawing */
   failedId: string;
+  /** Deleted in the last days and still here, newest first */
+  bin: ProjectInfo[];
+  /** A short message over Home and the editor. `undo` is the deleted project it can bring back, `reopen` puts it on screen again */
+  said: { text: string; undo?: string; reopen?: boolean } | null;
   /** A video is being exported, and is lost when the edit goes off the screen */
   exporting: boolean;
 }
@@ -61,10 +65,19 @@ export const useProjects = create<ProjectsState>(() => ({
   homeProjects: [],
   lockedIds: [],
   failedId: "",
+  bin: [],
+  said: null,
   exporting: false,
 }));
 const show = (next: Partial<ProjectsState>) => useProjects.setState(next);
 const notice = (text: string) => useEditorStore.getState().setStatusNotice(text);
+let saidTimer = 0;
+/** Unlike `notice` this also shows on Home */
+export function say(text: string, more: { undo?: string; reopen?: boolean } = {}): void {
+  show({ said: { text, ...more } });
+  window.clearTimeout(saidTimer);
+  saidTimer = window.setTimeout(() => show({ said: null }), more.undo ? 10_000 : 5_000);
+}
 /** Stays on screen until a person has read it */
 const note = (text: string) => show({ notes: [...useProjects.getState().notes.filter((n) => n !== text), text] });
 
@@ -81,6 +94,8 @@ interface StoredProject {
   media: ProjectMedia[];
   /** Keys in "luts" */
   luts: string[];
+  /** Set when a person deleted it. It can be brought back for a few days */
+  deletedAt?: number;
 }
 interface StoredVersion {
   project: string;
@@ -99,6 +114,8 @@ const DB = "menocuts-projects";
 /** An earlier state is kept every few minutes, so a wrong "Clear" can be taken back after a reload too */
 const VERSION_GAP_MS = 5 * 60_000;
 const VERSIONS_KEPT = 12;
+/** So long a deleted project can be brought back, unless its room is needed */
+const BIN_MS = 7 * 24 * 60 * 60_000;
 const SAVE_AFTER_MS = 600;
 const SAVE_AT_LEAST_MS = 4000;
 
@@ -306,6 +323,16 @@ async function packMatte(id: string): Promise<StoredMatte> {
   return { startSec, fps, breaks, frames: pictures };
 }
 
+/** On a full disk, deleted projects go first and the work is tried again */
+async function withRoom<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (err) {
+    if (!isFull(err) || !(await emptyBin())) throw err;
+    return work();
+  }
+}
+
 /** Copies one part into the database, unless it is there. What does not work is remembered in `refused` */
 async function keep({ shelf, key, name, make }: Part): Promise<void> {
   try {
@@ -314,7 +341,7 @@ async function keep({ shelf, key, name, make }: Part): Promise<void> {
       if (shelf !== "luts") show({ message: shelf === "files" ? `Copying ${name} into this browser...` : "Saving cutouts..." });
       const thing = await make();
       if (!thing) throw new Error("This file is gone.");
-      await within([shelf], "readwrite", (s) => void s(shelf).put(thing, key));
+      await withRoom(() => within([shelf], "readwrite", (s) => void s(shelf).put(thing, key)));
     }
     kept.add(key);
   } catch (err) {
@@ -433,7 +460,7 @@ async function save(): Promise<void> {
     if (behind.get(id) === draft) behind.delete(id);
   }
   changed = false;
-  await write(useEditorStore.getState().draft).catch((err) =>
+  await withRoom(() => write(useEditorStore.getState().draft)).catch((err) =>
     show({
       status: "problem",
       message: isFull(err)
@@ -737,7 +764,7 @@ export async function openProject(id: string, options?: { fromHome?: boolean }):
     }
     // Read only now: the tab that had it before may have saved it a moment ago
     const record = await read<StoredProject>("projects", id);
-    if (!record) throw new Error("That project is not in this browser any more.");
+    if (!record || record.deletedAt) throw new Error("That project is not in this browser any more.");
     // Only for the order at the next start, so a full disk must not keep it closed
     await within(["projects"], "readwrite", (s) => void s("projects").put({ ...record, openedAt: Date.now() })).catch(() => {});
     await openRecord(record);
@@ -793,17 +820,26 @@ function toProjectInfo(raw: unknown): ProjectInfo | null {
   }
 }
 
-export async function listProjects(): Promise<ProjectInfo[]> {
+const deletedAt = (raw: unknown): number => {
+  const at = (raw as Partial<StoredProject> | null)?.deletedAt;
+  return typeof at === "number" ? at : 0;
+};
+
+/** What is there, and what was deleted and can still be brought back */
+async function listAll(): Promise<{ projects: ProjectInfo[]; bin: ProjectInfo[] }> {
   try {
     const records = await all<unknown>("projects");
-    return records
-      .map(toProjectInfo)
-      .filter((p): p is ProjectInfo => p !== null)
-      .sort((a, b) => b.savedAt - a.savedAt);
+    const infos = (some: unknown[]) => some.map(toProjectInfo).filter((p): p is ProjectInfo => p !== null);
+    return {
+      projects: infos(records.filter((r) => !deletedAt(r))).sort((a, b) => b.savedAt - a.savedAt),
+      bin: infos(records.filter(deletedAt).sort((a, b) => deletedAt(b) - deletedAt(a))),
+    };
   } catch {
-    return [];
+    return { projects: [], bin: [] };
   }
 }
+
+export const listProjects = async (): Promise<ProjectInfo[]> => (await listAll()).projects;
 
 function liveOpenInfo(): ProjectInfo | null {
   const d = useEditorStore.getState().draft;
@@ -823,14 +859,14 @@ function liveOpenInfo(): ProjectInfo | null {
 
 /** Loads the project list, locks and crash marker for Home, sorted by most recently opened */
 export async function refreshHome(): Promise<void> {
-  const [listed, locked] = await Promise.all([listProjects(), lockedProjectIds()]);
+  const [{ projects: listed, bin }, locked] = await Promise.all([listAll(), lockedProjectIds()]);
   const sorted = [...listed].sort((a, b) => b.openedAt - a.openedAt || b.savedAt - a.savedAt);
   const open = liveOpenInfo();
   const homeProjects = open
     ? [open, ...sorted.filter((p) => p.id !== open.id)]
     : sorted;
   const failedId = recall("localStorage", TRYING);
-  show({ homeProjects, lockedIds: [...locked], failedId });
+  show({ homeProjects, bin, lockedIds: [...locked], failedId });
 }
 
 /** Opens Home while keeping the current project open and saving recent edits */
@@ -839,6 +875,8 @@ export async function showHome(): Promise<void> {
   useEditorStore.getState().setIsPlaying(false);
   await saveNow();
   await refreshHome();
+  // A message about the last click in the editor means nothing here
+  useEditorStore.getState().setStatusNotice(null);
   show({ screen: "home" });
 }
 
@@ -886,40 +924,149 @@ export async function openVersion(savedAt: number): Promise<void> {
     if (!version || !now) throw new Error("That version is not in this browser any more.");
     await within(["projects", "versions"], "readwrite", (s) => {
       s("versions").put({ project: id, savedAt: now.savedAt, record: now } satisfies StoredVersion);
-      s("projects").put({ ...version.record, savedAt: Date.now(), openedAt: Date.now() });
+      s("projects").put({ ...version.record, savedAt: Date.now(), openedAt: Date.now(), deletedAt: undefined });
     });
     await openRecord(version.record);
   });
 }
 
+/** Changes a project that is not open. False when it is gone, or open in another tab */
+async function change(id: string, how: (record: StoredProject) => StoredProject): Promise<StoredProject | null> {
+  const free = await lock(id);
+  if (!free) return null;
+  try {
+    let done: StoredProject | null = null;
+    await within(["projects"], "readwrite", (s) => {
+      s("projects").get(id).onsuccess = (e) => {
+        const record = (e.target as IDBRequest<StoredProject | undefined>).result;
+        if (record) s("projects").put((done = how(record)));
+      };
+    });
+    return done;
+  } finally {
+    free();
+  }
+}
+
+const LOCKED = "That project is open in another tab";
+
+/** Takes a project off the lists. It stays in the browser for some days, so this can be taken back */
 export async function deleteProject(id: string): Promise<void> {
-  if (useProjects.getState().busy) return;
-  if (useEditorStore.getState().draft.id === id) {
+  const { busy, screen } = useProjects.getState();
+  if (busy) return;
+  const open = useEditorStore.getState().draft.id === id;
+  // Bringing it back brings the last change back too. A demo may have taken it off the screen a moment ago
+  if (open || behind.has(id)) await saveNow();
+  if (open) {
     changed = false;
     unsaved = false;
     await newProject();
     if (useEditorStore.getState().draft.id === id) return;
   }
-  // A demo may have taken it off the screen a moment ago
   behind.delete(id);
   await saving;
-  const free = await lock(id);
-  if (!free) return notice("That project is open in another tab, so it was not deleted.");
   try {
-    await within(["projects", "versions"], "readwrite", (s) => {
+    const record = await change(id, (r) => ({ ...r, deletedAt: Date.now() }));
+    if (record) say(`"${record.name}" is deleted.`, { undo: id, reopen: open && screen === "editor" });
+    else if ((await lockedProjectIds()).has(id)) say(`${LOCKED}, so it was not deleted.`);
+  } catch {
+    say("This browser did not let menoCuts delete that project.");
+  }
+  await refreshHome();
+}
+
+export async function restoreProject(id: string, reopen = false): Promise<void> {
+  const record = await change(id, (r) => ({ ...r, deletedAt: undefined })).catch(() => null);
+  if (!record) say("That project could not be brought back.");
+  else say(`"${record.name}" is back.`);
+  await refreshHome();
+  if (record && reopen && isBlank(useEditorStore.getState().draft)) await openProject(id);
+}
+
+/** Removes deleted projects for good, with the files only they needed */
+async function erase(ids: string[]): Promise<boolean> {
+  await within(["projects", "versions"], "readwrite", (s) => {
+    for (const id of ids) {
       s("projects").delete(id);
       s("versions").delete(versionsOf(id));
-    });
-    if (!(await tidy(id))) notice("Deleted. Its media files go at the next start, because menoCuts is open in another tab too.");
+    }
+  });
+  return tidy();
+}
+
+/** Without an id: everything that was deleted */
+export async function eraseProject(id?: string): Promise<void> {
+  if (useProjects.getState().busy) return;
+  await saving;
+  try {
+    const ids = useProjects.getState().bin.map((p) => p.id).filter((one) => !id || one === id);
+    if (!(await erase(ids))) say("Deleted. The media files go at the next start, because menoCuts is open in another tab too.");
   } catch {
-    notice("This browser did not let menoCuts delete that project.");
-  } finally {
-    free();
+    say("This browser did not let menoCuts delete that project.");
   }
   tryAgain();
   // There may be room now for what did not fit before
   if (last || unsaved) saveSoon();
   await refreshHome();
+}
+
+/** The disk is full: what a person deleted goes before anything new is lost. False when there was nothing */
+async function emptyBin(): Promise<boolean> {
+  try {
+    const { bin } = await listAll();
+    if (!bin.length) return false;
+    await erase(bin.map((p) => p.id));
+    show({ bin: [], ...(useProjects.getState().said?.undo ? { said: null } : {}) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function renameProject(id: string, to: string): Promise<void> {
+  const name = to.trim().slice(0, 120);
+  if (!name) return;
+  if (useEditorStore.getState().draft.id === id) {
+    useEditorStore.getState().setProjectName(name);
+    await saveNow();
+  } else if (!(await change(id, (r) => ({ ...r, name, draft: { ...r.draft, name } })).catch(() => null))) {
+    say(`${LOCKED}, so it keeps its name.`);
+  }
+  await refreshHome();
+}
+
+/** Makes a second project from what is saved. Both use the same media files. Returns its id, or "" */
+export async function duplicateProject(id: string): Promise<string> {
+  if (useProjects.getState().busy) return "";
+  const { draft } = useEditorStore.getState();
+  if (draft.id === id || behind.has(id)) await saveNow();
+  try {
+    // A demo nobody has changed is not stored
+    const from = (await read<StoredProject>("projects", id)) ?? (draft.id === id ? recordOf(draft) : undefined);
+    if (!from) throw new Error("gone");
+    const taken = new Set((await listProjects()).map((p) => p.name));
+    const stem = from.name.replace(/ copy( \d+)?$/, "").slice(0, 110);
+    let name = `${stem} copy`;
+    for (let i = 2; taken.has(name); i++) name = `${stem} copy ${i}`;
+    const fresh = createEmptyDraft().id;
+    // Home sorts by when a project was opened, and the copy belongs beside the first
+    const copy: StoredProject = { ...from, id: fresh, name, savedAt: Date.now(), openedAt: from.openedAt - 1, deletedAt: undefined, draft: { ...from.draft, id: fresh, name } };
+    await within(["projects"], "readwrite", (s) => void s("projects").put(copy));
+    await refreshHome();
+    say(`"${name}" is made.`);
+    return fresh;
+  } catch (err) {
+    say(isFull(err) ? "This browser has no room for a copy." : "That project could not be copied.");
+    return "";
+  }
+}
+
+/** Copies the open project and goes on in the copy */
+export async function continueInCopy(): Promise<void> {
+  const { id, name } = useEditorStore.getState().draft;
+  const copy = await duplicateProject(id);
+  if (!copy || (await openProject(copy)) !== "opened") return;
+  say(`This is the copy now. "${name}" stays as it was.`);
 }
 
 /** Every text in a record. Damaged ones keep their files too */
@@ -931,12 +1078,11 @@ function textsIn(value: unknown, found = new Set<unknown>()): Set<unknown> {
 
 /**
  * Removes files that no project needs any more. False when another tab is open: it may still need files
- * that are in no project just now, to undo something. `gone` is a project this tab has just deleted
+ * that are in no project just now, to undo something
  */
-async function tidy(gone = ""): Promise<boolean> {
-  const mine = [LOCK + heldId, LOCK + gone];
+async function tidy(): Promise<boolean> {
   const locks = await navigator.locks?.query();
-  if (locks?.held?.some(({ name = "" }) => name.startsWith(LOCK) && !mine.includes(name))) return false;
+  if (locks?.held?.some(({ name = "" }) => name.startsWith(LOCK) && name !== LOCK + heldId)) return false;
   kept.clear();
   await within(["projects", "versions", "files", "mattes", "luts"], "readwrite", (s) => {
     s("projects").getAll().onsuccess = (p) => {
@@ -954,6 +1100,13 @@ async function tidy(gone = ""): Promise<boolean> {
     };
   });
   return true;
+}
+
+/** At the start: deleted projects whose days are over, then files nobody needs */
+async function clean(): Promise<void> {
+  const over = (await all<StoredProject>("projects")).filter((r) => deletedAt(r) && deletedAt(r) < Date.now() - BIN_MS);
+  if (over.length) await erase(over.map((r) => r.id));
+  else await tidy();
 }
 
 // ---- project files ----
@@ -1161,7 +1314,8 @@ export async function startProjects(): Promise<void> {
   // Only a reload in the same tab reopens its project automatically; fresh visits open Home
   const own = recall("sessionStorage", OPEN);
   if (own) {
-    const record = await read<StoredProject>("projects", own).catch(() => undefined);
+    const found = await read<StoredProject>("projects", own).catch(() => undefined);
+    const record = found?.deletedAt ? undefined : found;
     if (record && recall("localStorage", TRYING) === record.id) {
       letGo();
       await refreshHome();
@@ -1178,7 +1332,7 @@ export async function startProjects(): Promise<void> {
         notice(`"${latest.name}" is back as you left it.`);
       });
       if (reopened && !isBlank(useEditorStore.getState().draft)) {
-        await tidy().catch(() => {});
+        await clean().catch(() => {});
         return;
       }
     }
@@ -1187,5 +1341,5 @@ export async function startProjects(): Promise<void> {
 
   await refreshHome();
   show({ screen: "home" });
-  void tidy().catch(() => {});
+  void clean().catch(() => {});
 }

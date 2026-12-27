@@ -24,6 +24,7 @@ import { mediaRuntime } from "./mediaRuntime";
 import { acceptPlan, dropPlan } from "./MusicSyncPanel";
 import { playbackClock } from "./playbackClock";
 import { projectDrawn } from "./projectStore";
+import { SAFE_ZONES, safePath, type SafeZoneId } from "@/engine/safeZones";
 import { StartScreen } from "./StartScreen";
 
 function getDimensionsForAspect(ratio: AspectRatio): { width: number; height: number } {
@@ -31,6 +32,8 @@ function getDimensionsForAspect(ratio: AspectRatio): { width: number; height: nu
   if (ratio === "1:1") return { width: 720, height: 720 };
   return { width: 960, height: 540 };
 }
+
+const ZONE_KEY = "menocuts-safe-zone";
 
 /** How long the preview keeps drawing at full speed after the last change, and how often it draws once it rests */
 const SETTLE_MS = 1500;
@@ -86,6 +89,15 @@ export function PreviewCanvas() {
 
   const dims = getDimensionsForAspect(draft.aspectRatio);
   const hasVisuals = draft.videoSegments.length > 0;
+  const upright = draft.aspectRatio === "9:16";
+  const [zone, setZone] = useState<SafeZoneId | "">("");
+
+  useEffect(() => {
+    try {
+      const kept = localStorage.getItem(ZONE_KEY) ?? "";
+      if (kept in SAFE_ZONES) setZone(kept as SafeZoneId);
+    } catch {}
+  }, []);
 
   useEffect(() => {
     const updateLabel = (us: number) => {
@@ -487,6 +499,16 @@ export function PreviewCanvas() {
             <canvas ref={glCanvasRef} width={dims.width} height={dims.height} className="block w-full h-full object-contain" aria-label="Live video preview canvas" />
             <canvas ref={overlayCanvasRef} width={dims.width} height={dims.height} className="pointer-events-none absolute inset-0 w-full h-full object-contain" aria-hidden="true" />
 
+            {upright && zone && hasVisuals && (
+              <div data-testid="safe-zone" className="pointer-events-none absolute inset-0">
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full" aria-hidden="true">
+                  <path d={`M0 0H100V100H0Z${safePath(zone)}`} fillRule="evenodd" fill="rgb(10 10 12 / 0.62)" />
+                  <path d={safePath(zone)} fill="none" stroke="white" strokeWidth="1.5" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />
+                </svg>
+                <span className="absolute top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-void/85 px-1.5 py-0.5 text-[10px] text-ink">{SAFE_ZONES[zone].label} covers the dark part</span>
+              </div>
+            )}
+
             {!hasVisuals && <StartScreen />}
 
             {compareSplitEnabled && hasVisuals && (
@@ -589,6 +611,27 @@ export function PreviewCanvas() {
               </optgroup>
             ))}
           </select>
+          {upright && (
+            <span className={`relative ${ROUND} ${zone ? "bg-fx text-teal-200" : ""} focus-within:ring-2 focus-within:ring-red-brand`} title="Show what TikTok, Reels or Shorts cover. It is not in the export">
+              <Icon name="phone" />
+              <select
+                value={zone}
+                aria-label="Safe zone"
+                onChange={(e) => {
+                  setZone(e.target.value as SafeZoneId | "");
+                  try {
+                    localStorage.setItem(ZONE_KEY, e.target.value);
+                  } catch {}
+                }}
+                className="absolute inset-0 w-full h-full cursor-pointer opacity-0"
+              >
+                <option value="">No safe zone</option>
+                {Object.entries(SAFE_ZONES).map(([id, { label }]) => (
+                  <option key={id} value={id}>{label}</option>
+                ))}
+              </select>
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : playerRef.current?.requestFullscreen?.())}

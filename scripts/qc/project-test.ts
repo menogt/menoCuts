@@ -273,7 +273,8 @@ async function main() {
     await list.getByRole("button", { name: /^Delete project/ }).last().click();
     await list.getByRole("button", { name: /^Delete project/ }).last().click();
     await page.waitForTimeout(600);
-    check("a project can be deleted, shared files stay", (await count(page, "projects")) === 1 && (await count(page, "files")) === 4, [await count(page, "projects"), await count(page, "files")]);
+    // It stays for some days, off the lists
+    check("a project can be deleted, shared files stay", (await (await openMenu(page)).getByRole("button", { name: /^Delete project/ }).count()) === 1 && (await count(page, "projects")) === 2 && (await count(page, "files")) === 4, [await count(page, "projects"), await count(page, "files")]);
 
     // ---- the project's name ----
     await (await openMenu(page)).getByLabel("Project name").fill("Typed name");
@@ -354,7 +355,7 @@ async function main() {
     const moved = moments.map((_, i) => difference([whole[i]], [pieces[i]]));
     check("a clip cut twice shows the same frames as before", (await now(page)) === "Typed name: 3" && Math.max(...moved) < 0.5, [await now(page), moved]);
 
-    // ---- two tabs with a project each ----
+    // ---- two tabs with a project each, and one that was deleted before ----
     const tab = await visit(context);
     await importInto(tab, ["red/C0001.mp4", "blue/C0001.mp4"]);
     await clips(tab, 2);
@@ -368,7 +369,7 @@ async function main() {
     await tab.bringToFront();
     await reload(tab);
     const both = [await now(page), await now(tab), await count(tab, "projects")];
-    check("a project that is open in another tab is not deleted, and each tab reloads its own", spared && both.join() === "Typed name: 3,Untitled Project: 2,2", [spared, ...both]);
+    check("a project that is open in another tab is not deleted, and each tab reloads its own", spared && both.join() === "Typed name: 3,Untitled Project: 2,3", [spared, ...both]);
     await page.close();
 
     // ---- two files with the same name, for the other computer ----

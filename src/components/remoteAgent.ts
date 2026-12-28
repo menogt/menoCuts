@@ -123,6 +123,7 @@ export function remoteTools(): ToolSpec[] {
         useProjects.setState({ exporting: true });
         exportStarted();
         let ready = false;
+        let why = "";
         try {
           mediaRuntime.ensureBuffersForDraft(draft);
           const signal = new AbortController().signal;
@@ -141,10 +142,13 @@ export function remoteTools(): ToolSpec[] {
           setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
           ready = true;
           return `Exported "${name}" (${width} x ${height}, ${(blob.size / 1024 / 1024).toFixed(1)} MB) to the person's Downloads folder${warning ? `. ${warning}` : ""}`;
+        } catch (err) {
+          why = err instanceof Error ? err.message : "";
+          throw err;
         } finally {
           mediaRuntime.setOfflineExportActive(false);
           useProjects.setState({ exporting: false });
-          exportEnded(ready ? "ready" : "failed");
+          exportEnded(ready ? "ready" : "failed", why);
           playbackClock.setTimeUs(at);
         }
       });

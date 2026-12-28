@@ -1,5 +1,7 @@
 "use client";
 
+import { count } from "./usage";
+
 /** Tells a person who went to another tab during an export how far it is and when it is ready: in the tab's title and with a sound */
 
 const SOUND_OFF = "menocuts-quiet";
@@ -37,14 +39,16 @@ export function exportStarted(): void {
   title ||= document.title;
   startedAt = Date.now();
   exportMoved(0);
+  count("export", "", true);
 }
 
 export function exportMoved(percent: number): void {
   if (startedAt) document.title = `${Math.round(percent)} % - Exporting`;
 }
 
-export function exportEnded(how: "ready" | "failed" | "canceled"): void {
+export function exportEnded(how: "ready" | "failed" | "canceled", why = ""): void {
   if (!startedAt) return;
+  count(how === "ready" ? "exported" : how === "failed" ? "export-failed" : "canceled", why, true);
   const long = Date.now() - startedAt > LONG_MS;
   startedAt = 0;
   // The title stays until the person comes back to this tab

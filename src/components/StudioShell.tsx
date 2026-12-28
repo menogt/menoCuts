@@ -21,6 +21,7 @@ import { LeftLibraryPanel } from "./LeftLibraryPanel";
 import { mediaRuntime } from "./mediaRuntime";
 import { PreviewCanvas } from "./PreviewCanvas";
 import { ConnectAi } from "./ConnectAi";
+import { askForFeedback, FeedbackDialog } from "./Feedback";
 import { resumeAgentLink, useAgentLink } from "./agentLink";
 import { HomeScreen } from "./HomeScreen";
 import { chimeOn, exportEnded, exportMoved, exportStarted, setChime } from "./exportSignal";
@@ -30,6 +31,7 @@ import { ProjectBar, ProjectBusy, ProjectMenu } from "./ProjectMenu";
 import { enterEditor, exportProblem, saveNow, showHome, startProjects, useProjects } from "./projectStore";
 import { TemplatesMenu } from "./TemplatesMenu";
 import { TimelinePanel } from "./TimelinePanel";
+import { startCounting } from "./usage";
 
 export function StudioShell() {
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -94,6 +96,7 @@ export function StudioShell() {
   // Auto-load royalty-free Style Packs (?pack=emerald|obsidian) or archived study demos (?amv=xenoz|rztrc)
   useEffect(() => {
     if (typeof window === "undefined") return;
+    startCounting();
     resumeAgentLink();
     void startProjects();
     const params = new URLSearchParams(window.location.search);
@@ -138,7 +141,7 @@ export function StudioShell() {
   // The tab's title tells how far it is, for somebody who is elsewhere meanwhile
   useEffect(() => {
     if (exportState === "recording") exportStarted();
-    else exportEnded(exportState === "done" ? "ready" : exportState === "error" ? "failed" : "canceled");
+    else exportEnded(exportState === "done" ? "ready" : exportState === "error" ? "failed" : "canceled", exportError ?? "");
   }, [exportState]);
   useEffect(() => exportMoved(exportProgress), [exportProgress]);
 
@@ -532,6 +535,7 @@ export function StudioShell() {
       {homeOpen && <HomeScreen />}
       <ProjectBusy />
       <ProjectToast />
+      <FeedbackDialog />
       <div
         inert={covered || undefined}
         aria-hidden={covered || undefined}
@@ -579,6 +583,13 @@ export function StudioShell() {
           >
             <GitHubMark />
           </a>
+          <button
+            type="button"
+            onClick={askForFeedback}
+            className="hidden md:inline-flex items-center h-8 lg:h-7 px-2 rounded text-xs text-muted hover:text-ink hover:bg-elevated"
+          >
+            Feedback
+          </button>
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
@@ -884,6 +895,10 @@ export function StudioShell() {
                     Download Video (.{exportDownloadExt})
                   </a>
                 )}
+                <p className="text-[11px] text-muted">
+                  How did it go?{" "}
+                  <button type="button" onClick={askForFeedback} className="text-ink underline underline-offset-2">Tell us</button>
+                </p>
               </div>
             )}
 

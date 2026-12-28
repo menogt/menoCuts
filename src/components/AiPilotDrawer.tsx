@@ -10,6 +10,7 @@ import { footageMaterials } from "@/engine/aiDirectorRecut";
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
 import { US_PER_SEC, type DraftDocument, type SceneCuts, type VideoSegment } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
+import { count } from "./usage";
 import { Icon } from "./icons";
 import { mediaRuntime } from "./mediaRuntime";
 import { scanSceneCuts } from "./sceneCuts";
@@ -217,6 +218,7 @@ export function AiPilotDrawer() {
         return;
       }
       const scanning = scanSceneCuts(start.draft, controller.signal).catch(() => new Map<string, SceneCuts>());
+      count("pilot");
       const reply = await askServer(
         {
           prompt: brief,

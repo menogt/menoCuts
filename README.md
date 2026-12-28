@@ -69,6 +69,7 @@ Modern short-form edits and high-impact AMVs rely on techniques that normally re
 - **Master HD MP4 (Browser WebCodecs + `mediabunny`)**: Default on both cloud and local builds. Encodes deterministic locked 30/60 fps H.264 MP4 + 48 kHz stereo AAC/Opus directly on the user's browser GPU with zero server compute and zero FFmpeg install.
 - **Quick Live WebM (Fallback)**: Client-side `canvas.captureStream` + Web Audio `MediaRecorder` fallback for browsers lacking WebCodecs `VideoEncoder`.
 - **Local FFmpeg (Optional Dev Mode)**: Appears only on `localhost` via `/api/offline-export`.
+- **Counting and feedback** (`src/components/usage.ts`, `Feedback.tsx`): steps such as "added a clip" or "export failed", without cookies, names or content, and only until somebody switches it off. A project is sent only with a ticked box. The numbers are kept by the relay (menopixels-mcp).
 - **Finishing**: the AI measures loudness, voice against music and the colours of every shot, and repairs them (`src/engine/soundCheck.ts`, `colorCheck.ts`). Music can dip by itself while somebody speaks (`voiceDuck.ts`).
 - Every mode mixes the song, voice and SFX with the clips' own sound, following each clip's trim, speed, volume and mutes (`src/engine/clipSound.ts`).
 

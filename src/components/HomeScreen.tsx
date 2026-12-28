@@ -6,6 +6,7 @@ import { US_PER_SEC } from "@/engine/types";
 import { useEditorStore } from "@/store/useEditorStore";
 import { useAgentLink } from "./agentLink";
 import { ConnectAi } from "./ConnectAi";
+import { askForFeedback } from "./Feedback";
 import { importMediaFiles, triggerLoadDemoProject } from "./fileImporter";
 import { Icon } from "./icons";
 import {
@@ -589,6 +590,10 @@ export function HomeScreen() {
               <a className="underline underline-offset-2 hover:text-ink" href="https://www.menopixels.studio/terms" target="_blank" rel="noopener">
                 Terms
               </a>
+              <span aria-hidden="true">·</span>
+              <button type="button" className="underline underline-offset-2 hover:text-ink" onClick={askForFeedback}>
+                Feedback
+              </button>
             </p>
           </footer>
         </div>

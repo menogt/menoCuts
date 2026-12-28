@@ -179,6 +179,15 @@ export function PreviewCanvas() {
   }, [isPlaying, draft.audioSegments.length, draft.trackControls.audio.muted]);
 
   useEffect(() => {
+    const allow = () => mediaRuntime.allowSound();
+    const taps = ["click", "touchend", "keydown"];
+    for (const tap of taps) window.addEventListener(tap, allow, true);
+    return () => {
+      for (const tap of taps) window.removeEventListener(tap, allow, true);
+    };
+  }, []);
+
+  useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
     let shown: unknown[] = [];
@@ -372,7 +381,8 @@ export function PreviewCanvas() {
         const input = driveSync(composeFrame(active, plan, playUs, settings, scratch), (r) =>
           mediaRuntime.syncVideoFrame(r.materialId, r.sec, state.isPlaying, r.rate, r.volume, r.muted, r.owner, r.range)
         );
-        if (state.isPlaying) primeUpcoming(active, plan, playUs);
+        // Also when the playhead has come to rest, so the clips after it are ready when Play is pressed
+        if (state.isPlaying || now - changedAt > 300) primeUpcoming(active, playUs, state.isPlaying);
         mediaRuntime.endLiveFrame();
 
         comp.render({ ...input, compareSplitX: state.compareSplitEnabled ? state.compareSplitX : -1 });

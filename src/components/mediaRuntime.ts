@@ -18,6 +18,8 @@ import { analyzeSong } from "./songAnalysis";
 /**
  * Client-only media runtime with glitch-free HTMLVideoElement playback management:
  * - Actually calls video.play() during playback instead of seeking a paused video 7x/sec
+ * - A decoder that is late catches up by playing faster. It only seeks when that is quicker, and then ahead of the
+ *   playhead, because in files with few key frames a seek takes so long that the next one would be due at once
  * - Queues scrub seeks while video.seeking === true to prevent keyframe decoder stalls
  * - Holds last-valid decoded frame per video so seeking never flashes black
  * - Keeps a small decoder pool per material so both sides of a cut can move at once
@@ -73,9 +75,15 @@ interface ManagedVideo {
   hasValidFrame: boolean;
   /** Source time of lastFrameCanvas */
   frameSec: number;
+  /** When the seek that is under way began */
+  seekAt: number;
+  /** The browser does not let this one be heard before the person taps (iPhone, or a page nobody clicked yet) */
+  refused: boolean;
   /** Segment currently driving this decoder */
   owner: string | null;
   usedTick: number;
+  /** Last drawing that showed it. The others are being made ready */
+  shownTick: number;
 }
 
 export interface MediaFrame {
@@ -93,8 +101,13 @@ interface HiddenReader {
   next: WrappedCanvas | null;
 }
 
-const MAX_LIVE_DECODERS = 3;
+/** Video elements for each file. Short cuts need several clips ahead, but phones have few decoders */
+const MAX_LIVE_DECODERS = typeof navigator !== "undefined" && (/Android|iPhone|iPad/.test(navigator.userAgent) || navigator.maxTouchPoints > 1) ? 4 : 6;
+/** For clips ahead. More at a time slow each other down, and the clip that is needed first comes too late */
+const MAX_SEEKS = 2;
 const MAX_PLAY_RATE = 8;
+/** Browsers play no slower than this. Below it the picture is moved by seeking */
+const MIN_LIVE_RATE = 0.0625;
 
 interface GeneratedMatteEntry {
   startSec: number;
@@ -178,6 +191,8 @@ class MediaRuntime {
   private exactVideos = new Map<string, ManagedVideo>();
   private exactQueue = new Map<string, Promise<unknown>>();
   private liveTick = 0;
+  /** Seconds a seek takes in each file, as measured */
+  private seekCost = new Map<string, number>();
   private imageEls = new Map<string, HTMLImageElement>();
   private generatedMattes = new Map<string, GeneratedMatteEntry>();
   private objectUrls = new Map<string, string>();
@@ -299,7 +314,7 @@ class MediaRuntime {
     if (!entry) {
       const url = this.objectUrls.get(materialId);
       if (!url) return null;
-      entry = this.createDecoder(url);
+      entry = this.createDecoder(url, materialId);
       this.exactVideos.set(materialId, entry);
     }
     const v = entry.el;
@@ -633,7 +648,7 @@ class MediaRuntime {
     thumbnailUrl: string;
   }> {
     return new Promise((resolve, reject) => {
-      const entry = this.createDecoder(objectUrl);
+      const entry = this.createDecoder(objectUrl, id);
       const video = entry.el;
 
       let settled = false;
@@ -643,8 +658,8 @@ class MediaRuntime {
         this.snapshotVideoFrame(entry);
         this.objectUrls.set(id, objectUrl);
         this.lengths.set(id, video.duration);
-        // Second decoder is warmed up front so the first transition has a live handle
-        this.videos.set(id, [entry, this.createDecoder(objectUrl)]);
+        // More are made when clips ahead need them: phones allow only a few video elements in all
+        this.videos.set(id, [entry]);
         const fallbackW = video.videoWidth || 1280;
         const fallbackH = video.videoHeight || 720;
         void displayVideoSize(objectUrl, fallbackW, fallbackH).then(({ width, height }) =>
@@ -692,7 +707,7 @@ class MediaRuntime {
     });
   }
 
-  private createDecoder(objectUrl: string): ManagedVideo {
+  private createDecoder(objectUrl: string, materialId: string): ManagedVideo {
     const video = document.createElement("video");
     video.src = objectUrl;
     video.playsInline = true;
@@ -706,19 +721,26 @@ class MediaRuntime {
       lastFrameCanvas: document.createElement("canvas"),
       hasValidFrame: false,
       frameSec: 0,
+      seekAt: 0,
+      refused: false,
       owner: null,
       usedTick: -1,
+      shownTick: -1,
     };
 
     // Drain queued scrub seeks cleanly on 'seeked' so we never flood the decoder
     video.addEventListener("seeked", () => {
       this.snapshotVideoFrame(entry);
+      if (entry.seekAt) {
+        const took = Math.min(3, (performance.now() - entry.seekAt) / 1000);
+        const known = this.seekCost.get(materialId);
+        this.seekCost.set(materialId, known === undefined ? took : (known + took) / 2);
+        entry.seekAt = 0;
+      }
       if (entry.pendingSeekSec !== null) {
         const nextTarget = entry.pendingSeekSec;
         entry.pendingSeekSec = null;
-        if (Math.abs(video.currentTime - nextTarget) > 0.008) {
-          video.currentTime = nextTarget;
-        }
+        if (Math.abs(video.currentTime - nextTarget) > 0.008) this.seek(entry, nextTarget);
       }
     });
     return entry;
@@ -739,7 +761,12 @@ class MediaRuntime {
     }
   }
 
-  /** The decoder already driving `owner`, else the idle one parked closest to the target */
+  private seek(entry: ManagedVideo, sec: number): void {
+    entry.seekAt = performance.now();
+    entry.el.currentTime = sec;
+  }
+
+  /** The decoder already driving `owner`, else the idle one parked closest to the target. Null when all are busy */
   private acquireDecoder(materialId: string, owner: string, targetSec: number): ManagedVideo | null {
     const pool = this.videos.get(materialId);
     if (!pool) return null;
@@ -749,10 +776,11 @@ class MediaRuntime {
       entry = pool.filter((e) => e.usedTick !== this.liveTick).sort((a, b) => distance(a) - distance(b))[0];
       const url = this.objectUrls.get(materialId);
       if (!entry && url && pool.length < MAX_LIVE_DECODERS) {
-        entry = this.createDecoder(url);
+        entry = this.createDecoder(url, materialId);
+        entry.refused = pool.some((e) => e.refused);
         pool.push(entry);
       }
-      entry ??= pool[0];
+      if (!entry) return null;
       entry.owner = owner;
       entry.pendingSeekSec = null;
     }
@@ -766,8 +794,31 @@ class MediaRuntime {
       // Queue the latest position instead of flooding the decoder
       entry.pendingSeekSec = sec;
     } else if (Math.abs(v.currentTime - sec) > tolerance) {
-      v.currentTime = sec;
+      this.seek(entry, sec);
     }
+  }
+
+  /** Called inside a tap or key press, where browsers let a video be heard from then on */
+  public allowSound(): void {
+    for (const pool of this.videos.values()) {
+      for (const entry of pool) {
+        if (!entry.refused) continue;
+        const idle = entry.el.paused;
+        entry.refused = false;
+        entry.el.play().catch(() => {});
+        if (idle) entry.el.pause();
+      }
+    }
+  }
+
+  /** Plays, without sound where the browser refuses it. A silent picture is better than one that stands still */
+  private play(entry: ManagedVideo): void {
+    entry.el.play()?.catch((err: unknown) => {
+      // Any other reason, such as a pause that came in between, is not about sound
+      if (!(err instanceof DOMException) || err.name !== "NotAllowedError") return;
+      entry.refused = true;
+      entry.el.muted = true;
+    });
   }
 
   public beginLiveFrame(): void {
@@ -784,7 +835,23 @@ class MediaRuntime {
   }
 
   /** Park an idle decoder on an upcoming clip's first frame so the cut doesn't wait on a seek */
-  public primeVideo(materialId: string, owner: string, targetSec: number): void {
+  public primeVideo(materialId: string, owner: string, targetSec: number, isPlaying: boolean): void {
+    // On show right now, in an edit so short that it is also the next one
+    const mine = this.videos.get(materialId)?.find((e) => e.owner === owner);
+    if (mine?.usedTick === this.liveTick) return;
+    if (!mine) {
+      let seeks = 0;
+      let late = false;
+      for (const pool of this.videos.values()) {
+        for (const e of pool) {
+          if (!e.el.seeking && e.el.readyState > 0) continue;
+          if (e.shownTick === this.liveTick) late = true;
+          else seeks++;
+        }
+      }
+      // What is on show comes first. While it plays one more goes on, or the next clip would be late as well
+      if (seeks >= (late ? Number(isPlaying) : MAX_SEEKS)) return;
+    }
     const entry = this.acquireDecoder(materialId, owner, targetSec);
     if (!entry) return;
     if (!entry.el.paused) entry.el.pause();
@@ -806,41 +873,45 @@ class MediaRuntime {
     range: [number, number] = [0, Infinity]
   ): MediaFrame | null {
     const entry = this.acquireDecoder(materialId, owner, targetSec);
-    if (!entry) return null;
+    if (!entry) return this.cachedFrame(materialId, targetSec, range);
+    entry.shownTick = this.liveTick;
     const v = entry.el;
     const dur = this.lengthOf(materialId, v);
     const clampedTarget = Math.max(0, Math.min(dur - 0.02, targetSec));
     // play() on an ended element restarts from zero, so the tail is seek-driven too
-    const seekDriven = playbackRate < MIN_PLAY_RATE || clampedTarget > dur - 0.08;
+    const seekDriven = playbackRate < MIN_LIVE_RATE || clampedTarget > dur - 0.08;
     const inRange = (sec: number) => sec >= range[0] - 0.03 && sec <= range[1] + 0.03;
-    // A lagging decoder may be a little behind, but never in the neighbouring shot
-    const strayed = !inRange(v.currentTime);
 
     if (isPlaying && !seekDriven) {
-      v.muted = muted;
+      // Slower than MIN_PLAY_RATE the export leaves the sound out as well
+      const silent = muted || entry.refused || playbackRate < MIN_PLAY_RATE;
+      if (v.muted !== silent) v.muted = silent;
       v.volume = Math.max(0, Math.min(1, volume));
+      entry.pendingSeekSec = null;
 
-      const drift = clampedTarget - v.currentTime;
-      // Silent decoders can be re-timed freely; audible ones only jump on large drift
-      const limit = muted ? 0.2 : 0.42;
-      if (!v.seeking && (strayed || Math.abs(drift) > limit || (v.paused && Math.abs(drift) > 0.04))) {
-        v.currentTime = clampedTarget;
+      // How late the picture is, in seconds of the edit
+      const late = (clampedTarget - v.currentTime) / playbackRate;
+      const cost = this.seekCost.get(materialId) ?? 0.15;
+      const limit = Math.max(silent ? 0.25 : 0.42, Math.min(1.5, cost * 1.5));
+      const strayed = !inRange(v.currentTime);
+      // Ahead, it waits for the playhead: seeking back would only make it late
+      const early = !v.seeking && late < -limit && late > -1.5 && !strayed;
+      // A clip that is over before the seek is done is let go, so the ones after it are not late too
+      const hopeless = !v.seeking && strayed && (range[1] - clampedTarget) / playbackRate < cost * 0.8;
+      // A little past the last frame of the clip the cut is about to come
+      const waits = early || hopeless || (!v.seeking && v.currentTime > range[1] && late > -limit);
+      // Late is fine for a moment, but never in the neighbouring shot
+      if (!v.seeking && !waits && (strayed || Math.abs(late) > limit)) {
+        // To where the playhead will be when the seek is done
+        this.seek(entry, Math.max(clampedTarget, Math.min(range[1] - 0.05, dur - 0.1, clampedTarget + cost * playbackRate)));
       }
-      const catchUp = muted && !v.seeking ? Math.max(-0.2, Math.min(0.2, drift * 1.5)) : 0;
-      const safeRate = Math.max(MIN_PLAY_RATE, Math.min(MAX_PLAY_RATE, playbackRate * (1 + catchUp)));
-      if (Math.abs(v.playbackRate - safeRate) > 0.01) {
-        v.playbackRate = safeRate;
-      }
-      if (v.paused) {
-        const p = v.play();
-        if (p) {
-          p.catch(() => {
-            // Autoplay fallback if browser blocks unmuted video before user gesture
-            v.muted = true;
-            void v.play().catch(() => {});
-          });
-        }
-      }
+      const most = silent ? 0.6 : 0.15;
+      const catchUp = v.seeking ? 0 : Math.max(-most, Math.min(most, late * 2));
+      const safeRate = Math.max(MIN_LIVE_RATE, Math.min(MAX_PLAY_RATE, playbackRate * (1 + catchUp)));
+      if (Math.abs(v.playbackRate - safeRate) > 0.02 * playbackRate) v.playbackRate = safeRate;
+      if (waits) {
+        if (!v.paused) v.pause();
+      } else if (v.paused) this.play(entry);
     } else {
       if (!v.paused) v.pause();
       this.seekWhenIdle(entry, clampedTarget, isPlaying ? 0.008 : 0.03);
@@ -851,14 +922,20 @@ class MediaRuntime {
       this.snapshotVideoFrame(entry);
       return { source: v, width: v.videoWidth || 1280, height: v.videoHeight || 720 };
     }
-    // Any sibling's cache may be closer to the target than this decoder's own
+    return this.cachedFrame(materialId, clampedTarget, range, entry);
+  }
+
+  /** The best picture any decoder of this file has kept */
+  private cachedFrame(materialId: string, targetSec: number, range: [number, number], own?: ManagedVideo): MediaFrame | null {
+    const inRange = (sec: number) => sec >= range[0] - 0.03 && sec <= range[1] + 0.03;
     const cached = (this.videos.get(materialId) ?? [])
       .filter((e) => e.hasValidFrame)
-      // Frames from this clip's own span win over merely nearer ones
+      // Frames from this clip's own span win, and another clip that is on show now comes last
       .sort(
         (a, b) =>
           Number(inRange(b.frameSec)) - Number(inRange(a.frameSec)) ||
-          Math.abs(a.frameSec - clampedTarget) - Math.abs(b.frameSec - clampedTarget)
+          Number(a !== own && a.shownTick === this.liveTick) - Number(b !== own && b.shownTick === this.liveTick) ||
+          Math.abs(a.frameSec - targetSec) - Math.abs(b.frameSec - targetSec)
       )[0];
     if (cached) {
       return {
@@ -1015,6 +1092,7 @@ class MediaRuntime {
     this.generatedMattes.delete(id);
     this.sources.delete(id);
     this.lengths.delete(id);
+    this.seekCost.delete(id);
     this.audioGraph.dropBuffer(id);
     const url = this.objectUrls.get(id);
     if (url) {

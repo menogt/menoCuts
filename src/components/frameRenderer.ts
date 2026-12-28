@@ -711,19 +711,28 @@ export function drawTopOverlay(
   }
 }
 
-/** Warm up the next clip's decoders shortly before its cut (or transition) begins */
-export function primeUpcoming(draft: DraftDocument, plan: FramePlan, playUs: number): void {
-  const next = plan.next;
-  if (!next || plan.from || plan.to !== plan.main) return;
-  const lead = next.transitionIn.kind !== "none" ? next.transitionIn.durationUs * 0.5 : 0;
-  const startUs = next.targetRange.startUs - lead;
-  if (startUs - playUs > 1_200_000) return;
-  const mat = draft.materials.videos.find((m) => m.id === next.materialId);
-  if (mat?.kind !== "video") return;
-  const { sec } = sampleSource(next, startUs, mat.durationUs / US_PER_SEC);
-  mediaRuntime.primeVideo(mat.id, next.id, sec);
-  const mask = next.mask;
-  if (mask?.kind === "ai-matte" && mask.matteMaterialId && !mediaRuntime.isGeneratedMatte(mask.matteMaterialId)) {
-    mediaRuntime.primeVideo(mask.matteMaterialId, `${next.id}:matte`, sec + (mask.matteOffsetSec ?? 0));
+/** How far ahead clips are made ready. A seek in a file with few key frames can take over a second */
+const PRIME_US = 3 * US_PER_SEC;
+
+/** Parks decoders on the first frames of the clips that come next on both tracks, the nearest first */
+export function primeUpcoming(draft: DraftDocument, playUs: number, isPlaying: boolean): void {
+  const startOf = (seg: VideoSegment) =>
+    seg.targetRange.startUs - (seg.trackIndex === 0 && seg.transitionIn.kind !== "none" ? seg.transitionIn.durationUs * 0.5 : 0);
+  // After the end it plays from the start again
+  const wait = (seg: VideoSegment) => startOf(seg) - playUs + (startOf(seg) > playUs ? 0 : draft.durationUs);
+  const coming = draft.videoSegments
+    .filter((s) => wait(s) <= PRIME_US)
+    .sort((a, b) => wait(a) - wait(b))
+    .slice(0, 6);
+  for (const seg of coming) {
+    if (seg.trackIndex === 0 ? draft.trackControls.v1.hidden : draft.trackControls.v2.hidden) continue;
+    const mat = draft.materials.videos.find((m) => m.id === seg.materialId);
+    if (mat?.kind !== "video") continue;
+    const { sec } = sampleSource(seg, startOf(seg), mat.durationUs / US_PER_SEC);
+    mediaRuntime.primeVideo(mat.id, seg.id, sec, isPlaying);
+    const mask = seg.mask;
+    if (mask?.kind === "ai-matte" && mask.matteMaterialId && !mediaRuntime.isGeneratedMatte(mask.matteMaterialId)) {
+      mediaRuntime.primeVideo(mask.matteMaterialId, `${seg.id}:matte`, sec + (mask.matteOffsetSec ?? 0), isPlaying);
+    }
   }
 }

@@ -4,8 +4,9 @@ import { addBeat, barStartsAt, doubleBeats, foundBeats, halveBeats, moveBeat, ne
 import { runClientImageMatte, runClientVideoMatte } from "@/engine/clientMatting";
 import { parseCubeLut } from "@/engine/colorMath";
 import { addedFonts, addFont } from "@/engine/fonts";
-import { readProjectFile, type ProjectFile } from "@/engine/projectFile";
+import { readProjectFile, toBase64, type ProjectFile } from "@/engine/projectFile";
 import { US_PER_SEC, type BeatMap, type DraftDocument, type SfxKind } from "@/engine/types";
+import type { SoundReading } from "@/engine/soundCheck";
 import { useEditorStore } from "@/store/useEditorStore";
 import { importMediaFiles } from "./fileImporter";
 import type { FootageParts } from "./footageScan";
@@ -32,7 +33,7 @@ export type BeatAction = keyof typeof BEAT_ACTIONS;
  * so every agent edit shows up in the editor and in its undo history.
  */
 export interface AgentBridge {
-  version: 5;
+  version: 6;
   /** Text shown while a cutout is being made */
   progress: string;
   getDraft: () => DraftDocument;
@@ -60,6 +61,11 @@ export interface AgentBridge {
   hearSpeech: (mediaId: string, options: HearOptions) => Promise<void>;
   findFaces: (mediaId: string) => Promise<void>;
   fixWords: (mediaId: string, fixes: Array<{ heard: string; right: string }>) => number;
+  /** Small pictures of footage, null where there is none. They are only measured and never shown */
+  footagePixels: (mediaId: string, times: number[]) => Promise<Array<{ width: number; height: number; data: string } | null>>;
+  /** The finished sound of a project with the media that is open here */
+  measureSound: (draft: DraftDocument, target?: number) => Promise<SoundReading>;
+  loudestMoment: (mediaId: string, from: number, to: number) => number | null;
   /** The whole edit; the MCP server adds where the files are */
   saveProject: () => Promise<ProjectFile>;
   /** Replaces the open project. `order` says which of the files belongs to which media item */
@@ -73,7 +79,7 @@ const tell = (text: string) => {
 };
 
 export const bridge: AgentBridge = {
-  version: 5,
+  version: 6,
   progress: "",
   getDraft: () => useEditorStore.getState().draft,
 
@@ -184,6 +190,31 @@ export const bridge: AgentBridge = {
   hearSpeech: (mediaId, options) => ensureSpeech(mediaId, tell, options).finally(() => (bridge.progress = "")),
   findFaces: (mediaId) => ensureFaces(mediaId, tell).finally(() => (bridge.progress = "")),
   fixWords,
+
+  footagePixels: async (mediaId, times) => {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    const out: Array<{ width: number; height: number; data: string } | null> = [];
+    for (const t of times) {
+      const image = mediaRuntime.getImageElement(mediaId);
+      const frame = image ? { source: image, width: image.naturalWidth, height: image.naturalHeight } : await mediaRuntime.seekVideoExact(mediaId, t);
+      if (!frame) {
+        out.push(null);
+        continue;
+      }
+      const [width, height] = frame.width >= frame.height ? [96, Math.max(1, Math.round((96 * frame.height) / frame.width))] : [Math.max(1, Math.round((96 * frame.width) / frame.height)), 96];
+      Object.assign(canvas, { width, height });
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(frame.source, 0, 0, width, height);
+      const { data } = ctx.getImageData(0, 0, width, height);
+      const rgb = new Uint8Array(width * height * 3);
+      for (let i = 0, k = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) rgb[k++] = data[i + c];
+      out.push({ width, height, data: toBase64(rgb) });
+    }
+    return out;
+  },
+  measureSound: (draft, target) => mediaRuntime.measureSound(draft, target),
+  loudestMoment: (mediaId, from, to) => mediaRuntime.loudestMoment(mediaId, from, to),
 
   saveProject: currentProjectFile,
 

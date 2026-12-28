@@ -532,6 +532,16 @@ export function InspectorPanel() {
                 }
               />
               <SliderRow
+                id="aud-seg-voice"
+                label="Quieter Under Voice"
+                value={selectedAudioSeg.underVoiceDb ?? 0}
+                min={0}
+                max={18}
+                step={0.5}
+                display={selectedAudioSeg.underVoiceDb ? `-${selectedAudioSeg.underVoiceDb} dB` : "Off"}
+                onChange={(underVoiceDb) => updateAudioSegment(selectedAudioSeg.id, { underVoiceDb: underVoiceDb || undefined })}
+              />
+              <SliderRow
                 id="aud-seg-spd"
                 label="Audio Speed"
                 value={selectedAudioSeg.speed}
@@ -610,6 +620,16 @@ export function InspectorPanel() {
               </div>
 
               <div className="pt-2 border-t border-hairline space-y-2.5">
+                <SliderRow
+                  id="aud-master"
+                  label="Whole Video Level"
+                  value={draft.audioSettings.gainDb ?? 0}
+                  min={-24}
+                  max={24}
+                  step={0.5}
+                  display={`${(draft.audioSettings.gainDb ?? 0) > 0 ? "+" : ""}${draft.audioSettings.gainDb ?? 0} dB`}
+                  onChange={(gainDb) => updateAudioSettings({ gainDb: gainDb || undefined })}
+                />
                 <label className="flex items-center justify-between text-xs text-muted">
                   <span>Master Loudness Limiter (-2 dB)</span>
                   <input

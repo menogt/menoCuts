@@ -20,6 +20,7 @@ import {
 } from "./frameRenderer";
 import { installAgentBridge } from "./agentBridge";
 import { Icon } from "./icons";
+import { dbToGain, voiceSpans } from "@/engine/voiceDuck";
 import { mediaRuntime } from "./mediaRuntime";
 import { acceptPlan, dropPlan } from "./MusicSyncPanel";
 import { playbackClock } from "./playbackClock";
@@ -347,7 +348,8 @@ export function PreviewCanvas() {
           playUs,
           true,
           active.trackControls.audio.muted,
-          active.audioSettings
+          active.audioSettings,
+          voiceSpans(active)
         );
       }
 
@@ -379,7 +381,7 @@ export function PreviewCanvas() {
 
         mediaRuntime.beginLiveFrame();
         const input = driveSync(composeFrame(active, plan, playUs, settings, scratch), (r) =>
-          mediaRuntime.syncVideoFrame(r.materialId, r.sec, state.isPlaying, r.rate, r.volume, r.muted, r.owner, r.range)
+          mediaRuntime.syncVideoFrame(r.materialId, r.sec, state.isPlaying, r.rate, r.volume * dbToGain(active.audioSettings.gainDb ?? 0), r.muted, r.owner, r.range)
         );
         // Also when the playhead has come to rest, so the clips after it are ready when Play is pressed
         if (state.isPlaying || now - changedAt > 300) primeUpcoming(active, playUs, state.isPlaying);

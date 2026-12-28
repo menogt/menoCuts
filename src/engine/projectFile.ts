@@ -446,6 +446,7 @@ export function repairDraft(damaged: unknown, keepPreviews = false): { draft: Dr
 
   const draft = fit(raw, createEmptyDraft());
   if (!["16:9", "9:16", "1:1"].includes(draft.aspectRatio)) draft.aspectRatio = "16:9";
+  if (!isNumber(draft.audioSettings.gainDb ?? 0) || Math.abs(draft.audioSettings.gainDb ?? 0) > 40) delete draft.audioSettings.gainDb;
   if (draft.fps < 1 || draft.fps > 240) draft.fps = 30;
   draft.activeAudioId = textOf(raw.activeAudioId) ?? null;
   draft.videoSegments = keep("videoSegments", "clip", clip).map((item) => {
@@ -466,7 +467,7 @@ export function repairDraft(damaged: unknown, keepPreviews = false): { draft: Dr
     return whole;
   });
   draft.audioSegments = keep("audioSegments", "sound", clip).map(
-    (item) => fit(item, createDefaultAudioSegment(String(item.id), String(item.materialId), 0, 0)) as DraftDocument["audioSegments"][number]
+    (item) => fit(cleaned(item, { underVoiceDb: isNumber }), createDefaultAudioSegment(String(item.id), String(item.materialId), 0, 0)) as DraftDocument["audioSegments"][number]
   );
   draft.effects = keep("effects", "effect", range, kindIn(EFFECT_KINDS)).map((item, i) =>
     fit(cleaned(item, EFFECT_PARTS), { name: String(item.kind), enabled: true, zOrder: i, beatReactive: false, intensity: 1, speed: 1 })

@@ -9,6 +9,8 @@ import { planSync, type SyncPlan } from "../src/engine/musicSync";
 import type { DraftDocument, SfxKind } from "../src/engine/types";
 import type { AgentBridge } from "../src/components/agentBridge";
 import type { Sheet, SheetCell } from "./contactSheet";
+import type { SoundReading } from "../src/engine/soundCheck";
+import { addFinishTools } from "./finish";
 import { addTalkTools } from "./talk";
 import {
   blockAt, blueprintShape, describeNotes, fitBlueprint, isScanned, listBlueprints, noteSchema, noteShots, planEdit, planShape, reviewEdit, shotPage,
@@ -16,7 +18,7 @@ import {
 import {
   BEAT_FIXES, beatFix, builtInSounds, changeCutMoves, changeHits, clipSchema, cutMoveSchema, deleteItems, describeBeats, describeMedia, describeMoments, describePlan, describeProject, EditError,
   effectSchema, finish, followsMusic, footageNamed, footagePart, footageToLand, gradeSchema, HIT_LISTS, hitSchema, listOptions, onFrame, OPTION_KINDS, setClips,
-  missedHits, setOverlays, setSounds, setTexts, songOf, soundSchema, stickerSchema, syncOptions, syncShape, textSchema, warnings,
+  missedHits, onItsPeak, setOverlays, setSounds, setTexts, songOf, soundSchema, stickerSchema, syncOptions, syncShape, textSchema, warnings,
 } from "./timeline";
 
 /** What the tools need from an editor window, wherever it is */
@@ -40,6 +42,12 @@ export interface EditorPort {
   findFaces(mediaId: string, onProgress: (text: string) => void): Promise<void>;
   /** Returns how often something was put right */
   fixWords(mediaId: string, fixes: Array<{ heard: string; right: string }>): Promise<number>;
+  /** Small pictures of footage as red, green and blue bytes, base64 */
+  footagePixels(mediaId: string, times: number[]): ReturnType<AgentBridge["footagePixels"]>;
+  /** The finished sound of a project in numbers, with a target at the level that reaches it. It need not be the one that is open, only its media */
+  measureSound(draft: DraftDocument, target?: number): Promise<SoundReading>;
+  /** Second of a sound at which it hits, between two seconds of it */
+  loudestMoment(mediaId: string, from: number, to: number): Promise<number | null>;
 }
 
 export interface Job {
@@ -440,8 +448,9 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
       const effects = builtInSounds(a.sounds ?? []);
       if (effects.length) await editor.addSfx(effects);
       const before = await editor.draft();
+      const sounds = await Promise.all((a.sounds ?? []).map((s) => onItsPeak(before, s, (id, from, to) => editor.loudestMoment(id, from, to))));
       const after = await editor.change((d) => {
-        const next = a.sounds || a.replace_sounds ? setSounds(d, a.sounds ?? [], a.replace_sounds ?? false) : structuredClone(d);
+        const next = a.sounds || a.replace_sounds ? setSounds(d, sounds, a.replace_sounds ?? false) : structuredClone(d);
         if (a.name) next.name = a.name;
         if (a.aspect) next.aspectRatio = a.aspect;
         if (a.fps) next.fps = Number(a.fps);
@@ -489,6 +498,7 @@ export function createToolbox(editor: EditorPort, referenceFrames?: (file: strin
     });
 
   addTalkTools({ editor, tool, quickOrJob, outcome, makeCutouts });
+  addFinishTools({ editor, tool, quickOrJob, outcome });
 
   tool("wait_for_job", "Wait for an export, cutouts or a scan. Returns the result, or the progress if it is still running; then call it again.",
     { seconds: z.number().min(1).max(50).optional().describe("Longest wait in this call. Default 45") },

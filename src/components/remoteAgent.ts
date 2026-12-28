@@ -65,6 +65,9 @@ const port: EditorPort = {
   hearSpeech: (id, options, onProgress) => watched(onProgress, bridge.hearSpeech(id, options)),
   findFaces: (id, onProgress) => watched(onProgress, bridge.findFaces(id)),
   fixWords: async (id, fixes) => bridge.fixWords(id, fixes),
+  footagePixels: (id, times) => bridge.footagePixels(id, times),
+  measureSound: (draft, target) => bridge.measureSound(draft, target),
+  loudestMoment: async (id, from, to) => bridge.loudestMoment(id, from, to),
 };
 
 async function frameOf(id: string, sec: number): Promise<string | null> {

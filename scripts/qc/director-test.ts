@@ -110,6 +110,13 @@ check("set_clips warns when a clip runs over a cut in the footage", over.some((w
 const loud = setOverlays(cut, Array.from({ length: 40 }, (_, i) => ({ kind: "hit-flash" as const, start: 1 + i * 0.7, duration: 0.2 })), [], false);
 check("accents before the drop are found", /accents before the drop/.test(JSON.stringify(reviewEdit(loud).answer)));
 check("an effect all over the edit is no accent", reviewEdit(setOverlays(cut, [{ kind: "halation-bloom", start: 0, duration: 30 }], [], false)).answer.measured.accents === 0);
+const pieces = (length: number) => setClips(cut, [0, 1, 2, 3].map((i) => ({ ...film0(i * 2, i), duration: i === 1 ? length : 2 })), true);
+const says = (d: DraftDocument) => JSON.stringify(reviewEdit(d).answer);
+check("one black frame between two shots is found", /single black frame/.test(says(pieces(1.96))) && !/single black frame/.test(says(pieces(2))), says(pieces(1.96)));
+const scrap = setClips(cut, [film0(0, 0), { ...film0(2, 1), duration: 0.07 }, film0(2.07, 2)], true);
+check("what a trim left behind is found", /on screen for only 2 frame/.test(says(scrap)), says(scrap));
+const above = (second: number) => setClips(pieces(2), [{ ...film0(1, 4), track: "V2" as const, duration: 1.5 }, { ...film0(second, 5), track: "V2" as const, duration: 1.5 }], false);
+check("the clip below peeping out between two covers is found", /peeps out/.test(says(above(2.6))) && !/peeps out/.test(says(above(2.5))), says(above(2.6)));
 check("an empty timeline is refused", /no cut on V1/.test(refusal(() => reviewEdit(base))));
 
 /* The project file */

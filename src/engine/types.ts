@@ -627,9 +627,13 @@ export interface AudioSegment {
   voiceEffect: AudioVoiceEffect;
   noiseReduction: boolean;
   muted: boolean;
+  /** Decibels this sound goes down while somebody speaks (voiceDuck.ts) */
+  underVoiceDb?: number;
 }
 
 export interface AudioTrackSettings {
+  /** Decibels added to everything that is heard, before the limiter */
+  gainDb?: number;
   volume: number;
   fadeInUs: number;
   fadeOutUs: number;

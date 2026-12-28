@@ -68,7 +68,7 @@ export class Editor {
     await page.addInitScript("window.__MENOCUTS_AGENT__ = true; window.__name = (f) => f;");
     try {
       await page.goto(this.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 5, undefined, { timeout: 20_000 });
+      await page.waitForFunction(() => (window as unknown as Partial<PageWindow>).menoCutsAgent?.version === 6, undefined, { timeout: 20_000 });
     } catch {
       await this.close();
       throw new EditError(
@@ -244,6 +244,21 @@ export class Editor {
   async fixWords(mediaId: string, fixes: Array<{ heard: string; right: string }>): Promise<number> {
     const page = await this.open();
     return page.evaluate(([id, list]) => (window as unknown as PageWindow).menoCutsAgent.fixWords(id, list), [mediaId, fixes] as const);
+  }
+
+  async footagePixels(mediaId: string, times: number[]) {
+    const page = await this.open();
+    return page.evaluate(([id, at]) => (window as unknown as PageWindow).menoCutsAgent.footagePixels(id, at), [mediaId, times] as const);
+  }
+
+  async measureSound(draft: DraftDocument, target?: number) {
+    const page = await this.open();
+    return page.evaluate(([d, t]) => (window as unknown as PageWindow).menoCutsAgent.measureSound(d, t ?? undefined), [draft, target ?? null] as const);
+  }
+
+  async loudestMoment(mediaId: string, from: number, to: number) {
+    const page = await this.open();
+    return page.evaluate(([id, a, b]) => (window as unknown as PageWindow).menoCutsAgent.loudestMoment(id, a, b), [mediaId, from, to] as const);
   }
 
   /** Runs the app's own Export dialog. Returns what is missing from the video, if anything */

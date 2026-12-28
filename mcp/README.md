@@ -67,6 +67,7 @@ Then ask for an edit, for example:
 | Edit somebody who talks | `list_options` with `talk-recipe` first, then `start_talk_edit` (writes down the words, cuts the pauses, frames the face, writes captions), `get_words`, `cut_talk`, `talk_captions` and `add_moments` (a word behind the head, crossed-out text, checklists that tick along, zooms, b-roll, each placed by the words it belongs to) |
 | Work with the music | `sync_to_audio` (a whole cut on the song, first as a plan), `add_hits`, `fix_beats` |
 | Edit | `set_clips`, `set_text`, `set_overlays`, `set_project`, `delete_items`, `undo`, `make_cutouts` |
+| Colour and sound | `check_colors`, `match_colors`, `check_sound`, `mix_sound`; in the sounds of `set_project`: `peak_at` (an effect lands with its loudest moment) and `under_voice` (music dips while somebody speaks) |
 | Check | `view_timeline`, `get_project`, `list_options` |
 | Finish | `export_video`, `wait_for_job`, `save_project`, `open_project` |
 
@@ -88,6 +89,17 @@ Notes and idea are saved with the project (`director` in the project file).
 3. The same call with `apply: true` carries it out as one undo step. Look at it with `view_timeline`.
 4. Own touches: `land` in `set_clips` puts a moment from `find_moments` exactly on a beat, `add_hits` adds single hits, and `follow` makes clips, text, effects and stickers move with a drum or the loudness.
 
+## Colour and sound
+
+First measure, then repair, then style, then measure again.
+
+1. `check_colors` reads black, white, middle, the lean of the greys and the skin of every shot on V1, names the jumps between neighbours and shows all shots in one picture.
+2. `match_colors` moves the clip sliders until the clips measure like the hero shot in `to`, or, without `to`, cleans each clip by itself. It cannot repair shadows and lights that lean to different colours, so a faint tint can stay in dark corners.
+3. `check_sound` measures the finished mix as the export makes it: loudness (LUFS, ITU-R BS.1770), peaks, how far the voice stands above the music in every line, hard edges, joins off the beat, holes.
+4. `mix_sound` evens out the voice, puts the music below it with a dip under the words, softens hard edges and sets the whole to -14 LUFS with a look-ahead limiter (`src/engine/limiter.ts`). One undo takes it back. Projects without an overall level sound as before.
+
+It measures and cannot hear: whether a song fits is for a person to say. Voice lines are known once `get_words` or `start_talk_edit` has listened to the recording. In the live preview a clip's own sound cannot get louder than its file; the export has the full level.
+
 ## Good to know
 
 - The first look through new footage can take a minute. The tool then answers with "Call wait_for_job", which brings the result.
@@ -104,6 +116,7 @@ Notes and idea are saved with the project (`director` in the project file).
 - `server.ts`: the server on this computer and the tools that need its files
 - `tools.ts`: the tools it shares with the hosted server, which run in the tab (`src/components/remoteAgent.ts`, connected by `agentLink.ts`)
 - `director.ts`, `blueprints.ts`: shot list, plan and critic, and the builds of good edits
+- `finish.ts`: the colour and sound tools, on top of `src/engine/colorCheck.ts`, `loudness.ts`, `soundCheck.ts`.
 - `guide.ts`: what agents read first. After a change to it or the tools: `npx tsx scripts/mcp-tools.ts ../menopixels-mcp/src/tools.json`
 - `timeline.ts`: the agent's format and its conversion to the editor's document
 - `editor.ts`: drives the Chrome window through `src/components/agentBridge.ts`

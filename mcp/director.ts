@@ -490,9 +490,19 @@ export function reviewEdit(draft: DraftDocument) {
     if (!late && !cutAtDrop && !v1.some((s) => s.keyframes.length && s.targetRange.startUs >= dropUs - 100_000)) say(8, "The drop has no force: no hit, no camera move", "Give the drop and two or three strong beats after it a hit with add_hits or a cut move with add_cut_moves, and leave the rest plain", dropUs);
   }
   let gaps = 0;
+  let holes = 0;
+  // Many very short shots are a texture. One or two are what a trim left behind
+  const scraps = cuts.filter((c) => c.endUs - c.atUs < 110_000);
+  if (scraps.length <= 2) scraps.forEach((c) => say(3, `${c.name} is on screen for only ${Math.round((c.endUs - c.atUs) / 33_333)} frame(s)`, "Left over from a trim? Give its time to a neighbour. Keep it if it is meant as a flash", c.atUs));
+  const covers = draft.videoSegments.filter((s) => s.trackIndex === 1 && s.opacity === 1 && s.scale >= 1 && !s.window && !s.mask && !s.screen && !s.cornerPin && !s.keyframes.length).sort((a, b) => a.targetRange.startUs - b.targetRange.startUs);
+  covers.slice(1).forEach((s, i) => {
+    const bare = s.targetRange.startUs - covers[i].targetRange.startUs - covers[i].targetRange.durationUs;
+    if (bare > 5_000 && bare < 250_000) say(4, `The clip on V1 peeps out for ${sec(bare)} s between two clips on V2`, "Let the first V2 clip run until the second one starts", s.targetRange.startUs - bare);
+  });
   cuts.forEach((c, i) => {
     const gap = c.atUs - (cuts[i - 1]?.endUs ?? 0);
     const meant = dropUs !== undefined && Math.abs(c.atUs - dropUs) < 120_000 && gap < 2_500_000;
+    if (gap > 5_000 && gap <= 60_000 && holes++ < 3) say(5, "A single black frame flashes before this shot", "Let the shot before it run until this one starts", c.atUs);
     if (gap > 60_000 && !meant && gaps++ < 3) say(5, `${sec(gap)} s of black before this shot`, "Close it, or keep black for the moment before the drop", c.atUs);
   });
   const tail = draft.durationUs - Math.max(...cuts.map((c) => c.endUs));

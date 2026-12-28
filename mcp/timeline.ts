@@ -363,6 +363,8 @@ export const soundSchema = z
     duration: z.number().min(0.03).max(3600).optional(), volume: z.number().min(0).max(2).optional(),
     fade_in: z.number().min(0).max(30).optional(), fade_out: z.number().min(0).max(30).optional(),
     speed: z.number().min(0.5).max(2).optional(),
+    under_voice: z.number().min(0).max(24).optional().describe("Decibels this sound goes down by itself while somebody speaks. 3 to 6 is not noticed, 0 = off. mix_sound sets it for songs"),
+    peak_at: time.optional().describe("Instead of start, for effects: the timeline second its loudest moment lands on. A whoosh peaks on the cut, an impact on the hit"),
   })
   .strict();
 export type SoundInput = z.infer<typeof soundSchema>;
@@ -780,6 +782,24 @@ export function builtInSounds(sounds: SoundInput[]): SfxKind[] {
   });
 }
 
+/** Turns peak_at into a start. A sound that would have to begin before the video loses its first part */
+export async function onItsPeak(draft: DraftDocument, input: SoundInput, loudest: (mediaId: string, from: number, to: number) => Promise<number | null>): Promise<SoundInput> {
+  const { peak_at, ...sound } = input;
+  if (peak_at === undefined) return sound;
+  if (sound.start !== undefined) throw new EditError("Give a sound either start or peak_at");
+  const old = draft.audioSegments.find((s) => s.id === sound.id);
+  const material = findMedia(draft.materials.audios, sound.media?.replace(/^sfx:/, "audio-sfx-") ?? need(old?.materialId, "A new sound needs media"));
+  const from = sound.source_start ?? (old ? old.sourceRange.startUs / US_PER_SEC : 0);
+  const speed = sound.speed ?? old?.speed ?? 1;
+  const length = sound.duration ?? (old ? old.targetRange.durationUs / US_PER_SEC : Infinity);
+  const peak = await loudest(material.id, from, Math.min(material.durationUs / US_PER_SEC, from + length * speed));
+  if (peak === null) throw new EditError(`"${material.name}" is not loaded, so its loudest moment is not known. Use start`);
+  const start = peak_at - (peak - from) / speed;
+  if (start >= 0) return { ...sound, start: sec(us(start)) };
+  const late = -start * speed;
+  return { ...sound, start: 0, source_start: sec(us(from + late)), ...(sound.duration ? { duration: Math.max(0.03, sec(us(sound.duration + start))) } : {}) };
+}
+
 export function setSounds(draft: DraftDocument, inputs: SoundInput[], replace: boolean): DraftDocument {
   noRepeats(inputs);
   const next = structuredClone(draft);
@@ -799,7 +819,7 @@ export function setSounds(draft: DraftDocument, inputs: SoundInput[], replace: b
       ...seg, materialId: material.id, speed,
       sourceRange: { startUs: from, durationUs: Math.round(durationUs * speed) },
       targetRange: { startUs: a.start !== undefined ? us(a.start) : seg.targetRange.startUs, durationUs },
-      ...defined({ volume: a.volume, fadeInUs: a.fade_in === undefined ? undefined : us(a.fade_in), fadeOutUs: a.fade_out === undefined ? undefined : us(a.fade_out) }),
+      ...defined({ volume: a.volume, fadeInUs: a.fade_in === undefined ? undefined : us(a.fade_in), fadeOutUs: a.fade_out === undefined ? undefined : us(a.fade_out), underVoiceDb: a.under_voice }),
     };
   });
   next.audioSegments = upsert(replace ? [] : next.audioSegments, built);
@@ -932,7 +952,7 @@ export function describeProject(draft: DraftDocument, ids?: string[]) {
     })),
     effects: pick(draft.effects).map((e) => ({ id: e.id, kind: e.kind, start: sec(e.startUs), duration: sec(e.durationUs), intensity: round(e.intensity), speed: e.speed, on_beat: e.beatReactive, before_colors: e.underGrade || undefined, follow: describeFollow(e.follow, full), ...(e.strength && { strength: e.strength.map((k) => ({ at: sec(k.atUs), value: round(k.value) })) }) })),
     stickers: pick(draft.stickers).map((s) => trim({ id: s.id, kind: s.kind, label: s.labelText, start: sec(s.startUs), duration: sec(s.durationUs), x: s.xPercent, y: s.yPercent, scale: s.scale, opacity: s.opacity, layer: s.layer, in_scene: s.inScene, media: s.materialId, color: s.colorHex, path: full ? s.path : undefined, ui: s.ui && (full ? s.ui : s.ui.look), follow: describeFollow(s.follow, full), snap_open_at: s.snapOpenAtUs === undefined ? undefined : sec(s.snapOpenAtUs) })),
-    sounds: pick(draft.audioSegments).map((a) => ({ id: a.id, media: draft.materials.audios.find((m) => m.id === a.materialId)?.name, start: sec(a.targetRange.startUs), duration: sec(a.targetRange.durationUs), source_start: sec(a.sourceRange.startUs), speed: a.speed === 1 ? undefined : a.speed, volume: a.volume, fade_in: sec(a.fadeInUs), fade_out: sec(a.fadeOutUs) })),
+    sounds: pick(draft.audioSegments).map((a) => ({ id: a.id, media: draft.materials.audios.find((m) => m.id === a.materialId)?.name, start: sec(a.targetRange.startUs), duration: sec(a.targetRange.durationUs), source_start: sec(a.sourceRange.startUs), speed: a.speed === 1 ? undefined : a.speed, volume: a.volume, fade_in: sec(a.fadeInUs), fade_out: sec(a.fadeOutUs), under_voice: a.underVoiceDb || undefined })),
   };
   if (ids) return items;
   const { lutId, lutIntensity, ...grade } = draft.colorGrade;

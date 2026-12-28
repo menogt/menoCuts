@@ -12,7 +12,11 @@ import {
 import { SPEECH_RATE } from "@/engine/speech";
 import { inPieces, MIN_PLAY_RATE, planSteps, rateSteps, SOUND_RATE, stretchLength, stretchSteps } from "@/engine/clipSound";
 import { renderDemoScene } from "@/engine/demoFootage";
-import type { BeatMap, DraftDocument, SfxKind } from "@/engine/types";
+import { findLevel } from "@/engine/limiter";
+import { measureLoudness } from "@/engine/loudness";
+import { edgeLevels, loudestAt, powerDb, tenths, type SoundReading } from "@/engine/soundCheck";
+import type { AudioSegment, AudioTrackSettings, BeatMap, DraftDocument, SfxKind } from "@/engine/types";
+import { voiceSpans } from "@/engine/voiceDuck";
 import { analyzeSong } from "./songAnalysis";
 
 /**
@@ -555,9 +559,58 @@ class MediaRuntime {
       draft.durationUs,
       draft.trackControls.audio.muted,
       draft.audioSettings,
-      clips.sounds
+      clips.sounds,
+      voiceSpans(draft)
     );
     return { buffer, warning: clips.warning };
+  }
+
+  /** The finished sound in numbers, and its parts one by one, for soundCheck.ts. With a target: at the level that reaches it */
+  public async measureSound(draft: DraftDocument, target?: number): Promise<SoundReading> {
+    this.ensureBuffersForDraft(draft);
+    const signal = new AbortController().signal;
+    const { sounds, warning } = await this.renderClipSounds(draft, signal, () => {});
+    const voice = voiceSpans(draft);
+    const muted = draft.trackControls.audio.muted;
+    const kinds = new Map(draft.materials.audios.map((a) => [a.id, a.kind]));
+    const kindOf = (s: AudioSegment) => kinds.get(s.materialId);
+    const parts = {
+      voice: draft.audioSegments.filter((s) => kindOf(s) === "voiceover"),
+      music: draft.audioSegments.filter((s) => kindOf(s) !== "voiceover" && kindOf(s) !== "sfx"),
+      effects: draft.audioSegments.filter((s) => kindOf(s) === "sfx"),
+    };
+    const read = async (segments: AudioSegment[], settings: AudioTrackSettings, clips: PlacedSound[]) => {
+      const buffer = await this.audioGraph.renderOfflineAudioBuffer(segments, draft.durationUs, muted, settings, clips, voice);
+      const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+      return { ...measureLoudness(channels, buffer.sampleRate), sides: channels.map(powerDb) };
+    };
+    // As they go into the mix: without level and limiter, which work on all of them together
+    const alone = { ...draft.audioSettings, limiterEnabled: false, gainDb: 0 };
+    let settings = draft.audioSettings;
+    if (target !== undefined) {
+      const raw = await this.audioGraph.renderOfflineAudioBuffer(draft.audioSegments, draft.durationUs, muted, alone, sounds, voice);
+      const channels = Array.from({ length: raw.numberOfChannels }, (_, c) => raw.getChannelData(c));
+      settings = { ...settings, limiterEnabled: true, gainDb: findLevel(channels, raw.sampleRate, target) };
+    }
+    const whole = await read(draft.audioSegments, settings, sounds);
+    const part = async (segments: AudioSegment[], clips: PlacedSound[] = []) =>
+      segments.length || clips.length ? tenths((await read(segments, alone, clips)).blocks) : null;
+    return {
+      overall: whole.overall, peakDb: whole.peakDb, clippedAt: whole.clippedAt, sides: whole.sides, mix: tenths(whole.blocks),
+      voice: await part(parts.voice, sounds), music: await part(parts.music), effects: await part(parts.effects),
+      edges: draft.audioSegments.flatMap((s) => {
+        const buffer = this.audioGraph.getBuffer(s.materialId);
+        return buffer && !s.muted ? [{ id: s.id, ...edgeLevels(buffer.getChannelData(0), buffer.sampleRate, s) }] : [];
+      }),
+      warning,
+      ...(target === undefined ? {} : { level: settings.gainDb }),
+    };
+  }
+
+  /** Second of a sound at which it is loudest */
+  public loudestMoment(id: string, fromSec: number, toSec: number): number | null {
+    const buffer = this.audioGraph.getBuffer(id);
+    return buffer ? loudestAt(buffer.getChannelData(0), buffer.sampleRate, fromSec, toSec) : null;
   }
 
   /** Start capturing live microphone voiceover */

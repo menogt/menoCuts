@@ -1,3 +1,5 @@
+import { CARVE, dbToGain, duckAt, duckPoints, type VoiceSpan } from "./voiceDuck";
+import { limitPeaks } from "./limiter";
 import { analyzeMusic, type MusicMap } from "./musicMap";
 import { packMusic } from "./musicFollow";
 import {
@@ -308,10 +310,23 @@ interface ActiveVoiceChain {
   fxFilter: BiquadFilterNode;
   panner: StereoPannerNode;
   gain: GainNode;
+  /** Room for a voice: a dent where the voice lives, and less of everything */
+  carve: BiquadFilterNode;
+  duck: GainNode;
   extraNodes: AudioNode[];
   startedAtCtxSec: number;
   startedAtTimelineUs: number;
   lastSpeed: number;
+}
+
+/** Does nothing until its two gains are moved */
+function roomForVoice(ctx: BaseAudioContext): [BiquadFilterNode, GainNode] {
+  const carve = ctx.createBiquadFilter();
+  carve.type = "peaking";
+  carve.frequency.value = CARVE.hz;
+  carve.Q.value = CARVE.q;
+  carve.gain.value = 0;
+  return [carve, ctx.createGain()];
 }
 
 /**
@@ -322,6 +337,7 @@ interface ActiveVoiceChain {
 export class StudioAudioGraph {
   private ctx: AudioContext | null = null;
   private limiter: DynamicsCompressorNode | null = null;
+  private level: GainNode | null = null;
   private masterGain: GainNode | null = null;
 
   private buffers = new Map<string, AudioBuffer>();
@@ -343,6 +359,8 @@ export class StudioAudioGraph {
 
       this.masterGain = this.ctx.createGain();
 
+      this.level = this.ctx.createGain();
+      this.level.connect(this.limiter);
       this.limiter.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
     }
@@ -386,6 +404,8 @@ export class StudioAudioGraph {
       chain.fxFilter.disconnect();
       chain.panner.disconnect();
       chain.gain.disconnect();
+      chain.carve.disconnect();
+      chain.duck.disconnect();
     } catch {
       // Ignore
     }
@@ -509,7 +529,8 @@ export class StudioAudioGraph {
     }
 
     panner.connect(gain);
-    gain.connect(this.limiter!);
+    const [carve, duck] = roomForVoice(ctx);
+    gain.connect(carve).connect(duck).connect(this.level!);
 
     const maxPlaySec = Math.max(0.02, Math.min(remainingTargetSec, (buf.duration - sourceOffsetSec) / rate));
     source.start(0, sourceOffsetSec, maxPlaySec * rate);
@@ -526,6 +547,8 @@ export class StudioAudioGraph {
       fxFilter,
       panner,
       gain,
+      carve,
+      duck,
       extraNodes,
       startedAtCtxSec: ctx.currentTime,
       startedAtTimelineUs: playheadUs,
@@ -543,7 +566,8 @@ export class StudioAudioGraph {
     playheadUs: number,
     isPlaying: boolean,
     trackMuted: boolean,
-    masterSettings: AudioTrackSettings
+    masterSettings: AudioTrackSettings,
+    voice: VoiceSpan[] = []
   ): void {
     if (!isPlaying || trackMuted || masterSettings.muted) {
       if (this.activeChains.size > 0) this.stop();
@@ -557,6 +581,7 @@ export class StudioAudioGraph {
     if (this.limiter && this.masterGain) {
       this.limiter.ratio.setTargetAtTime(masterSettings.limiterEnabled ? 12 : 1, now, 0.02);
       this.masterGain.gain.setTargetAtTime(1, now, 0.015);
+      this.level!.gain.setTargetAtTime(dbToGain(masterSettings.gainDb ?? 0), now, 0.02);
     }
 
     const activeIds = new Set<string>();
@@ -623,6 +648,9 @@ export class StudioAudioGraph {
         }
         const gainVal = Math.max(0, Math.min(2, seg.volume * env));
         chain.gain.gain.setTargetAtTime(gainVal, now, 0.015);
+        const down = seg.underVoiceDb ? duckAt(voice, playheadUs) : 0;
+        chain.duck.gain.setTargetAtTime(dbToGain(-(seg.underVoiceDb ?? 0) * down), now, 0.02);
+        chain.carve.gain.setTargetAtTime(CARVE.db * down, now, 0.02);
       }
     }
 
@@ -662,7 +690,8 @@ export class StudioAudioGraph {
     totalDurationUs: number,
     trackMuted: boolean,
     masterSettings: AudioTrackSettings,
-    clipSounds: PlacedSound[] = []
+    clipSounds: PlacedSound[] = [],
+    voice: VoiceSpan[] = []
   ): Promise<AudioBuffer> {
     const sampleRate = 48000;
     const durationSec = Math.max(0.5, totalDurationUs / US_PER_SEC);
@@ -676,6 +705,10 @@ export class StudioAudioGraph {
     limiter.attack.value = 0.003;
     limiter.release.value = 0.12;
     limiter.connect(offCtx.destination);
+    // Once an overall level is set, the finished sound goes through limitPeaks instead. Older projects sound as they did
+    const levelled = masterSettings.gainDb !== undefined;
+    const level = offCtx.createGain();
+    level.connect(levelled ? offCtx.destination : limiter);
 
     if (!trackMuted && !masterSettings.muted) {
       for (const seg of segments) {
@@ -778,7 +811,23 @@ export class StudioAudioGraph {
           fxFilter.connect(panner);
         }
         panner.connect(gain);
-        gain.connect(limiter);
+        if (seg.underVoiceDb && voice.length) {
+          const [carve, duck] = roomForVoice(offCtx);
+          const endUs = Math.min(totalDurationUs, seg.targetRange.startUs + seg.targetRange.durationUs);
+          duckPoints(voice, Math.max(0, seg.targetRange.startUs), endUs).forEach((us, i) => {
+            const down = duckAt(voice, us);
+            const [amount, dent] = [dbToGain(-seg.underVoiceDb! * down), CARVE.db * down];
+            if (i) {
+              // Even steps in decibels sound even
+              duck.gain.exponentialRampToValueAtTime(amount, us / US_PER_SEC);
+              carve.gain.linearRampToValueAtTime(dent, us / US_PER_SEC);
+            } else {
+              duck.gain.setValueAtTime(amount, us / US_PER_SEC);
+              carve.gain.setValueAtTime(dent, us / US_PER_SEC);
+            }
+          });
+          gain.connect(carve).connect(duck).connect(level);
+        } else gain.connect(level);
 
         src.start(startSec, srcOffsetSec, maxSrcDur);
       }
@@ -788,11 +837,18 @@ export class StudioAudioGraph {
     for (const { startSec, buffer } of clipSounds) {
       const src = offCtx.createBufferSource();
       src.buffer = buffer;
-      src.connect(limiter);
+      src.connect(level);
       src.start(startSec);
     }
 
-    return offCtx.startRendering();
+    const mix = await offCtx.startRendering();
+    if (levelled) {
+      const channels = Array.from({ length: mix.numberOfChannels }, (_, c) => mix.getChannelData(c));
+      const gain = masterSettings.gainDb ?? 0;
+      if (masterSettings.limiterEnabled) limitPeaks(channels, sampleRate, gain);
+      else if (gain) for (const c of channels) for (let i = 0; i < c.length; i++) c[i] *= dbToGain(gain);
+    }
+    return mix;
   }
 }
 

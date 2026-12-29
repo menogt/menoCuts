@@ -1,6 +1,6 @@
 "use client";
 
-import { AudioSampleSink, CanvasSink, Input, MATROSKA, MP4, OGG, QTFF, UrlSource, WEBM, type InputAudioTrack, type WrappedCanvas } from "mediabunny";
+import { AudioSampleSink, CanvasSink, EncodedPacketSink, Input, MATROSKA, MP4, OGG, QTFF, UrlSource, WEBM, type InputAudioTrack, type WrappedCanvas } from "mediabunny";
 import {
   analyzeAudioBeats,
   SFX_CATALOG,
@@ -99,6 +99,8 @@ export interface MediaFrame {
 /** Reads one file in order without a video element */
 interface HiddenReader {
   input: Input;
+  /** Tells when each frame begins, without decoding it */
+  packets: EncodedPacketSink;
   sink: CanvasSink;
   frames: AsyncGenerator<WrappedCanvas, void, unknown> | null;
   now: WrappedCanvas | null;
@@ -260,6 +262,9 @@ class MediaRuntime {
   /** Media time of the picture each exact decoder last presented */
   private exactShown = new WeakMap<HTMLVideoElement, number>();
 
+  /** Whether an exact decoder counts time like its file does. If not, the file is read without it */
+  private followsFile = new WeakMap<HTMLVideoElement, boolean>();
+
   private lengthOf(id: string, v: HTMLVideoElement): number {
     return Math.max(0.1, (v.duration === Infinity ? this.lengths.get(id) : v.duration) || 1);
   }
@@ -276,20 +281,7 @@ class MediaRuntime {
    * or an export may be running. There the frames are decoded without an element.
    */
   private async readHidden(materialId: string, targetSec: number): Promise<MediaFrame | null> {
-    const url = this.objectUrls.get(materialId);
-    if (!url) return null;
-    let opening = this.hiddenReaders.get(materialId);
-    if (!opening) {
-      opening = (async () => {
-        const input = new Input({ source: new UrlSource(url, { getRetryDelay: () => null }), formats: [MP4, QTFF, WEBM, MATROSKA] });
-        const track = await input.getPrimaryVideoTrack();
-        if (track && (await track.canDecode())) return { input, sink: new CanvasSink(track, { alpha: true, poolSize: 4 }), frames: null, now: null, next: null };
-        input.dispose();
-        return null;
-      })().catch(() => null);
-      this.hiddenReaders.set(materialId, opening);
-    }
-    const r = await opening;
+    const r = await this.openReader(materialId);
     if (!r) return null;
     // Reading on is much faster than starting again at the last key frame
     if (!r.frames || !r.now || targetSec < r.now.timestamp || targetSec > r.now.timestamp + 3) {
@@ -303,6 +295,73 @@ class MediaRuntime {
       r.next = (await r.frames.next()).value ?? null;
     }
     return r.now && { source: r.now.canvas, width: r.now.canvas.width, height: r.now.canvas.height };
+  }
+
+  private openReader(materialId: string): Promise<HiddenReader | null> {
+    const url = this.objectUrls.get(materialId);
+    if (!url) return Promise.resolve(null);
+    let opening = this.hiddenReaders.get(materialId);
+    if (!opening) {
+      opening = (async () => {
+        const input = new Input({ source: new UrlSource(url, { getRetryDelay: () => null }), formats: [MP4, QTFF, WEBM, MATROSKA] });
+        const track = await input.getPrimaryVideoTrack();
+        if (track && (await track.canDecode())) return { input, packets: new EncodedPacketSink(track), sink: new CanvasSink(track, { alpha: true, poolSize: 4 }), frames: null, now: null, next: null };
+        input.dispose();
+        return null;
+      })().catch(() => null);
+      this.hiddenReaders.set(materialId, opening);
+    }
+    return opening;
+  }
+
+  /** When the frame that covers this moment begins, and a time well inside it. Null if the file can't be read that way */
+  private async frameAt(materialId: string, targetSec: number): Promise<{ start: number; inside: number } | null> {
+    const r = await this.openReader(materialId);
+    const packet = await r?.packets.getPacket(targetSec + 0.0005, { metadataOnly: true }).catch(() => null);
+    return packet ? { start: packet.timestamp, inside: packet.timestamp + Math.min(0.004, packet.duration / 2) } : null;
+  }
+
+  /**
+   * The picture of an exact decoder, once it is the frame that begins at this moment. "seeked" can come while the
+   * element still paints the old picture, and on a busy computer the new one takes long, so the browser has to say
+   * which frame it painted. Null if it does not get there.
+   */
+  private async paintFrame(v: HTMLVideoElement, frame: { start: number; inside: number }): Promise<MediaFrame | null> {
+    const painted = () => {
+      const shown = this.exactShown.get(v);
+      return shown !== undefined && !v.seeking && v.readyState >= 2 && Math.abs(shown - frame.start) < 0.004;
+    };
+    for (let attempt = 0; attempt < 2 && !painted(); attempt++) {
+      const until = performance.now() + 1500;
+      // A nudge, so the element can't treat the second seek as a no-op
+      v.currentTime = frame.inside + attempt * 0.0005;
+      while (!painted() && performance.now() < until && !v.error) await this.nextPicture(v, until - performance.now());
+    }
+    return painted() ? { source: v, width: v.videoWidth || 1280, height: v.videoHeight || 720 } : null;
+  }
+
+  /** Waits until this decoder painted something or ended a seek */
+  private nextPicture(v: HTMLVideoElement, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        for (const event of ["seeked", "error", "menocuts-painted"]) v.removeEventListener(event, finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.max(1, ms));
+      for (const event of ["seeked", "error", "menocuts-painted"]) v.addEventListener(event, finish);
+    });
+  }
+
+  /** Keeps the media time of the picture on show, for as long as the decoder lives */
+  private watchPictures(v: HTMLVideoElement): void {
+    if (!v.requestVideoFrameCallback) return;
+    const next = (_: number, meta: { mediaTime: number }) => {
+      this.exactShown.set(v, meta.mediaTime);
+      v.dispatchEvent(new Event("menocuts-painted"));
+      v.requestVideoFrameCallback(next);
+    };
+    v.requestVideoFrameCallback(next);
   }
 
   private closeHidden(id: string): void {
@@ -319,6 +378,7 @@ class MediaRuntime {
       const url = this.objectUrls.get(materialId);
       if (!url) return null;
       entry = this.createDecoder(url, materialId);
+      this.watchPictures(entry.el);
       this.exactVideos.set(materialId, entry);
     }
     const v = entry.el;
@@ -344,6 +404,16 @@ class MediaRuntime {
     if (v.readyState < 2) await waitFor("loadeddata", 8000);
     const dur = this.lengthOf(materialId, v);
     const target = Math.max(0, Math.min(dur - 0.015, targetSec));
+    const wanted = !!v.requestVideoFrameCallback && (await this.frameAt(materialId, target));
+    if (wanted) {
+      const known = this.followsFile.get(v);
+      const frame = known === false ? null : await this.paintFrame(v, wanted);
+      if (known === undefined) this.followsFile.set(v, frame !== null);
+      if (frame) return frame;
+      const read = await this.readHidden(materialId, wanted.inside);
+      if (read) return read;
+    }
+    // Files only the element can decode
     const onTarget = () => !v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - target) < 0.006;
 
     // "seeked" can fire while the element still paints the old picture, so also wait for the
@@ -362,7 +432,7 @@ class MediaRuntime {
       });
 
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0 || !onTarget()) {
+      if (attempt > 0 || !onTarget() || !this.exactShown.has(v)) {
         const shown = this.exactShown.get(v);
         const near = shown !== undefined && Math.abs(shown - target) < 0.045;
         let frameTime = presented(1500 * (attempt + 1));
@@ -370,7 +440,7 @@ class MediaRuntime {
         await waitFor("seeked", 1500 * (attempt + 1), () => {
           v.currentTime = target + attempt * 0.001;
         });
-        if (near) frameTime = Promise.race([frameTime, new Promise<null>((r) => setTimeout(() => r(null), 50))]);
+        if (near) frameTime = Promise.race([frameTime, new Promise<null>((r) => setTimeout(() => r(null), 120))]);
         const at = await frameTime;
         if (at !== null) this.exactShown.set(v, at);
         else if (!near) continue;

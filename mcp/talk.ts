@@ -571,7 +571,7 @@ export function addTalkTools({ editor, tool, quickOrJob, outcome, makeCutouts }:
             audioSegments: replace_all ? [] : d.audioSegments,
             videoSegments: [{
               id: "talk", materialId: source.id, sourceRange: { startUs: 0, durationUs: Math.round(long) }, targetRange: { startUs: 0, durationUs: Math.round(long) }, speed: 1,
-              transitionIn: { kind: "none", durationUs: 0 }, ...createDefaultSegmentFields(0), scale: 1, xOffset: 0, yOffset: 0, fitMode: "cover", muted: false, volume: 1,
+              transitionIn: { kind: "none", durationUs: 0 }, ...createDefaultSegmentFields(0), scale: 1, xOffset: 0, yOffset: 0, fitMode: "cover", wholeFootage: true, muted: false, volume: 1,
             } as VideoSegment],
           };
           const crop = cropToFace(next, next.videoSegments[0]);

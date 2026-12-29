@@ -812,6 +812,8 @@ export interface VideoSegment {
   forHits?: { eased?: true; mirrorEdges?: true; motionBlur?: true };
   /** Outside the picture shows its mirror image instead of black (Motion Tile, mirror edges) */
   mirrorEdges?: boolean;
+  /** The camera reaches all of the footage before edges are mirrored. Clips saved without it keep the look they had: cut to the frame first, then moved */
+  wholeFootage?: true;
   /** Blur along the clip's own camera move, as the part of a frame the shutter stays open (0..1.5) */
   motionBlur?: number;
   /** V1: the colours come before the camera, so blur and streaks mix finished colours. Without it the table works on the blurred picture */

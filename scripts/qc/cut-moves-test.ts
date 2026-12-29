@@ -14,6 +14,7 @@ import {
   focusScreenPos,
   frameGeometry,
   hasCutMoves,
+  keepFootageInView,
   KIND_DIRECTIONS,
   removeCutMoves,
   type CutMoveRequest,
@@ -631,5 +632,14 @@ for (const fps of [24, 30, 60]) {
   );
 }
 
+{
+  const before = createEmptyDraft();
+  before.videoSegments = [makeClip("plain", 0, 1), { ...makeClip("blurred", 1, 1), motionBlur: 0.5 }, makeClip("still", 2, 1)];
+  const after = structuredClone(before);
+  after.videoSegments[0].mirrorEdges = true;
+  after.videoSegments[1].scale = 1.2;
+  keepFootageInView(before, after);
+  check("only a clip that gets its first blur, mirror or hit starts to reach all of its footage", after.videoSegments.map((s) => String(s.wholeFootage)).join() === "true,undefined,undefined", after.videoSegments.map((s) => String(s.wholeFootage)).join());
+}
 console.log(failures ? `${failures} failed` : "all cut moves checks passed");
 process.exit(failures ? 1 : 0);

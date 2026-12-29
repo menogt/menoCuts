@@ -468,7 +468,7 @@ function buildClip(draft: DraftDocument, input: ClipInput): VideoSegment {
         speed: 1,
         transitionIn: { kind: "none", durationUs: 0 },
         ...createDefaultSegmentFields(trackIndex),
-        scale: 1, xOffset: 0, yOffset: 0, fitMode: "cover", muted: true,
+        scale: 1, xOffset: 0, yOffset: 0, fitMode: "cover", muted: true, wholeFootage: true,
       };
   Object.assign(seg, {
     materialId: material.id,

@@ -9,7 +9,7 @@ import { tablesAt } from "@/engine/colorMath";
 import type { CameraShutter, FrameGrade, FrameLayer, RenderFrameInput, Warp } from "@/engine/compositor";
 import { cutMoveMirror, cutMoveMotionBlur, frameGeometry, hasCutMoves } from "@/engine/cutMoves";
 import { renderDemoScene } from "@/engine/demoFootage";
-import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop, drawMirrored, fillWithMirror } from "@/engine/masking";
+import { compositeMaskedSubject, drawCroppedToContext, drawMaskBackdrop, drawMirrored, fillWithMirror, pictureRect } from "@/engine/masking";
 import { activeBeatMap, followed, followedCamera, followedShare, songTimeUs } from "@/engine/musicFollow";
 import { evaluateMotionRig } from "@/engine/motionRig";
 import { evaluateSegmentTransform, isBehindSubjectSticker, renderStickers } from "@/engine/overlays";
@@ -384,7 +384,8 @@ function* paintSegment(
   const isVideo = mat?.kind === "video";
   const { sec, rate, range } = sampleSource(seg, playUs, isVideo ? mat.durationUs / US_PER_SEC : Infinity);
   const camera = followedCamera(draft, seg, evaluateSegmentTransform(seg, playUs, draft.fps, frameGeometry(draft, seg)), playUs);
-  const tr = shaderCamera ? { ...camera, scale: 1, xOffset: 0, yOffset: 0, rotationDeg: 0 } : camera;
+  const [shiftX, shiftY] = shaderCamera ? footageShift(draft, seg, playUs, w, h) : [0, 0];
+  const tr = shaderCamera ? { ...camera, scale: 1, xOffset: shiftX, yOffset: shiftY, rotationDeg: 0 } : camera;
   const place = (draw: () => void) => withTransform(ctx, { ...seg, flipH: false, flipV: false }, tr, w, h, draw);
 
   let frame: MediaFrame | null = null;
@@ -569,12 +570,39 @@ type RigUniforms = {
   shutter?: CameraShutter;
 };
 
+/**
+ * Footage larger than the frame loses its sides when it is drawn for the shader camera. This is how far to
+ * draw it off centre (parts of the frame, on whole pixels) so that the canvas holds what the camera looks at.
+ */
+function footageShift(draft: DraftDocument, seg: VideoSegment, playUs: number, w: number, h: number): [number, number] {
+  const material = draft.materials.videos.find((m) => m.id === seg.materialId);
+  if (!seg.wholeFootage || seg.nest || (material?.kind !== "video" && material?.kind !== "image") || !material.width || !material.height) return [0, 0];
+  // A small V2 picture is a box with its own place, so it stays where it is
+  if (seg.trackIndex === 1 && Math.min(seg.scale, ...seg.keyframes.map((k) => k.scale)) < 1) return [0, 0];
+  const [, , dw, dh] = pictureRect(seg, material.width, material.height, w, h);
+  const [spareX, spareY] = [Math.max(0, (dw - w) / 2), Math.max(0, (dh - h) / 2)];
+  if (spareX < 1 && spareY < 1) return [0, 0];
+  const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, playUs, draft.fps, frameGeometry(draft, seg)), playUs);
+  const [x, y, turn, scale] = [-t.xOffset * w, -t.yOffset * h, (-t.rotationDeg * Math.PI) / 180, Math.max(0.01, t.scale)];
+  // The point of the picture in the middle of the frame
+  const seenX = (x * Math.cos(turn) - y * Math.sin(turn)) / scale;
+  const seenY = (x * Math.sin(turn) + y * Math.cos(turn)) / scale;
+  const hold = (seen: number, spare: number) => Math.max(-Math.floor(spare), Math.min(Math.floor(spare), Math.round(seen)));
+  return [-hold(seenX, spareX) / w, -hold(seenY, spareY) / h];
+}
+
 /** Where a clip's own camera stands when the shutter opens and closes */
-function cameraOf(draft: DraftDocument, seg: VideoSegment, playUs: number, motionBlur: boolean): RigUniforms & { shutter: CameraShutter; luma: number } {
+function cameraOf(draft: DraftDocument, seg: VideoSegment, playUs: number, { motionBlur, width: w, height: h }: FrameSettings): RigUniforms & { shutter: CameraShutter; luma: number } {
   const frame = frameGeometry(draft, seg);
+  const [shiftX, shiftY] = footageShift(draft, seg, playUs, w, h);
   const pose = (us: number) => {
     const t = followedCamera(draft, seg, evaluateSegmentTransform(seg, us, draft.fps, frame), us);
-    return { ...t, at: [t.xOffset, t.yOffset, t.scale, (t.rotationDeg * Math.PI) / 180] as [number, number, number, number], warp: [t.stretch, t.bow, t.bowX] as Warp };
+    const turn = (t.rotationDeg * Math.PI) / 180;
+    // Take back what the footage was drawn off centre
+    const [dx, dy] = [shiftX * w * t.scale, shiftY * h * t.scale];
+    const x = t.xOffset - (dx * Math.cos(turn) - dy * Math.sin(turn)) / w;
+    const y = t.yOffset - (dx * Math.sin(turn) + dy * Math.cos(turn)) / h;
+    return { ...t, at: [x, y, t.scale, turn] as [number, number, number, number], warp: [t.stretch, t.bow, t.bowX] as Warp };
   };
   const exposure = motionBlur ? (cutMoveMotionBlur(seg, playUs, draft.fps) * US_PER_SEC) / Math.max(1, draft.fps) : 0;
   const [open, middle, close] = [pose(playUs), pose(playUs + exposure / 2), pose(playUs + exposure)];
@@ -584,13 +612,13 @@ function cameraOf(draft: DraftDocument, seg: VideoSegment, playUs: number, motio
   };
 }
 
-function rigUniforms(draft: DraftDocument, seg: VideoSegment | null, playUs: number, motionBlur: boolean): RigUniforms {
-  if (hasShaderCamera(seg, playUs, draft)) return cameraOf(draft, seg, playUs, motionBlur);
+function rigUniforms(draft: DraftDocument, seg: VideoSegment | null, playUs: number, settings: FrameSettings): RigUniforms {
+  if (hasShaderCamera(seg, playUs, draft)) return cameraOf(draft, seg, playUs, settings);
   const rig = seg ? evaluateMotionRig(seg, playUs) : null;
   return {
     transform: rig ? [rig.dx, rig.dy, rig.scaleMul, (rig.rotDeg * Math.PI) / 180] : [0, 0, 1, 0],
     anchor: rig ? [rig.anchorX, rig.anchorY] : [0.5, 0.5],
-    vel: rig && motionBlur ? [rig.vx, rig.vy, rig.vScale, rig.vRot] : [0, 0, 0, 0],
+    vel: rig && settings.motionBlur ? [rig.vx, rig.vy, rig.vScale, rig.vRot] : [0, 0, 0, 0],
   };
 }
 
@@ -614,7 +642,7 @@ function* drawLayer(
   ctx.clearRect(0, 0, w, h);
   const inShader = canUseShaderCamera(seg);
   yield* drawSegment(ctx, draft, seg, playUs, draft.trackControls.v2.muted, true, null, scratch, w, h, inShader);
-  const { transform, shutter, luma } = cameraOf(draft, seg, playUs, settings.motionBlur);
+  const { transform, shutter, luma } = cameraOf(draft, seg, playUs, settings);
   const still: [number, number, number, number] = [0, 0, 1, 0];
   return {
     source: canvas,
@@ -641,8 +669,8 @@ export function* composeFrame(
   if (plan.from) yield* drawSide(scratch.from, draft, plan, plan.from, playUs, settings, scratch, overlay);
 
   const songUs = songTimeUs(draft, playUs);
-  const to = rigUniforms(draft, plan.to, playUs, settings.motionBlur);
-  const from = rigUniforms(draft, plan.from, playUs, settings.motionBlur);
+  const to = rigUniforms(draft, plan.to, playUs, settings);
+  const from = rigUniforms(draft, plan.from, playUs, settings);
   const colorGrade = gradeOf(draft, plan.main, playUs, draft.colorGrade);
   const layer = overlay ? yield* drawLayer(draft, overlay, colorGrade, playUs, settings, scratch) : undefined;
 

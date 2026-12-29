@@ -172,6 +172,7 @@ export function layCuts(
           targetRange: { startUs, durationUs },
           speed: 1,
           transitionIn: { kind: "none", durationUs: 0 },
+          wholeFootage: true,
         };
     if (segment && base.keyframes.length) {
       const ratio = durationUs / Math.max(1, segment.targetRange.durationUs);

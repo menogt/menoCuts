@@ -15,7 +15,7 @@ import {
  */
 
 /** Where the cropped picture lies on the canvas: x, y, width, height */
-function pictureRect(seg: VideoSegment, sw: number, sh: number, w: number, h: number): [number, number, number, number] {
+export function pictureRect(seg: VideoSegment, sw: number, sh: number, w: number, h: number): [number, number, number, number] {
   const crop = seg.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
   const cw = Math.max(2, sw * (1 - crop.left - crop.right));
   const ch = Math.max(2, sh * (1 - crop.top - crop.bottom));

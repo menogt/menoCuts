@@ -334,6 +334,14 @@ function evalOut(move: CutMove, dtFromLastSec: number, scaleT: number): CutMoveD
 
 export const hasCutMoves = (seg: VideoSegment | null | undefined): boolean => Boolean(seg && (seg.cutIn || seg.cutOut));
 
+const movesInShader = (seg: VideoSegment) => Boolean(seg.mirrorEdges || seg.motionBlur || hasCutMoves(seg));
+
+/** A clip that gets its first blur, mirrored edges, hit or cut move keeps showing the part of the footage it showed before */
+export function keepFootageInView(before: DraftDocument, after: DraftDocument): void {
+  const plain = new Set(before.videoSegments.filter((s) => !movesInShader(s)).map((s) => s.id));
+  for (const seg of after.videoSegments) if (!seg.wholeFootage && plain.has(seg.id) && movesInShader(seg)) seg.wholeFootage = true;
+}
+
 /** Live camera delta of cutIn and cutOut at playheadUs. Never writes keyframes. */
 export function evaluateCutMoves(
   seg: VideoSegment,

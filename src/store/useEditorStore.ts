@@ -1,6 +1,7 @@
 "use client";
 
 import { create } from "zustand";
+import { keepFootageInView } from "@/engine/cutMoves";
 import { applyEditOps, buildBeatSyncedSegments, EFFECT_CATALOG } from "@/engine/aiDirector";
 import { autoAspectRatio, type FormatChoice } from "@/engine/aspect";
 import { createBuiltInLuts } from "@/engine/colorMath";
@@ -508,6 +509,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       // The timeline would draw an endless project for ever, and it would be saved like that
       if (!Number.isFinite(next.durationUs)) return { statusNotice: "That change was not made: the edit would have no end." };
       next.revision = s.draft.revision + 1;
+      keepFootageInView(prev, next);
       const clampedPlayhead = Math.min(playbackClock.getTimeUs(), next.durationUs);
       playbackClock.setTimeUs(clampedPlayhead);
       return {
@@ -683,6 +685,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           speed: 1,
           transitionIn: { kind: "none", durationUs: 0 },
           ...createDefaultSegmentFields(0),
+          wholeFootage: true,
         });
       }
       return normalizeTimeline(d, get().rippleEnabled);
@@ -736,6 +739,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         speed: 1,
         transitionIn: { kind: "none", durationUs: 0 },
         ...createDefaultSegmentFields(trackIndex),
+        wholeFootage: true,
       });
       return normalizeTimeline(d, get().rippleEnabled);
     });
@@ -788,6 +792,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         speed: 1,
         transitionIn: { kind: "none", durationUs: 0 },
         ...createDefaultSegmentFields(0),
+        wholeFootage: true,
       });
       return normalizeTimeline(d, get().rippleEnabled);
     });
